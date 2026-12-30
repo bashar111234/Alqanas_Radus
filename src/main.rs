@@ -36,6 +36,9 @@ async fn main() -> Result<()> {
     })
     .await?;
 
+    db.send_write(|reply| DbWriteCmd::SeedDefaultTemplatesIfEmpty { now, reply })
+        .await?;
+
     let boot = db.load_boot_data().await?;
     let active_restored = boot.active_sessions.len();
     let state = AppState::new(cfg.clone(), db, session_secret, boot);

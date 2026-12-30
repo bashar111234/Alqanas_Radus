@@ -1,7 +1,7 @@
 pub mod api;
 
 use crate::state::AppState;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -14,6 +14,7 @@ const EMBED_INDEX: &str = include_str!("../../web/index.html");
 const EMBED_CHECK: &str = include_str!("../../web/check.html");
 const EMBED_STYLES: &str = include_str!("../../web/styles.css");
 const EMBED_APP_JS: &str = include_str!("../../web/app.js");
+const EMBED_QRCODE_JS: &str = include_str!("../../web/qrcode.js");
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -22,6 +23,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/check", get(serve_check))
         .route("/styles.css", get(serve_styles))
         .route("/app.js", get(serve_app_js))
+        .route("/qrcode.js", get(serve_qrcode_js))
         // Auth & public voucher check
         .route("/api/auth/login", post(api::login))
         .route("/api/auth/logout", post(api::logout))
@@ -45,8 +47,34 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/batches/{id}/freeze", post(api::freeze_batch))
         .route("/api/batches/{id}/print", get(api::print_batch))
         .route("/api/vouchers", get(api::list_vouchers))
+        .route("/api/vouchers/single", post(api::create_single_voucher))
+        .route("/api/vouchers/cleanup/preview", post(api::preview_cleanup))
+        .route("/api/vouchers/cleanup", post(api::execute_cleanup))
+        .route(
+            "/api/vouchers/{id}",
+            put(api::update_voucher).delete(api::delete_voucher),
+        )
+        .route("/api/vouchers/{id}/extend", post(api::extend_voucher))
         .route("/api/vouchers/{id}/status", post(api::set_voucher_status))
         .route("/api/vouchers/{id}/unlock-mac", post(api::unlock_voucher_mac))
+        .route("/api/templates", get(api::list_templates).post(api::create_template))
+        .route(
+            "/api/templates/{id}",
+            put(api::update_template).delete(api::delete_template),
+        )
+        .route(
+            "/api/templates/{id}/image/{side}",
+            post(api::upload_template_image).layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
+        )
+        .route("/api/templates/assets/{filename}", get(api::serve_template_asset))
+        .route("/api/cleanup/logs", post(api::cleanup_logs))
+        .route("/api/import/scripts", get(api::import_export_scripts))
+        .route("/api/import/v6", post(api::import_um_v6))
+        .route("/api/import/v7/csv", post(api::import_um_v7_csv))
+        .route(
+            "/api/import/v7/sqlite",
+            post(api::import_um_v7_sqlite).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .route("/api/sessions", get(api::list_active_sessions))
         .route("/api/sessions/disconnect", post(api::disconnect_session))
         .route("/api/auth-logs", get(api::list_auth_logs))
@@ -91,6 +119,16 @@ async fn serve_app_js(State(state): State<Arc<AppState>>) -> Response {
         "app.js",
         "application/javascript; charset=utf-8",
         EMBED_APP_JS,
+    )
+    .await
+}
+
+async fn serve_qrcode_js(State(state): State<Arc<AppState>>) -> Response {
+    serve_asset(
+        &state,
+        "qrcode.js",
+        "application/javascript; charset=utf-8",
+        EMBED_QRCODE_JS,
     )
     .await
 }

@@ -1,11 +1,14 @@
 use crate::db::{DbWriteCmd, NasInput, ProfileInput, SectorInput, StopSessionCmd};
+use crate::importer::{um_v6, um_v7, ImportExecuteResponse, ImportPreviewResponse};
 use crate::models::{
-    ActiveSession, NasClientView, NewVoucherInsert, PublicCheckResponse,
+    ActiveSession, CardTemplate, CleanupFilter, CleanupPreviewResponse, NasClientView,
+    NewVoucherInsert, PublicCheckResponse,
 };
 use crate::radius::coa::{self, CoaOutcome};
 use crate::security::{self, CodeCharset, SessionClaims};
 use crate::state::AppState;
 use crate::time_guard::{date_str_in_tz, is_time_sane};
+use axum::body::Bytes;
 use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::request::Parts;
@@ -684,6 +687,7 @@ pub struct CreateBatchReq {
     pub charset: Option<String>,
     pub reseller_id: Option<i64>,
     pub batch_code: Option<String>,
+    pub template_id: Option<i64>,
 }
 
 pub async fn list_batches(
@@ -774,6 +778,7 @@ pub async fn create_batch(
             reseller_id: req.reseller_id,
             prefix,
             unit_price,
+            template_id: req.template_id,
             vouchers,
             now,
             reply,
@@ -1245,4 +1250,697 @@ pub async fn mikrotik_script(
         ros_version: ros,
         script,
     })
+}
+
+// ---- Stage 2: Single Voucher CRUD & Advanced Extension ----
+
+#[derive(Deserialize)]
+pub struct CreateSingleVoucherReq {
+    pub username: String,
+    pub password: Option<String>,
+    pub profile_id: i64,
+    pub lock_mac_override: Option<i64>,
+    pub expires_at: Option<i64>,
+}
+
+pub async fn create_single_voucher(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateSingleVoucherReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let username = req.username.trim().to_string();
+    if username.is_empty() || username.len() > 64 {
+        return Err(ApiError::bad_request("اسم الكرت مطلوب (بحد أقصى 64 حرفاً)"));
+    }
+    let profile = state
+        .profiles_by_id
+        .get(&req.profile_id)
+        .map(|r| r.value().clone())
+        .ok_or_else(|| ApiError::not_found("الباقة غير موجودة"))?;
+
+    let now = chrono::Utc::now().timestamp();
+    let expires_at = req.expires_at.or_else(|| {
+        if profile.validity_mode == "created" && profile.validity_sec > 0 {
+            Some(now + profile.validity_sec)
+        } else {
+            None
+        }
+    });
+    let password = req.password.filter(|s| !s.trim().is_empty());
+    let username_norm = username.to_lowercase();
+
+    let id = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateSingleVoucher {
+            username: username.clone(),
+            username_norm,
+            password,
+            profile_id: req.profile_id,
+            lock_mac_override: req.lock_mac_override,
+            expires_at,
+            now,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(format!("تعذر إنشاء الكرت (قد يكون الاسم مكرراً): {e}")))?;
+
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "create_single_voucher", Some(&username), None)
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true, "id": id, "username": username })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateVoucherReq {
+    pub password: Option<String>,
+    pub profile_id: i64,
+    pub lock_mac_override: Option<i64>,
+}
+
+pub async fn update_voucher(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<UpdateVoucherReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !state.profiles_by_id.contains_key(&req.profile_id) {
+        return Err(ApiError::not_found("الباقة غير موجودة"));
+    }
+    let ok = state
+        .db
+        .send_write(|reply| DbWriteCmd::UpdateVoucherDetails {
+            voucher_id: id,
+            password: req.password.filter(|s| !s.trim().is_empty()),
+            profile_id: req.profile_id,
+            lock_mac_override: req.lock_mac_override,
+            reply,
+        })
+        .await?;
+    if !ok {
+        return Err(ApiError::not_found("الكرت غير موجود"));
+    }
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "update_voucher", Some(&id.to_string()), None)
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn delete_voucher(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !state.get_voucher_live_sessions(id).is_empty() {
+        return Err(ApiError::bad_request("لا يمكن حذف كرت متصل حالياً؛ افصل الجلسة أولاً"));
+    }
+    let ok = state
+        .db
+        .send_write(|reply| DbWriteCmd::DeleteSingleVoucher { voucher_id: id, reply })
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    if !ok {
+        return Err(ApiError::not_found("الكرت غير موجود"));
+    }
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "delete_voucher", Some(&id.to_string()), None)
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct ExtendVoucherReq {
+    pub add_uptime_sec: Option<i64>,
+    pub add_quota_bytes: Option<i64>,
+    pub add_validity_sec: Option<i64>,
+    pub new_expires_at: Option<i64>,
+    pub reactivate: Option<bool>,
+}
+
+pub async fn extend_voucher(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<ExtendVoucherReq>,
+) -> Result<Json<crate::models::ExtendedVoucherInfo>, ApiError> {
+    let add_uptime = req.add_uptime_sec.unwrap_or(0).max(0);
+    let add_quota = req.add_quota_bytes.unwrap_or(0).max(0);
+    let add_validity = req.add_validity_sec.unwrap_or(0).max(0);
+    let reactivate = req.reactivate.unwrap_or(true);
+    let now = chrono::Utc::now().timestamp();
+
+    let info = state
+        .db
+        .send_write(|reply| DbWriteCmd::ExtendVoucher {
+            voucher_id: id,
+            add_uptime_sec: add_uptime,
+            add_quota_bytes: add_quota,
+            add_validity_sec: add_validity,
+            new_expires_at: req.new_expires_at,
+            reactivate,
+            now,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    // Propagate updated limits immediately to any live active sessions in DashMap
+    if let Some(keys) = state.voucher_sessions.get(&id).map(|v| v.clone()) {
+        for key in keys {
+            if let Some(mut sess) = state.active_sessions.get_mut(&key) {
+                sess.uptime_limit_sec = info.uptime_limit_sec;
+                sess.quota_limit_bytes = info.quota_limit_bytes;
+                sess.expires_at = info.expires_at;
+            }
+        }
+    }
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "extend_voucher",
+            Some(&id.to_string()),
+            Some(
+                serde_json::json!({
+                    "add_uptime_sec": add_uptime,
+                    "add_quota_bytes": add_quota,
+                    "add_validity_sec": add_validity,
+                    "status": info.status
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+
+    Ok(Json(info))
+}
+
+// ---- Stage 2: Card Templates & Assets ----
+
+#[derive(Deserialize)]
+pub struct TemplateReq {
+    pub name: String,
+    pub template_type: String,
+    pub config_json: serde_json::Value,
+}
+
+pub async fn list_templates(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<CardTemplate>>, ApiError> {
+    Ok(Json(state.db.list_templates().await?))
+}
+
+pub async fn create_template(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TemplateReq>,
+) -> Result<Json<CardTemplate>, ApiError> {
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("اسم القالب مطلوب"));
+    }
+    if !matches!(
+        req.template_type.as_str(),
+        "a4_grid" | "a4_image_overlay" | "thermal_58" | "thermal_80"
+    ) {
+        return Err(ApiError::bad_request("نوع القالب غير صالح"));
+    }
+    let now = chrono::Utc::now().timestamp();
+    let cfg_str = serde_json::to_string(&req.config_json).unwrap_or_else(|_| "{}".to_string());
+
+    let tpl = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateTemplate {
+            name: name.clone(),
+            template_type: req.template_type,
+            config_json: cfg_str,
+            now,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(format!("تعذر حفظ القالب: {e}")))?;
+
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "create_template", Some(&tpl.name), None)
+        .await;
+    Ok(Json(tpl))
+}
+
+pub async fn update_template(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<TemplateReq>,
+) -> Result<Json<CardTemplate>, ApiError> {
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("اسم القالب مطلوب"));
+    }
+    let now = chrono::Utc::now().timestamp();
+    let cfg_str = serde_json::to_string(&req.config_json).unwrap_or_else(|_| "{}".to_string());
+    let tpl = state
+        .db
+        .send_write(|reply| DbWriteCmd::UpdateTemplate {
+            id,
+            name,
+            template_type: req.template_type,
+            config_json: cfg_str,
+            now,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(format!("تعذر تحديث القالب: {e}")))?;
+
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "update_template", Some(&tpl.name), None)
+        .await;
+    Ok(Json(tpl))
+}
+
+pub async fn delete_template(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let ok = state
+        .db
+        .send_write(|reply| DbWriteCmd::DeleteTemplate { id, reply })
+        .await?;
+    if !ok {
+        return Err(ApiError::not_found("القالب غير موجود"));
+    }
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "delete_template", Some(&id.to_string()), None)
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn upload_template_image(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path((id, side)): Path<(i64, String)>,
+    body: Bytes,
+) -> Result<Json<CardTemplate>, ApiError> {
+    if side != "front" && side != "back" {
+        return Err(ApiError::bad_request("الجهة يجب أن تكون front أو back"));
+    }
+    if body.is_empty() || body.len() > 8 * 1024 * 1024 {
+        return Err(ApiError::bad_request("حجم الصورة يجب أن يكون أقل من 8 ميجابايت"));
+    }
+
+    let ext = detect_image_ext(&body)
+        .ok_or_else(|| ApiError::bad_request("صيغة الصورة غير مدعومة (استخدم PNG أو JPEG أو WEBP)"))?;
+
+    let assets_dir = state.config.data_dir.join("template_assets");
+    tokio::fs::create_dir_all(&assets_dir)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+
+    let now = chrono::Utc::now().timestamp();
+    let filename = format!("tpl_{id}_{side}_{now}.{ext}");
+    let full_path = assets_dir.join(&filename);
+    tokio::fs::write(&full_path, &body)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+
+    let public_url = format!("/api/templates/assets/{filename}");
+    let tpl = state
+        .db
+        .send_write(|reply| DbWriteCmd::SetTemplateImage {
+            id,
+            side,
+            image_path: Some(public_url),
+            now,
+            reply,
+        })
+        .await?;
+
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "upload_template_image", Some(&filename), None)
+        .await;
+    Ok(Json(tpl))
+}
+
+pub async fn serve_template_asset(
+    State(state): State<Arc<AppState>>,
+    Path(filename): Path<String>,
+) -> Result<Response, ApiError> {
+    if filename.contains("..")
+        || filename.contains('/')
+        || filename.contains('\\')
+        || !filename
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    {
+        return Err(ApiError::bad_request("اسم ملف غير صالح"));
+    }
+
+    let full_path = state.config.data_dir.join("template_assets").join(&filename);
+    let bytes = tokio::fs::read(&full_path)
+        .await
+        .map_err(|_| ApiError::not_found("الصورة غير موجودة"))?;
+
+    let ctype = if filename.ends_with(".png") {
+        "image/png"
+    } else if filename.ends_with(".webp") {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    };
+
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static(ctype),
+    );
+    resp.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000"),
+    );
+    Ok(resp)
+}
+
+fn detect_image_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+// ---- Stage 2: Smart Filtered Cleanup ----
+
+pub async fn preview_cleanup(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(filter): Json<CleanupFilter>,
+) -> Result<Json<CleanupPreviewResponse>, ApiError> {
+    let now = chrono::Utc::now().timestamp();
+    let preview = state
+        .db
+        .preview_voucher_cleanup(filter, now)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(preview))
+}
+
+pub async fn execute_cleanup(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(filter): Json<CleanupFilter>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let now = chrono::Utc::now().timestamp();
+    let deleted = state
+        .db
+        .send_write(|reply| DbWriteCmd::CleanupVouchers {
+            filter: filter.clone(),
+            now,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "cleanup_vouchers",
+            Some(&deleted.to_string()),
+            Some(serde_json::to_string(&filter).unwrap_or_default()),
+        )
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true, "deleted_vouchers": deleted })))
+}
+
+#[derive(Deserialize)]
+pub struct CleanupLogsReq {
+    pub session_history_days: Option<i64>,
+    pub auth_logs_days: Option<i64>,
+}
+
+pub async fn cleanup_logs(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CleanupLogsReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let now = chrono::Utc::now().timestamp();
+    let hist_days = req.session_history_days.unwrap_or(0).max(0);
+    let auth_days = req.auth_logs_days.unwrap_or(0).max(0);
+    let (deleted_history, deleted_auth_logs) = state
+        .db
+        .send_write(|reply| DbWriteCmd::CleanupOldLogs {
+            session_history_days: hist_days,
+            auth_logs_days: auth_days,
+            now,
+            reply,
+        })
+        .await?;
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "cleanup_logs",
+            None,
+            Some(
+                serde_json::json!({
+                    "deleted_history": deleted_history,
+                    "deleted_auth_logs": deleted_auth_logs
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "deleted_history": deleted_history,
+        "deleted_auth_logs": deleted_auth_logs
+    })))
+}
+
+// ---- Stage 2: User Manager v6 & v7 Importer (with Dry-Run) ----
+
+pub async fn import_export_scripts(_admin: AuthAdmin) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "v6_script": um_v6::ROUTEROS_V6_EXPORT_SCRIPT,
+        "v7_script": um_v7::ROUTEROS_V7_EXPORT_SCRIPT,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct TextImportReq {
+    pub text: String,
+    pub default_profile: Option<String>,
+    pub dry_run: Option<bool>,
+    pub duplicate_policy: Option<String>,
+    pub profile_map: Option<HashMap<String, i64>>,
+    pub batch_code: Option<String>,
+}
+
+pub async fn import_um_v6(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TextImportReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let now = chrono::Utc::now().timestamp();
+    let def_prof = req
+        .default_profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("UM6-Imported");
+
+    let bundle = um_v6::parse_um_v6_text(&req.text, def_prof, now)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    run_import_flow(
+        &state,
+        admin.0.admin_id,
+        "import_um6",
+        bundle,
+        req.dry_run.unwrap_or(true),
+        req.duplicate_policy.as_deref().unwrap_or("skip"),
+        req.profile_map.unwrap_or_default(),
+        req.batch_code,
+        now,
+    )
+    .await
+}
+
+pub async fn import_um_v7_csv(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TextImportReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let now = chrono::Utc::now().timestamp();
+    let def_prof = req
+        .default_profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("UM7-Imported");
+
+    let bundle = um_v7::parse_um_v7_csv(&req.text, def_prof, now)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    run_import_flow(
+        &state,
+        admin.0.admin_id,
+        "import_um7",
+        bundle,
+        req.dry_run.unwrap_or(true),
+        req.duplicate_policy.as_deref().unwrap_or("skip"),
+        req.profile_map.unwrap_or_default(),
+        req.batch_code,
+        now,
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct SqliteImportQuery {
+    pub dry_run: Option<bool>,
+    pub duplicate_policy: Option<String>,
+    pub default_profile: Option<String>,
+    pub batch_code: Option<String>,
+    pub profile_map_json: Option<String>,
+}
+
+pub async fn import_um_v7_sqlite(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<SqliteImportQuery>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if body.len() < 16 || !body.starts_with(b"SQLite format 3\0") {
+        return Err(ApiError::bad_request("الملف المرفوع ليس قاعدة بيانات SQLite 3 صالحة"));
+    }
+
+    struct TempFileGuard(std::path::PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let tmp_name = format!(
+        ".tmp_um5_{}_{}.sqlite",
+        chrono::Utc::now().timestamp(),
+        rand::random::<u32>()
+    );
+    let tmp_path = state.config.data_dir.join(tmp_name);
+    tokio::fs::write(&tmp_path, &body)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let _guard = TempFileGuard(tmp_path.clone());
+
+    let now = chrono::Utc::now().timestamp();
+    let def_prof = q
+        .default_profile
+        .unwrap_or_else(|| "UM7-Imported".to_string());
+
+    let parse_path = tmp_path.clone();
+    let bundle = tokio::task::spawn_blocking(move || um_v7::parse_um_v7_sqlite(&parse_path, &def_prof, now))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let profile_map: HashMap<String, i64> = q
+        .profile_map_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+
+    run_import_flow(
+        &state,
+        admin.0.admin_id,
+        "import_um7",
+        bundle,
+        q.dry_run.unwrap_or(true),
+        q.duplicate_policy.as_deref().unwrap_or("skip"),
+        profile_map,
+        q.batch_code,
+        now,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_import_flow(
+    state: &Arc<AppState>,
+    admin_id: i64,
+    source: &str,
+    bundle: crate::importer::um_v6::ParsedImportBundle,
+    dry_run: bool,
+    duplicate_policy: &str,
+    profile_map: HashMap<String, i64>,
+    batch_code_opt: Option<String>,
+    now: i64,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if dry_run {
+        let preview: ImportPreviewResponse = state
+            .db
+            .preview_import(source.to_string(), bundle)
+            .await?;
+        return Ok(Json(serde_json::json!({ "dry_run": true, "preview": preview })));
+    }
+
+    let cfg = state.settings_snapshot();
+    let batch_code = batch_code_opt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let d = date_str_in_tz(now, &cfg.timezone).replace('-', "");
+            let suf = security::generate_code(4, CodeCharset::UpperAlnum);
+            format!("IMP-{d}-{suf}")
+        });
+
+    let dup_policy = if duplicate_policy == "update" {
+        "update".to_string()
+    } else {
+        "skip".to_string()
+    };
+
+    let (exec_res, created_profiles): (ImportExecuteResponse, Vec<crate::models::Profile>) = state
+        .db
+        .send_write(|reply| DbWriteCmd::ExecuteImport {
+            source: source.to_string(),
+            bundle,
+            duplicate_policy: dup_policy,
+            profile_map,
+            batch_code,
+            now,
+            reply,
+        })
+        .await?;
+
+    for p in created_profiles {
+        state.profiles_by_id.insert(p.id, p);
+    }
+
+    state
+        .db
+        .audit(
+            Some(admin_id),
+            "import_vouchers",
+            exec_res.batch_code.as_deref(),
+            Some(serde_json::to_string(&exec_res).unwrap_or_default()),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({ "dry_run": false, "result": exec_res })))
 }

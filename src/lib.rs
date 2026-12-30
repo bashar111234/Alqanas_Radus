@@ -1,5 +1,6 @@
 pub mod config;
 pub mod db;
+pub mod importer;
 pub mod models;
 pub mod radius;
 pub mod security;

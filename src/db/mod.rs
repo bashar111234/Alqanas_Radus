@@ -1,8 +1,13 @@
 pub mod migrations;
 
+use crate::importer::um_v6::ParsedImportBundle;
+use crate::importer::{
+    ImportExecuteResponse, ImportPreviewResponse, ImportStatusCounts, ImportedProfileSpec,
+};
 use crate::models::{
     ActiveSession, AdminUser, AuthLogFlushItem, AuthLogView, BatchPrintResponse, BatchSummary,
-    DashboardStats, NasClient, NewVoucherInsert, PrintVoucherCard, Profile, Sector, SystemSettings,
+    CardTemplate, CleanupFilter, CleanupPreviewResponse, DashboardStats, ExtendedVoucherInfo,
+    NasClient, NewVoucherInsert, PrintVoucherCard, Profile, Sector, SystemSettings,
     VoucherListItem, VoucherLookupRow,
 };
 use anyhow::{anyhow, Context, Result};
@@ -192,6 +197,7 @@ pub enum DbWriteCmd {
         reseller_id: Option<i64>,
         prefix: Option<String>,
         unit_price: f64,
+        template_id: Option<i64>,
         vouchers: Vec<NewVoucherInsert>,
         now: i64,
         reply: oneshot::Sender<Result<BatchPrintResponse>>,
@@ -209,6 +215,87 @@ pub enum DbWriteCmd {
     UnlockVoucherMac {
         voucher_id: i64,
         reply: oneshot::Sender<Result<bool>>,
+    },
+    CreateSingleVoucher {
+        username: String,
+        username_norm: String,
+        password: Option<String>,
+        profile_id: i64,
+        lock_mac_override: Option<i64>,
+        expires_at: Option<i64>,
+        now: i64,
+        reply: oneshot::Sender<Result<i64>>,
+    },
+    UpdateVoucherDetails {
+        voucher_id: i64,
+        password: Option<String>,
+        profile_id: i64,
+        lock_mac_override: Option<i64>,
+        reply: oneshot::Sender<Result<bool>>,
+    },
+    DeleteSingleVoucher {
+        voucher_id: i64,
+        reply: oneshot::Sender<Result<bool>>,
+    },
+    ExtendVoucher {
+        voucher_id: i64,
+        add_uptime_sec: i64,
+        add_quota_bytes: i64,
+        add_validity_sec: i64,
+        new_expires_at: Option<i64>,
+        reactivate: bool,
+        now: i64,
+        reply: oneshot::Sender<Result<ExtendedVoucherInfo>>,
+    },
+    SeedDefaultTemplatesIfEmpty {
+        now: i64,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    CreateTemplate {
+        name: String,
+        template_type: String,
+        config_json: String,
+        now: i64,
+        reply: oneshot::Sender<Result<CardTemplate>>,
+    },
+    UpdateTemplate {
+        id: i64,
+        name: String,
+        template_type: String,
+        config_json: String,
+        now: i64,
+        reply: oneshot::Sender<Result<CardTemplate>>,
+    },
+    SetTemplateImage {
+        id: i64,
+        side: String,
+        image_path: Option<String>,
+        now: i64,
+        reply: oneshot::Sender<Result<CardTemplate>>,
+    },
+    DeleteTemplate {
+        id: i64,
+        reply: oneshot::Sender<Result<bool>>,
+    },
+    CleanupVouchers {
+        filter: CleanupFilter,
+        now: i64,
+        reply: oneshot::Sender<Result<usize>>,
+    },
+    CleanupOldLogs {
+        session_history_days: i64,
+        auth_logs_days: i64,
+        now: i64,
+        reply: oneshot::Sender<Result<(usize, usize)>>,
+    },
+    ExecuteImport {
+        source: String,
+        bundle: ParsedImportBundle,
+        duplicate_policy: String,
+        profile_map: HashMap<String, i64>,
+        batch_code: String,
+        now: i64,
+        reply: oneshot::Sender<Result<(ImportExecuteResponse, Vec<Profile>)>>,
     },
     UpdateSettings {
         settings: Vec<(String, String)>,
@@ -524,7 +611,7 @@ impl DbHandle {
             .run(|conn| {
                 let mut stmt = conn.prepare(
                     "SELECT b.id, b.batch_code, b.profile_id, p.name, b.reseller_id, b.prefix,
-                            b.quantity, b.unit_price, b.is_frozen, b.created_at,
+                            b.quantity, b.unit_price, b.is_frozen, b.template_id, b.created_at,
                             COALESCE(SUM(CASE WHEN v.status = 'unused' THEN 1 ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN v.status = 'active' THEN 1 ELSE 0 END), 0),
                             COALESCE(SUM(CASE WHEN v.status LIKE 'expired_%' THEN 1 ELSE 0 END), 0)
@@ -547,10 +634,11 @@ impl DbHandle {
                             quantity: row.get(6)?,
                             unit_price: row.get(7)?,
                             is_frozen: row.get::<_, i64>(8)? != 0,
-                            created_at: row.get(9)?,
-                            unused_count: row.get(10)?,
-                            active_count: row.get(11)?,
-                            expired_count: row.get(12)?,
+                            template_id: row.get(9)?,
+                            created_at: row.get(10)?,
+                            unused_count: row.get(11)?,
+                            active_count: row.get(12)?,
+                            expired_count: row.get(13)?,
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -564,7 +652,7 @@ impl DbHandle {
             .run(move |conn| {
                 let batch = conn
                     .query_row(
-                        "SELECT b.id, b.batch_code, p.name, p.mikrotik_group, b.unit_price, b.quantity, b.created_at,
+                        "SELECT b.id, b.batch_code, p.name, p.mikrotik_group, b.unit_price, b.quantity, b.template_id, b.created_at,
                                 p.validity_sec, p.uptime_limit_sec, p.quota_limit_bytes
                          FROM batches b
                          JOIN profiles p ON p.id = b.profile_id
@@ -578,16 +666,17 @@ impl DbHandle {
                                 row.get::<_, String>(3)?,
                                 row.get::<_, f64>(4)?,
                                 row.get::<_, i64>(5)?,
-                                row.get::<_, i64>(6)?,
+                                row.get::<_, Option<i64>>(6)?,
                                 row.get::<_, i64>(7)?,
                                 row.get::<_, i64>(8)?,
                                 row.get::<_, i64>(9)?,
+                                row.get::<_, i64>(10)?,
                             ))
                         },
                     )
                     .optional()?;
 
-                let Some((id, batch_code, profile_name, mikrotik_group, unit_price, quantity, created_at, validity_sec, uptime_limit_sec, quota_limit_bytes)) = batch else {
+                let Some((id, batch_code, profile_name, mikrotik_group, unit_price, quantity, template_id, created_at, validity_sec, uptime_limit_sec, quota_limit_bytes)) = batch else {
                     return Ok(None);
                 };
 
@@ -617,6 +706,7 @@ impl DbHandle {
                     profile_name,
                     unit_price,
                     quantity,
+                    template_id,
                     created_at,
                     cards,
                 }))
@@ -671,9 +761,10 @@ impl DbHandle {
                 let query_sql = format!(
                     "SELECT v.id, v.username, v.password, v.profile_id, p.name, v.batch_id, b.batch_code,
                             v.status, v.uptime_used_sec, v.bytes_in, v.bytes_out,
+                            v.extra_uptime_sec, v.extra_quota_bytes,
                             (p.uptime_limit_sec + v.extra_uptime_sec),
                             (p.quota_limit_bytes + v.extra_quota_bytes),
-                            v.locked_mac, v.created_at, v.first_login_at, v.expires_at, v.expired_at
+                            v.lock_mac_override, v.locked_mac, v.created_at, v.first_login_at, v.expires_at, v.expired_at
                      FROM vouchers v
                      JOIN profiles p ON p.id = v.profile_id
                      LEFT JOIN batches b ON b.id = v.batch_id
@@ -700,13 +791,16 @@ impl DbHandle {
                             uptime_used_sec: row.get(8)?,
                             bytes_in: row.get(9)?,
                             bytes_out: row.get(10)?,
-                            uptime_limit_sec: row.get(11)?,
-                            quota_limit_bytes: row.get(12)?,
-                            locked_mac: row.get(13)?,
-                            created_at: row.get(14)?,
-                            first_login_at: row.get(15)?,
-                            expires_at: row.get(16)?,
-                            expired_at: row.get(17)?,
+                            extra_uptime_sec: row.get(11)?,
+                            extra_quota_bytes: row.get(12)?,
+                            uptime_limit_sec: row.get(13)?,
+                            quota_limit_bytes: row.get(14)?,
+                            lock_mac_override: row.get(15)?,
+                            locked_mac: row.get(16)?,
+                            created_at: row.get(17)?,
+                            first_login_at: row.get(18)?,
+                            expires_at: row.get(19)?,
+                            expired_at: row.get(20)?,
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -793,6 +887,180 @@ impl DbHandle {
                 stats.today_revenue = rev;
                 stats.today_bytes = bytes;
                 Ok(stats)
+            })
+            .await
+    }
+
+    pub async fn list_templates(&self) -> Result<Vec<CardTemplate>> {
+        self.read_pool
+            .run(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, name, template_type, config_json, front_image_path, back_image_path, updated_at
+                     FROM card_templates ORDER BY id ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok(CardTemplate {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            template_type: row.get(2)?,
+                            config_json: row.get(3)?,
+                            front_image_path: row.get(4)?,
+                            back_image_path: row.get(5)?,
+                            updated_at: row.get(6)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .await
+    }
+
+    pub async fn get_template(&self, id: i64) -> Result<Option<CardTemplate>> {
+        self.read_pool
+            .run(move |conn| {
+                conn.query_row(
+                    "SELECT id, name, template_type, config_json, front_image_path, back_image_path, updated_at
+                     FROM card_templates WHERE id = ?1",
+                    params![id],
+                    |row| {
+                        Ok(CardTemplate {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            template_type: row.get(2)?,
+                            config_json: row.get(3)?,
+                            front_image_path: row.get(4)?,
+                            back_image_path: row.get(5)?,
+                            updated_at: row.get(6)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(Into::into)
+            })
+            .await
+    }
+
+    pub async fn preview_voucher_cleanup(
+        &self,
+        filter: CleanupFilter,
+        now: i64,
+    ) -> Result<CleanupPreviewResponse> {
+        self.read_pool
+            .run(move |conn| {
+                let (where_sql, params_vec) = build_cleanup_where(&filter, now)?;
+                let refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+
+                let total_matching: i64 = conn.query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM vouchers v
+                         WHERE {where_sql}
+                           AND NOT EXISTS (SELECT 1 FROM active_sessions a WHERE a.voucher_id = v.id)"
+                    ),
+                    refs.as_slice(),
+                    |r| r.get(0),
+                )?;
+
+                let skipped_online: i64 = conn.query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM vouchers v
+                         WHERE {where_sql}
+                           AND EXISTS (SELECT 1 FROM active_sessions a WHERE a.voucher_id = v.id)"
+                    ),
+                    refs.as_slice(),
+                    |r| r.get(0),
+                )?;
+
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT v.username FROM vouchers v
+                     WHERE {where_sql}
+                       AND NOT EXISTS (SELECT 1 FROM active_sessions a WHERE a.voucher_id = v.id)
+                     ORDER BY v.id DESC LIMIT 15"
+                ))?;
+                let sample_usernames = stmt
+                    .query_map(refs.as_slice(), |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+
+                Ok(CleanupPreviewResponse {
+                    total_matching,
+                    skipped_online,
+                    sample_usernames,
+                })
+            })
+            .await
+    }
+
+    pub async fn preview_import(
+        &self,
+        source: String,
+        bundle: ParsedImportBundle,
+    ) -> Result<ImportPreviewResponse> {
+        self.read_pool
+            .run(move |conn| {
+                let mut existing_profiles: HashMap<String, String> = HashMap::new();
+                {
+                    let mut stmt = conn.prepare("SELECT name FROM profiles")?;
+                    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                    for name in rows.flatten() {
+                        existing_profiles.insert(name.trim().to_lowercase(), name);
+                    }
+                }
+
+                let mut existing_users: std::collections::HashSet<String> = std::collections::HashSet::new();
+                {
+                    let mut stmt = conn.prepare("SELECT username_norm FROM vouchers")?;
+                    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                    for u in rows.flatten() {
+                        existing_users.insert(u);
+                    }
+                }
+
+                let mut profiles_to_create: Vec<ImportedProfileSpec> = Vec::new();
+                let mut existing_profiles_matched: Vec<String> = Vec::new();
+                for p in &bundle.profiles {
+                    let key = p.name.trim().to_lowercase();
+                    if existing_profiles.contains_key(&key) {
+                        existing_profiles_matched.push(p.name.clone());
+                    } else {
+                        profiles_to_create.push(p.clone());
+                    }
+                }
+
+                let mut duplicate_count = 0usize;
+                let mut new_count = 0usize;
+                let mut counts = ImportStatusCounts::default();
+                let mut seen_in_file = std::collections::HashSet::new();
+
+                for v in &bundle.vouchers {
+                    let norm = v.username.trim().to_lowercase();
+                    if existing_users.contains(&norm) || !seen_in_file.insert(norm) {
+                        duplicate_count += 1;
+                    } else {
+                        new_count += 1;
+                    }
+                    match v.status.as_str() {
+                        "unused" => counts.unused += 1,
+                        "active" => counts.active += 1,
+                        "disabled" => counts.disabled += 1,
+                        "expired_validity" => counts.expired_validity += 1,
+                        "expired_uptime" => counts.expired_uptime += 1,
+                        "expired_quota" => counts.expired_quota += 1,
+                        _ => {}
+                    }
+                }
+
+                Ok(ImportPreviewResponse {
+                    source,
+                    detected_format: bundle.detected_format,
+                    total_found: bundle.vouchers.len(),
+                    new_count,
+                    duplicate_count,
+                    status_counts: counts,
+                    profiles_to_create,
+                    existing_profiles_matched,
+                    warnings: bundle.warnings,
+                    sample_rows: bundle.vouchers.into_iter().take(25).collect(),
+                })
             })
             .await
     }
@@ -1299,6 +1567,7 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
             reseller_id,
             prefix,
             unit_price,
+            template_id,
             vouchers,
             now,
             reply,
@@ -1320,9 +1589,9 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
 
                 let quantity = vouchers.len() as i64;
                 tx.execute(
-                    "INSERT INTO batches (batch_code, profile_id, reseller_id, prefix, quantity, unit_price, is_frozen, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
-                    params![batch_code, profile_id, reseller_id, prefix, quantity, unit_price, now],
+                    "INSERT INTO batches (batch_code, profile_id, reseller_id, prefix, quantity, unit_price, is_frozen, template_id, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
+                    params![batch_code, profile_id, reseller_id, prefix, quantity, unit_price, template_id, now],
                 )?;
                 let batch_id = tx.last_insert_rowid();
 
@@ -1365,6 +1634,7 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                     profile_name,
                     unit_price,
                     quantity,
+                    template_id,
                     created_at: now,
                     cards,
                 })
@@ -1407,6 +1677,338 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                 )
                 .map(|n| n > 0)
                 .map_err(Into::into);
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::CreateSingleVoucher {
+            username,
+            username_norm,
+            password,
+            profile_id,
+            lock_mac_override,
+            expires_at,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<i64> {
+                conn.execute(
+                    "INSERT INTO vouchers (username, username_norm, password, profile_id, status, lock_mac_override, created_at, expires_at, source)
+                     VALUES (?1, ?2, ?3, ?4, 'unused', ?5, ?6, ?7, 'local')",
+                    params![username, username_norm, password, profile_id, lock_mac_override, now, expires_at],
+                )?;
+                Ok(conn.last_insert_rowid())
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::UpdateVoucherDetails {
+            voucher_id,
+            password,
+            profile_id,
+            lock_mac_override,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "UPDATE vouchers SET password = ?2, profile_id = ?3, lock_mac_override = ?4 WHERE id = ?1",
+                    params![voucher_id, password, profile_id, lock_mac_override],
+                )
+                .map(|n| n > 0)
+                .map_err(Into::into);
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::DeleteSingleVoucher { voucher_id, reply } => {
+            let res = (|| -> Result<bool> {
+                let is_online: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM active_sessions WHERE voucher_id = ?1)",
+                    params![voucher_id],
+                    |r| r.get(0),
+                )?;
+                if is_online {
+                    anyhow::bail!("لا يمكن حذف كرت متصل حالياً؛ افصل الجلسة أولاً");
+                }
+                let deleted = conn.execute("DELETE FROM vouchers WHERE id = ?1", params![voucher_id])?;
+                Ok(deleted > 0)
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::ExtendVoucher {
+            voucher_id,
+            add_uptime_sec,
+            add_quota_bytes,
+            add_validity_sec,
+            new_expires_at,
+            reactivate,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<ExtendedVoucherInfo> {
+                let tx = conn.transaction()?;
+                let row = tx
+                    .query_row(
+                        "SELECT v.status, v.uptime_used_sec, (v.bytes_in + v.bytes_out),
+                                v.extra_uptime_sec, v.extra_quota_bytes, v.first_login_at, v.expires_at,
+                                p.uptime_limit_sec, p.quota_limit_bytes
+                         FROM vouchers v
+                         JOIN profiles p ON p.id = v.profile_id
+                         WHERE v.id = ?1",
+                        params![voucher_id],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, i64>(2)?,
+                                r.get::<_, i64>(3)?,
+                                r.get::<_, i64>(4)?,
+                                r.get::<_, Option<i64>>(5)?,
+                                r.get::<_, Option<i64>>(6)?,
+                                r.get::<_, i64>(7)?,
+                                r.get::<_, i64>(8)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                    .ok_or_else(|| anyhow!("الكرت غير موجود"))?;
+
+                let (cur_status, up_used, bytes_used, ex_up, ex_q, first_login, cur_exp, p_up, p_q) = row;
+                let next_ex_up = ex_up.saturating_add(add_uptime_sec.max(0));
+                let next_ex_q = ex_q.saturating_add(add_quota_bytes.max(0));
+
+                let next_exp = if let Some(explicit) = new_expires_at {
+                    Some(explicit)
+                } else if add_validity_sec > 0 {
+                    let base = cur_exp.map(|e| e.max(now)).unwrap_or(now);
+                    Some(base.saturating_add(add_validity_sec))
+                } else {
+                    cur_exp
+                };
+
+                let total_up_limit = if p_up > 0 { p_up.saturating_add(next_ex_up) } else { 0 };
+                let total_q_limit = if p_q > 0 { p_q.saturating_add(next_ex_q) } else { 0 };
+
+                let next_status = if reactivate {
+                    if cur_status == "unused" && first_login.is_none() {
+                        "unused".to_string()
+                    } else {
+                        let (eval_st, _) = evaluate_voucher_expiry(
+                            "active",
+                            up_used,
+                            bytes_used,
+                            total_up_limit,
+                            total_q_limit,
+                            next_exp,
+                            now,
+                        );
+                        eval_st.to_string()
+                    }
+                } else {
+                    cur_status
+                };
+
+                let next_expired_at: Option<i64> = if next_status == "active" || next_status == "unused" {
+                    None
+                } else {
+                    Some(now)
+                };
+
+                tx.execute(
+                    "UPDATE vouchers
+                     SET extra_uptime_sec = ?2,
+                         extra_quota_bytes = ?3,
+                         expires_at = ?4,
+                         status = ?5,
+                         expired_at = ?6
+                     WHERE id = ?1",
+                    params![
+                        voucher_id,
+                        next_ex_up,
+                        next_ex_q,
+                        next_exp,
+                        next_status,
+                        next_expired_at
+                    ],
+                )?;
+                tx.commit()?;
+                Ok(ExtendedVoucherInfo {
+                    voucher_id,
+                    status: next_status,
+                    uptime_limit_sec: total_up_limit,
+                    quota_limit_bytes: total_q_limit,
+                    expires_at: next_exp,
+                })
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::SeedDefaultTemplatesIfEmpty { now, reply } => {
+            let res = seed_default_templates(conn, now);
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::CreateTemplate {
+            name,
+            template_type,
+            config_json,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<CardTemplate> {
+                conn.execute(
+                    "INSERT INTO card_templates (name, template_type, config_json, updated_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![name, template_type, config_json, now],
+                )?;
+                let id = conn.last_insert_rowid();
+                Ok(CardTemplate {
+                    id,
+                    name,
+                    template_type,
+                    config_json,
+                    front_image_path: None,
+                    back_image_path: None,
+                    updated_at: now,
+                })
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::UpdateTemplate {
+            id,
+            name,
+            template_type,
+            config_json,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<CardTemplate> {
+                conn.execute(
+                    "UPDATE card_templates SET name = ?2, template_type = ?3, config_json = ?4, updated_at = ?5 WHERE id = ?1",
+                    params![id, name, template_type, config_json, now],
+                )?;
+                let (front, back): (Option<String>, Option<String>) = conn.query_row(
+                    "SELECT front_image_path, back_image_path FROM card_templates WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                Ok(CardTemplate {
+                    id,
+                    name,
+                    template_type,
+                    config_json,
+                    front_image_path: front,
+                    back_image_path: back,
+                    updated_at: now,
+                })
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::SetTemplateImage {
+            id,
+            side,
+            image_path,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<CardTemplate> {
+                let col = if side == "back" { "back_image_path" } else { "front_image_path" };
+                conn.execute(
+                    &format!("UPDATE card_templates SET {col} = ?2, updated_at = ?3 WHERE id = ?1"),
+                    params![id, image_path, now],
+                )?;
+                conn.query_row(
+                    "SELECT id, name, template_type, config_json, front_image_path, back_image_path, updated_at
+                     FROM card_templates WHERE id = ?1",
+                    params![id],
+                    |row| {
+                        Ok(CardTemplate {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            template_type: row.get(2)?,
+                            config_json: row.get(3)?,
+                            front_image_path: row.get(4)?,
+                            back_image_path: row.get(5)?,
+                            updated_at: row.get(6)?,
+                        })
+                    },
+                )
+                .map_err(Into::into)
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::DeleteTemplate { id, reply } => {
+            let res = (|| -> Result<bool> {
+                conn.execute("UPDATE batches SET template_id = NULL WHERE template_id = ?1", params![id])?;
+                let n = conn.execute("DELETE FROM card_templates WHERE id = ?1", params![id])?;
+                Ok(n > 0)
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::CleanupVouchers { filter, now, reply } => {
+            let res = (|| -> Result<usize> {
+                let (where_sql, params_vec) = build_cleanup_where(&filter, now)?;
+                let refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+                let deleted = conn.execute(
+                    &format!(
+                        "DELETE FROM vouchers WHERE id IN (
+                            SELECT v.id FROM vouchers v
+                            WHERE {where_sql}
+                              AND NOT EXISTS (SELECT 1 FROM active_sessions a WHERE a.voucher_id = v.id)
+                        )"
+                    ),
+                    refs.as_slice(),
+                )?;
+                if deleted > 0 {
+                    let _ = conn.execute_batch("PRAGMA incremental_vacuum(200);");
+                }
+                Ok(deleted)
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::CleanupOldLogs {
+            session_history_days,
+            auth_logs_days,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<(usize, usize)> {
+                let hist_deleted = if session_history_days > 0 {
+                    let cutoff = now.saturating_sub(session_history_days * 86_400);
+                    conn.execute(
+                        "DELETE FROM session_history WHERE stopped_at <= ?1",
+                        params![cutoff],
+                    )?
+                } else {
+                    0
+                };
+                let auth_deleted = if auth_logs_days > 0 {
+                    let cutoff = now.saturating_sub(auth_logs_days * 86_400);
+                    conn.execute(
+                        "DELETE FROM auth_logs WHERE created_at <= ?1",
+                        params![cutoff],
+                    )?
+                } else {
+                    0
+                };
+                if hist_deleted + auth_deleted > 0 {
+                    let _ = conn.execute_batch("PRAGMA incremental_vacuum(200);");
+                }
+                Ok((hist_deleted, auth_deleted))
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::ExecuteImport {
+            source,
+            bundle,
+            duplicate_policy,
+            profile_map,
+            batch_code,
+            now,
+            reply,
+        } => {
+            let res = execute_import_tx(
+                conn,
+                &source,
+                bundle,
+                &duplicate_policy,
+                &profile_map,
+                &batch_code,
+                now,
+            );
             let _ = reply.send(res);
         }
         DbWriteCmd::UpdateSettings { settings, reply } => {
@@ -1819,4 +2421,321 @@ fn migrate_session_list_tx(
 
     tx.commit()?;
     Ok(migrated)
+}
+
+fn build_cleanup_where(filter: &CleanupFilter, now: i64) -> Result<(String, Vec<Box<dyn rusqlite::ToSql>>)> {
+    let allowed = [
+        "expired_validity",
+        "expired_uptime",
+        "expired_quota",
+        "disabled",
+        "unused",
+    ];
+    let statuses: Vec<String> = filter
+        .statuses
+        .iter()
+        .filter(|s| allowed.contains(&s.as_str()))
+        .cloned()
+        .collect();
+    if statuses.is_empty() {
+        anyhow::bail!("اختر حالة واحدة على الأقل للتنظيف");
+    }
+
+    let mut parts = Vec::new();
+    let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+
+    let placeholders: Vec<String> = statuses
+        .iter()
+        .map(|st| {
+            let idx = params_vec.len() + 1;
+            params_vec.push(Box::new(st.clone()));
+            format!("?{idx}")
+        })
+        .collect();
+    parts.push(format!("v.status IN ({})", placeholders.join(", ")));
+
+    if filter.older_than_days > 0 {
+        let cutoff = now.saturating_sub(filter.older_than_days * 86_400);
+        let idx = params_vec.len() + 1;
+        params_vec.push(Box::new(cutoff));
+        parts.push(format!(
+            "COALESCE(v.expired_at, v.expires_at, v.created_at) <= ?{idx}"
+        ));
+    }
+    if let Some(bid) = filter.batch_id {
+        let idx = params_vec.len() + 1;
+        params_vec.push(Box::new(bid));
+        parts.push(format!("v.batch_id = ?{idx}"));
+    }
+    if let Some(pid) = filter.profile_id {
+        let idx = params_vec.len() + 1;
+        params_vec.push(Box::new(pid));
+        parts.push(format!("v.profile_id = ?{idx}"));
+    }
+
+    Ok((parts.join(" AND "), params_vec))
+}
+
+fn seed_default_templates(conn: &mut Connection, now: i64) -> Result<()> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM card_templates", [], |r| r.get(0))?;
+    if count > 0 {
+        return Ok(());
+    }
+
+    let defaults = [
+        (
+            "قالب A4 القياسي (4×10)",
+            "a4_grid",
+            serde_json::json!({
+                "columns": 4,
+                "brand_title": "شبكة القناص",
+                "accent_color": "#0B6E99",
+                "show_price": true,
+                "show_limits": true,
+                "show_password": true,
+                "show_qr": true,
+                "qr_url_template": "http://hotspot.local/login?username={username}&password={password}",
+                "card_height_mm": 44,
+                "duplex": false
+            })
+            .to_string(),
+        ),
+        (
+            "قالب A4 بخلفية مخصصة + وجهين",
+            "a4_image_overlay",
+            serde_json::json!({
+                "columns": 3,
+                "card_width_mm": 64,
+                "card_height_mm": 40,
+                "duplex": true,
+                "show_qr": true,
+                "qr_url_template": "http://hotspot.local/login?username={username}&password={password}",
+                "fields": {
+                    "username": { "x": 50, "y": 46, "size": 14, "color": "#0F1E2E", "show": true },
+                    "password": { "x": 50, "y": 62, "size": 11, "color": "#334E68", "show": true },
+                    "profile": { "x": 18, "y": 18, "size": 10, "color": "#0B6E99", "show": true },
+                    "price": { "x": 82, "y": 18, "size": 10, "color": "#0F7B55", "show": true },
+                    "qr": { "x": 16, "y": 64, "size": 42, "show": true }
+                }
+            })
+            .to_string(),
+        ),
+        (
+            "قالب حراري 80mm + QR",
+            "thermal_80",
+            serde_json::json!({
+                "brand_title": "شبكة القناص",
+                "show_price": true,
+                "show_limits": true,
+                "show_password": true,
+                "show_qr": true,
+                "qr_url_template": "http://hotspot.local/login?username={username}&password={password}",
+                "footer_note": "شكراً لاستخدامكم شبكتنا"
+            })
+            .to_string(),
+        ),
+        (
+            "قالب حراري 58mm + QR",
+            "thermal_58",
+            serde_json::json!({
+                "brand_title": "شبكة القناص",
+                "show_price": true,
+                "show_limits": true,
+                "show_password": true,
+                "show_qr": true,
+                "qr_url_template": "http://hotspot.local/login?username={username}&password={password}",
+                "footer_note": "أهلاً بكم"
+            })
+            .to_string(),
+        ),
+    ];
+
+    for (name, ttype, cfg_json) in defaults {
+        conn.execute(
+            "INSERT INTO card_templates (name, template_type, config_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![name, ttype, cfg_json, now],
+        )?;
+    }
+    Ok(())
+}
+
+fn execute_import_tx(
+    conn: &mut Connection,
+    source: &str,
+    bundle: ParsedImportBundle,
+    duplicate_policy: &str,
+    profile_map: &HashMap<String, i64>,
+    batch_code: &str,
+    now: i64,
+) -> Result<(ImportExecuteResponse, Vec<Profile>)> {
+    let tx = conn.transaction()?;
+
+    // Load existing profiles by lowercase name
+    let mut resolved_profiles: HashMap<String, i64> = HashMap::new();
+    {
+        let mut stmt = tx.prepare("SELECT id, name FROM profiles")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for (pid, pname) in rows.flatten() {
+            resolved_profiles.insert(pname.trim().to_lowercase(), pid);
+        }
+    }
+
+    // Apply explicit UI profile mapping overrides first
+    for (src_name, &target_pid) in profile_map {
+        if target_pid > 0 {
+            resolved_profiles.insert(src_name.trim().to_lowercase(), target_pid);
+        }
+    }
+
+    let mut created_profiles = Vec::new();
+    for spec in &bundle.profiles {
+        let key = spec.name.trim().to_lowercase();
+        if resolved_profiles.contains_key(&key) {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO profiles (name, mikrotik_group, price, validity_sec, validity_mode, uptime_limit_sec,
+                                   quota_limit_bytes, shared_users, kick_oldest_on_limit, lock_mac_on_first_login, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'first_auth', ?5, ?6, ?7, 0, 0, ?8)",
+            params![
+                spec.name,
+                spec.mikrotik_group,
+                spec.price,
+                spec.validity_sec,
+                spec.uptime_limit_sec,
+                spec.quota_limit_bytes,
+                spec.shared_users,
+                now
+            ],
+        )?;
+        let pid = tx.last_insert_rowid();
+        resolved_profiles.insert(key, pid);
+        created_profiles.push(Profile {
+            id: pid,
+            name: spec.name.clone(),
+            mikrotik_group: spec.mikrotik_group.clone(),
+            price: spec.price,
+            validity_sec: spec.validity_sec,
+            validity_mode: "first_auth".to_string(),
+            uptime_limit_sec: spec.uptime_limit_sec,
+            quota_limit_bytes: spec.quota_limit_bytes,
+            shared_users: spec.shared_users,
+            kick_oldest_on_limit: false,
+            lock_mac_on_first_login: false,
+            custom_rate_limit: None,
+            address_list: None,
+            allowed_hours_json: None,
+            created_at: now,
+        });
+    }
+
+    let primary_profile_id = bundle
+        .vouchers
+        .first()
+        .and_then(|v| resolved_profiles.get(&v.profile_name.trim().to_lowercase()).copied())
+        .or_else(|| resolved_profiles.values().next().copied())
+        .ok_or_else(|| anyhow!("لا توجد باقة صالحة لربط الكروت المستوردة"))?;
+
+    let quantity = bundle.vouchers.len() as i64;
+    tx.execute(
+        "INSERT INTO batches (batch_code, profile_id, reseller_id, prefix, quantity, unit_price, is_frozen, created_at)
+         VALUES (?1, ?2, NULL, ?3, ?4, 0, 0, ?5)",
+        params![batch_code, primary_profile_id, source, quantity, now],
+    )?;
+    let batch_id = tx.last_insert_rowid();
+
+    let mut imported_count = 0usize;
+    let mut skipped_duplicates = 0usize;
+    let mut updated_count = 0usize;
+    let overwrite = duplicate_policy == "update";
+
+    {
+        let mut insert_stmt = tx.prepare_cached(
+            "INSERT OR IGNORE INTO vouchers (
+                username, username_norm, password, profile_id, batch_id, status,
+                uptime_used_sec, bytes_in, bytes_out, locked_mac, created_at,
+                first_login_at, expires_at, expired_at, source
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        )?;
+        let mut update_stmt = tx.prepare_cached(
+            "UPDATE vouchers SET
+                password = COALESCE(?2, password),
+                profile_id = ?3,
+                status = ?4,
+                uptime_used_sec = ?5,
+                bytes_in = ?6,
+                bytes_out = ?7,
+                locked_mac = COALESCE(?8, locked_mac),
+                expires_at = COALESCE(?9, expires_at),
+                source = ?10
+             WHERE username_norm = ?1",
+        )?;
+
+        for v in &bundle.vouchers {
+            let pid = resolved_profiles
+                .get(&v.profile_name.trim().to_lowercase())
+                .copied()
+                .unwrap_or(primary_profile_id);
+            let username = v.username.trim();
+            let username_norm = username.to_lowercase();
+            let first_login_at = if v.status != "unused" { Some(now) } else { None };
+            let expired_at = if v.status.starts_with("expired_") { Some(now) } else { None };
+
+            let inserted = insert_stmt.execute(params![
+                username,
+                username_norm,
+                v.password,
+                pid,
+                batch_id,
+                v.status,
+                v.uptime_used_sec,
+                v.bytes_in,
+                v.bytes_out,
+                v.locked_mac,
+                now,
+                first_login_at,
+                v.expires_at,
+                expired_at,
+                source,
+            ])?;
+
+            if inserted > 0 {
+                imported_count += 1;
+            } else if overwrite {
+                let updated = update_stmt.execute(params![
+                    username_norm,
+                    v.password,
+                    pid,
+                    v.status,
+                    v.uptime_used_sec,
+                    v.bytes_in,
+                    v.bytes_out,
+                    v.locked_mac,
+                    v.expires_at,
+                    source,
+                ])?;
+                if updated > 0 {
+                    updated_count += 1;
+                }
+            } else {
+                skipped_duplicates += 1;
+            }
+        }
+    }
+
+    tx.commit()?;
+    Ok((
+        ImportExecuteResponse {
+            source: source.to_string(),
+            batch_id: Some(batch_id),
+            batch_code: Some(batch_code.to_string()),
+            profiles_created: created_profiles.len(),
+            imported_count,
+            skipped_duplicates,
+            updated_count,
+            warnings: bundle.warnings,
+        },
+        created_profiles,
+    ))
 }

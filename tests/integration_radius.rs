@@ -392,6 +392,7 @@ async fn end_to_end_radius_protocols_and_scale() {
         reseller_id: None,
         prefix: None,
         unit_price: prof_10g.price,
+        template_id: None,
         vouchers: vec![NewVoucherInsert {
             username: "K10G".to_string(),
             username_norm: "k10g".to_string(),
@@ -410,6 +411,7 @@ async fn end_to_end_radius_protocols_and_scale() {
         reseller_id: None,
         prefix: None,
         unit_price: prof_mac.price,
+        template_id: None,
         vouchers: vec![NewVoucherInsert {
             username: "NOPASS1".to_string(),
             username_norm: "nopass1".to_string(),
@@ -635,6 +637,7 @@ async fn end_to_end_radius_protocols_and_scale() {
             reseller_id: None,
             prefix: Some("L".to_string()),
             unit_price: prof_10g.price,
+            template_id: None,
             vouchers: batch_vouchers.clone(),
             now,
             reply,

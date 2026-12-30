@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
-/// Run periodic Batch Flusher and Stale Session Watchdog.
+/// Run periodic Batch Flusher, Stale Session Watchdog, and optional auto-cleanup.
 pub async fn run_watchdog(state: Arc<AppState>, mut shutdown_rx: tokio::sync::watch::Receiver<bool>) {
     let mut last_flush = chrono::Utc::now().timestamp();
     let mut last_stale_check = last_flush;
+    let mut last_auto_cleanup = last_flush;
 
     loop {
         let interval = Duration::from_secs(5);
@@ -41,6 +42,19 @@ pub async fn run_watchdog(state: Arc<AppState>, mut shutdown_rx: tokio::sync::wa
             if let Err(e) = cleanup_stale_sessions(&state, now).await {
                 warn!(error = %e, "Stale session cleanup error");
             }
+        }
+
+        if cfg.auto_cleanup_enabled && now - last_auto_cleanup >= 21_600 {
+            last_auto_cleanup = now;
+            let _ = state
+                .db
+                .send_write(|reply| DbWriteCmd::CleanupOldLogs {
+                    session_history_days: 90,
+                    auth_logs_days: 30,
+                    now,
+                    reply,
+                })
+                .await;
         }
     }
 }

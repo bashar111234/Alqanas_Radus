@@ -170,8 +170,11 @@ pub struct VoucherListItem {
     pub uptime_used_sec: i64,
     pub bytes_in: i64,
     pub bytes_out: i64,
+    pub extra_uptime_sec: i64,
+    pub extra_quota_bytes: i64,
     pub uptime_limit_sec: i64,
     pub quota_limit_bytes: i64,
+    pub lock_mac_override: Option<i64>,
     pub locked_mac: Option<String>,
     pub created_at: i64,
     pub first_login_at: Option<i64>,
@@ -198,6 +201,7 @@ pub struct BatchSummary {
     pub quantity: i64,
     pub unit_price: f64,
     pub is_frozen: bool,
+    pub template_id: Option<i64>,
     pub created_at: i64,
     pub unused_count: i64,
     pub active_count: i64,
@@ -225,8 +229,51 @@ pub struct BatchPrintResponse {
     pub profile_name: String,
     pub unit_price: f64,
     pub quantity: i64,
+    pub template_id: Option<i64>,
     pub created_at: i64,
     pub cards: Vec<PrintVoucherCard>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CardTemplate {
+    pub id: i64,
+    pub name: String,
+    pub template_type: String,
+    pub config_json: String,
+    pub front_image_path: Option<String>,
+    pub back_image_path: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtendedVoucherInfo {
+    pub voucher_id: i64,
+    pub status: String,
+    pub uptime_limit_sec: i64,
+    pub quota_limit_bytes: i64,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CleanupFilter {
+    pub statuses: Vec<String>,
+    pub older_than_days: i64,
+    pub batch_id: Option<i64>,
+    pub profile_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CleanupPreviewResponse {
+    pub total_matching: i64,
+    pub skipped_online: i64,
+    pub sample_usernames: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CleanupResultResponse {
+    pub deleted_vouchers: usize,
+    pub deleted_history: usize,
+    pub deleted_auth_logs: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
