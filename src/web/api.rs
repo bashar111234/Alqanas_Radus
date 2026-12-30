@@ -1,0 +1,1248 @@
+use crate::db::{DbWriteCmd, NasInput, ProfileInput, SectorInput, StopSessionCmd};
+use crate::models::{
+    ActiveSession, NasClientView, NewVoucherInsert, PublicCheckResponse,
+};
+use crate::radius::coa::{self, CoaOutcome};
+use crate::security::{self, CodeCharset, SessionClaims};
+use crate::state::AppState;
+use crate::time_guard::{date_str_in_tz, is_time_sane};
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+const SESSION_COOKIE: &str = "qanas_session";
+const SESSION_TTL_SEC: i64 = 86_400;
+
+pub struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    pub fn bad_request(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: msg.into(),
+        }
+    }
+    pub fn unauthorized(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: msg.into(),
+        }
+    }
+    pub fn not_found(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            message: msg.into(),
+        }
+    }
+    pub fn internal(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: msg.into(),
+        }
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        Self::internal(e.to_string())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(serde_json::json!({ "error": self.message })),
+        )
+            .into_response()
+    }
+}
+
+pub struct AuthAdmin(pub SessionClaims);
+
+impl FromRequestParts<Arc<AppState>> for AuthAdmin {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let token = extract_cookie(&parts.headers, SESSION_COOKIE)
+            .ok_or_else(|| ApiError::unauthorized("يجب تسجيل الدخول أولاً"))?;
+        let now = chrono::Utc::now().timestamp();
+        let claims = security::verify_session_token(&state.session_secret, &token, now)
+            .ok_or_else(|| ApiError::unauthorized("انتهت صلاحية الجلسة، أعد تسجيل الدخول"))?;
+        Ok(AuthAdmin(claims))
+    }
+}
+
+fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    let cookie_hdr = headers.get(COOKIE)?.to_str().ok()?;
+    for part in cookie_hdr.split(';') {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim() == name {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+// ---- Auth Endpoints ----
+
+#[derive(Deserialize)]
+pub struct LoginReq {
+    pub username: String,
+    pub password: String,
+}
+
+pub async fn login(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<LoginReq>,
+) -> Result<Response, ApiError> {
+    let uname = req.username.trim().to_string();
+    let admin = state
+        .db
+        .find_admin_by_username(uname)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("اسم المستخدم أو كلمة المرور غير صحيحة"))?;
+
+    if !admin.is_active || !security::verify_password(&req.password, &admin.password_hash) {
+        return Err(ApiError::unauthorized("اسم المستخدم أو كلمة المرور غير صحيحة"));
+    }
+
+    let now = chrono::Utc::now().timestamp();
+    let token = security::sign_session_token(
+        &state.session_secret,
+        admin.id,
+        &admin.username,
+        &admin.role,
+        now,
+        SESSION_TTL_SEC,
+    );
+
+    let cookie = format!(
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SEC}"
+    );
+    let mut resp = Json(serde_json::json!({
+        "ok": true,
+        "username": admin.username,
+        "role": admin.role
+    }))
+    .into_response();
+    resp.headers_mut()
+        .insert(SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    Ok(resp)
+}
+
+pub async fn logout() -> Response {
+    let cookie = format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
+    resp.headers_mut()
+        .insert(SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    resp
+}
+
+pub async fn me(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Json<serde_json::Value> {
+    let now = chrono::Utc::now().timestamp();
+    if let Some(tok) = extract_cookie(&headers, SESSION_COOKIE) {
+        if let Some(claims) = security::verify_session_token(&state.session_secret, &tok, now) {
+            return Json(serde_json::json!({
+                "authenticated": true,
+                "admin_id": claims.admin_id,
+                "username": claims.username,
+                "role": claims.role
+            }));
+        }
+    }
+    Json(serde_json::json!({ "authenticated": false }))
+}
+
+// ---- Public /check API ----
+
+#[derive(Deserialize)]
+pub struct PublicCheckQuery {
+    pub username: String,
+}
+
+pub async fn public_check(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<PublicCheckQuery>,
+) -> Result<Json<PublicCheckResponse>, ApiError> {
+    let cfg = state.settings_snapshot();
+    let raw = q.username;
+    let uname = if cfg.trim_username {
+        raw.trim().to_string()
+    } else {
+        raw
+    };
+    if uname.is_empty() {
+        return Err(ApiError::bad_request("أدخل رمز الكرت أولاً"));
+    }
+    let uname_norm = uname.trim().to_lowercase();
+
+    let Some(v) = state
+        .db
+        .lookup_voucher_for_auth(uname.clone(), uname_norm, cfg.case_insensitive_username)
+        .await?
+    else {
+        return Ok(Json(PublicCheckResponse {
+            found: false,
+            username: uname,
+            status: "not_found".to_string(),
+            status_ar: "غير موجود".to_string(),
+            profile_name: None,
+            remaining_uptime_sec: None,
+            remaining_quota_bytes: None,
+            uptime_limit_sec: None,
+            quota_limit_bytes: None,
+            uptime_used_sec: None,
+            bytes_used: None,
+            expires_at: None,
+            active_devices: 0,
+            message: "لم يتم العثور على هذا الكرت في النظام".to_string(),
+        }));
+    };
+
+    let live = state.get_voucher_live_sessions(v.id);
+    let live_time: i64 = live.iter().map(|s| s.session_time_sec).sum();
+    let live_bytes: i64 = live
+        .iter()
+        .map(|s| s.bytes_in.saturating_add(s.bytes_out))
+        .sum();
+
+    let total_uptime_used = v.uptime_used_sec.saturating_add(live_time);
+    let total_bytes_used = v
+        .bytes_in
+        .saturating_add(v.bytes_out)
+        .saturating_add(live_bytes);
+
+    let uptime_limit = if v.profile.uptime_limit_sec > 0 {
+        Some(v.profile.uptime_limit_sec.saturating_add(v.extra_uptime_sec))
+    } else {
+        None
+    };
+    let quota_limit = if v.profile.quota_limit_bytes > 0 {
+        Some(v.profile.quota_limit_bytes.saturating_add(v.extra_quota_bytes))
+    } else {
+        None
+    };
+
+    let rem_uptime = uptime_limit.map(|l| (l - total_uptime_used).max(0));
+    let rem_quota = quota_limit.map(|l| (l - total_bytes_used).max(0));
+
+    let effective_status = if v.batch_is_frozen {
+        "disabled".to_string()
+    } else {
+        v.status.clone()
+    };
+
+    let status_ar = match effective_status.as_str() {
+        "unused" => "جديد (لم يُستخدم بعد)",
+        "active" => "نشط وشغّال",
+        "disabled" => "موقوف / مجمّد",
+        "expired_validity" => "منتهي الصلاحية الزمنية",
+        "expired_uptime" => "منتهي رصيد الوقت",
+        "expired_quota" => "منتهي رصيد البيانات",
+        _ => "غير معروف",
+    }
+    .to_string();
+
+    Ok(Json(PublicCheckResponse {
+        found: true,
+        username: v.username,
+        status: effective_status,
+        status_ar: status_ar.clone(),
+        profile_name: Some(v.profile.name),
+        remaining_uptime_sec: rem_uptime,
+        remaining_quota_bytes: rem_quota,
+        uptime_limit_sec: uptime_limit,
+        quota_limit_bytes: quota_limit,
+        uptime_used_sec: Some(total_uptime_used),
+        bytes_used: Some(total_bytes_used),
+        expires_at: v.expires_at,
+        active_devices: live.len(),
+        message: status_ar,
+    }))
+}
+
+// ---- Dashboard ----
+
+pub async fn dashboard(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<crate::models::DashboardStats>, ApiError> {
+    let now = chrono::Utc::now().timestamp();
+    let cfg = state.settings_snapshot();
+    let today = date_str_in_tz(now, &cfg.timezone);
+    let mut stats = state.db.get_dashboard_counts(today).await?;
+    stats.active_sessions_count = state.active_sessions.len();
+    stats.nas_count = state.nas_by_id.len();
+    stats.profiles_count = state.profiles_by_id.len();
+    stats.server_time = now;
+    stats.time_is_sane = is_time_sane(now, cfg.last_known_time, cfg.time_guard_enabled);
+    stats.currency = cfg.default_currency;
+    stats.timezone = cfg.timezone;
+    Ok(Json(stats))
+}
+
+// ---- NAS Endpoints ----
+
+#[derive(Deserialize)]
+pub struct NasReq {
+    pub name: String,
+    pub ip_address: String,
+    pub nas_identifier: Option<String>,
+    pub secret: Option<String>,
+    pub ros_version: Option<String>,
+    pub coa_port: Option<u16>,
+    pub require_msg_auth: Option<bool>,
+    pub is_active: Option<bool>,
+}
+
+pub async fn list_nas(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<NasClientView>>, ApiError> {
+    let items = state.db.list_nas().await?;
+    Ok(Json(items.iter().map(NasClientView::from).collect()))
+}
+
+pub async fn create_nas(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<NasReq>,
+) -> Result<Json<NasClientView>, ApiError> {
+    let name = req.name.trim().to_string();
+    let ip = req.ip_address.trim().to_string();
+    let secret = req.secret.unwrap_or_default();
+    if name.is_empty() || ip.is_empty() || secret.trim().is_empty() {
+        return Err(ApiError::bad_request("الاسم وعنوان IP والمفتاح السري مطلوبة"));
+    }
+    ip.parse::<std::net::IpAddr>()
+        .map_err(|_| ApiError::bad_request("عنوان IP غير صالح"))?;
+
+    let ros_version = req.ros_version.unwrap_or_else(|| "v7".to_string());
+    let now = chrono::Utc::now().timestamp();
+    let created = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateNas {
+            input: NasInput {
+                name,
+                ip_address: ip,
+                nas_identifier: req.nas_identifier.filter(|s| !s.trim().is_empty()),
+                secret,
+                ros_version,
+                coa_port: req.coa_port.unwrap_or(3799),
+                require_msg_auth: req.require_msg_auth.unwrap_or(false),
+                is_active: req.is_active.unwrap_or(true),
+            },
+            now,
+            reply,
+        })
+        .await?;
+
+    state
+        .nas_by_ip
+        .insert(created.ip_address.clone(), created.clone());
+    state.nas_by_id.insert(created.id, created.clone());
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "create_nas",
+            Some(&created.ip_address),
+            None,
+        )
+        .await;
+    Ok(Json(NasClientView::from(&created)))
+}
+
+pub async fn update_nas(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<NasReq>,
+) -> Result<Json<NasClientView>, ApiError> {
+    let name = req.name.trim().to_string();
+    let ip = req.ip_address.trim().to_string();
+    if name.is_empty() || ip.is_empty() {
+        return Err(ApiError::bad_request("الاسم وعنوان IP مطلوبان"));
+    }
+    ip.parse::<std::net::IpAddr>()
+        .map_err(|_| ApiError::bad_request("عنوان IP غير صالح"))?;
+
+    let old_ip = state.nas_by_id.get(&id).map(|r| r.ip_address.clone());
+    let updated = state
+        .db
+        .send_write(|reply| DbWriteCmd::UpdateNas {
+            id,
+            input: NasInput {
+                name,
+                ip_address: ip,
+                nas_identifier: req.nas_identifier.filter(|s| !s.trim().is_empty()),
+                secret: req.secret.unwrap_or_default(),
+                ros_version: req.ros_version.unwrap_or_else(|| "v7".to_string()),
+                coa_port: req.coa_port.unwrap_or(3799),
+                require_msg_auth: req.require_msg_auth.unwrap_or(false),
+                is_active: req.is_active.unwrap_or(true),
+            },
+            reply,
+        })
+        .await?;
+
+    if let Some(oip) = old_ip {
+        if oip != updated.ip_address {
+            state.nas_by_ip.remove(&oip);
+        }
+    }
+    state
+        .nas_by_ip
+        .insert(updated.ip_address.clone(), updated.clone());
+    state.nas_by_id.insert(updated.id, updated.clone());
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "update_nas",
+            Some(&updated.ip_address),
+            None,
+        )
+        .await;
+    Ok(Json(NasClientView::from(&updated)))
+}
+
+pub async fn delete_nas(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let deleted = state
+        .db
+        .send_write(|reply| DbWriteCmd::DeleteNas { id, reply })
+        .await?;
+    if !deleted {
+        return Err(ApiError::not_found("الراوتر غير موجود"));
+    }
+    if let Some((_, old)) = state.nas_by_id.remove(&id) {
+        state.nas_by_ip.remove(&old.ip_address);
+    }
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "delete_nas",
+            Some(&id.to_string()),
+            None,
+        )
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ---- Profiles Endpoints ----
+
+#[derive(Deserialize)]
+pub struct ProfileReq {
+    pub name: String,
+    pub mikrotik_group: String,
+    pub price: Option<f64>,
+    pub validity_sec: Option<i64>,
+    pub validity_mode: Option<String>,
+    pub uptime_limit_sec: Option<i64>,
+    pub quota_limit_bytes: Option<i64>,
+    pub shared_users: Option<i64>,
+    pub kick_oldest_on_limit: Option<bool>,
+    pub lock_mac_on_first_login: Option<bool>,
+    pub custom_rate_limit: Option<String>,
+    pub address_list: Option<String>,
+    pub allowed_hours_json: Option<String>,
+}
+
+pub async fn list_profiles(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<crate::models::Profile>>, ApiError> {
+    Ok(Json(state.db.list_profiles().await?))
+}
+
+pub async fn create_profile(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ProfileReq>,
+) -> Result<Json<crate::models::Profile>, ApiError> {
+    let name = req.name.trim().to_string();
+    let mikrotik_group = req.mikrotik_group.trim().to_string();
+    if name.is_empty() || mikrotik_group.is_empty() {
+        return Err(ApiError::bad_request("اسم الباقة واسم البروفايل في المايكروتيك مطلوبان"));
+    }
+    if let Some(ref ah) = req.allowed_hours_json {
+        if !ah.trim().is_empty() && serde_json::from_str::<serde_json::Value>(ah).is_err() {
+            return Err(ApiError::bad_request("صيغة JSON لأوقات العمل غير صحيحة"));
+        }
+    }
+
+    let now = chrono::Utc::now().timestamp();
+    let created = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateProfile {
+            input: ProfileInput {
+                name,
+                mikrotik_group,
+                price: req.price.unwrap_or(0.0).max(0.0),
+                validity_sec: req.validity_sec.unwrap_or(0).max(0),
+                validity_mode: req.validity_mode.unwrap_or_else(|| "first_auth".to_string()),
+                uptime_limit_sec: req.uptime_limit_sec.unwrap_or(0).max(0),
+                quota_limit_bytes: req.quota_limit_bytes.unwrap_or(0).max(0),
+                shared_users: req.shared_users.unwrap_or(1).max(0),
+                kick_oldest_on_limit: req.kick_oldest_on_limit.unwrap_or(false),
+                lock_mac_on_first_login: req.lock_mac_on_first_login.unwrap_or(false),
+                custom_rate_limit: req.custom_rate_limit.filter(|s| !s.trim().is_empty()),
+                address_list: req.address_list.filter(|s| !s.trim().is_empty()),
+                allowed_hours_json: req.allowed_hours_json.filter(|s| !s.trim().is_empty()),
+            },
+            now,
+            reply,
+        })
+        .await?;
+
+    state.profiles_by_id.insert(created.id, created.clone());
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "create_profile",
+            Some(&created.name),
+            None,
+        )
+        .await;
+    Ok(Json(created))
+}
+
+pub async fn update_profile(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<ProfileReq>,
+) -> Result<Json<crate::models::Profile>, ApiError> {
+    let name = req.name.trim().to_string();
+    let mikrotik_group = req.mikrotik_group.trim().to_string();
+    if name.is_empty() || mikrotik_group.is_empty() {
+        return Err(ApiError::bad_request("اسم الباقة واسم البروفايل في المايكروتيك مطلوبان"));
+    }
+
+    let updated = state
+        .db
+        .send_write(|reply| DbWriteCmd::UpdateProfile {
+            id,
+            input: ProfileInput {
+                name,
+                mikrotik_group,
+                price: req.price.unwrap_or(0.0).max(0.0),
+                validity_sec: req.validity_sec.unwrap_or(0).max(0),
+                validity_mode: req.validity_mode.unwrap_or_else(|| "first_auth".to_string()),
+                uptime_limit_sec: req.uptime_limit_sec.unwrap_or(0).max(0),
+                quota_limit_bytes: req.quota_limit_bytes.unwrap_or(0).max(0),
+                shared_users: req.shared_users.unwrap_or(1).max(0),
+                kick_oldest_on_limit: req.kick_oldest_on_limit.unwrap_or(false),
+                lock_mac_on_first_login: req.lock_mac_on_first_login.unwrap_or(false),
+                custom_rate_limit: req.custom_rate_limit.filter(|s| !s.trim().is_empty()),
+                address_list: req.address_list.filter(|s| !s.trim().is_empty()),
+                allowed_hours_json: req.allowed_hours_json.filter(|s| !s.trim().is_empty()),
+            },
+            reply,
+        })
+        .await?;
+
+    state.profiles_by_id.insert(updated.id, updated.clone());
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "update_profile",
+            Some(&updated.name),
+            None,
+        )
+        .await;
+    Ok(Json(updated))
+}
+
+pub async fn delete_profile(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let deleted = state
+        .db
+        .send_write(|reply| DbWriteCmd::DeleteProfile { id, reply })
+        .await
+        .map_err(|_| ApiError::bad_request("لا يمكن حذف الباقة لأنها مرتبطة بكروت أو دفعات"))?;
+    if !deleted {
+        return Err(ApiError::not_found("الباقة غير موجودة"));
+    }
+    state.profiles_by_id.remove(&id);
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "delete_profile",
+            Some(&id.to_string()),
+            None,
+        )
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ---- Sectors Endpoints ----
+
+#[derive(Deserialize)]
+pub struct SectorReq {
+    pub name: String,
+    pub match_type: String,
+    pub match_value: String,
+    pub nas_id: Option<i64>,
+    pub notes: Option<String>,
+}
+
+pub async fn list_sectors(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<crate::models::Sector>>, ApiError> {
+    Ok(Json(state.db.list_sectors().await?))
+}
+
+pub async fn create_sector(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SectorReq>,
+) -> Result<Json<crate::models::Sector>, ApiError> {
+    if req.name.trim().is_empty() || req.match_value.trim().is_empty() {
+        return Err(ApiError::bad_request("اسم القطاع وقيمة المطابقة مطلوبان"));
+    }
+    if req.match_type == "ip_cidr" && req.match_value.trim().parse::<ipnet::IpNet>().is_err() {
+        return Err(ApiError::bad_request("صيغة IP CIDR غير صالحة (مثال: 10.10.5.0/24)"));
+    }
+
+    let created = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateSector {
+            input: SectorInput {
+                name: req.name.trim().to_string(),
+                match_type: req.match_type,
+                match_value: req.match_value.trim().to_string(),
+                nas_id: req.nas_id,
+                notes: req.notes,
+            },
+            reply,
+        })
+        .await?;
+
+    let all = state.db.list_sectors().await?;
+    *state.sectors.write().unwrap() = all;
+    Ok(Json(created))
+}
+
+pub async fn delete_sector(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let deleted = state
+        .db
+        .send_write(|reply| DbWriteCmd::DeleteSector { id, reply })
+        .await?;
+    if !deleted {
+        return Err(ApiError::not_found("القطاع غير موجود"));
+    }
+    let all = state.db.list_sectors().await?;
+    *state.sectors.write().unwrap() = all;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ---- Batches & Zero-DB-Impact Printing ----
+
+#[derive(Deserialize)]
+pub struct CreateBatchReq {
+    pub profile_id: i64,
+    pub quantity: usize,
+    pub prefix: Option<String>,
+    pub username_len: Option<usize>,
+    pub password_mode: Option<String>,
+    pub password_len: Option<usize>,
+    pub charset: Option<String>,
+    pub reseller_id: Option<i64>,
+    pub batch_code: Option<String>,
+}
+
+pub async fn list_batches(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<crate::models::BatchSummary>>, ApiError> {
+    Ok(Json(state.db.list_batches().await?))
+}
+
+pub async fn create_batch(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateBatchReq>,
+) -> Result<Json<crate::models::BatchPrintResponse>, ApiError> {
+    if req.quantity == 0 || req.quantity > 50_000 {
+        return Err(ApiError::bad_request("الكمية يجب أن تكون بين 1 و 50,000 كرت"));
+    }
+    let profile = state
+        .profiles_by_id
+        .get(&req.profile_id)
+        .map(|r| r.value().clone())
+        .ok_or_else(|| ApiError::not_found("الباقة المحددة غير موجودة"))?;
+
+    let now = chrono::Utc::now().timestamp();
+    let cfg = state.settings_snapshot();
+    let prefix = req
+        .prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let uname_len = req.username_len.unwrap_or(8).clamp(4, 24);
+    let charset = CodeCharset::from_str(req.charset.as_deref().unwrap_or("upper"));
+    let pw_mode = req.password_mode.as_deref().unwrap_or("none");
+    let pw_len = req.password_len.unwrap_or(6).clamp(4, 24);
+
+    let batch_code = req
+        .batch_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let d = date_str_in_tz(now, &cfg.timezone).replace('-', "");
+            let suffix = security::generate_code(4, CodeCharset::UpperAlnum);
+            format!("B-{d}-{suffix}")
+        });
+
+    let fixed_expires_at = if profile.validity_mode == "created" && profile.validity_sec > 0 {
+        Some(now + profile.validity_sec)
+    } else {
+        None
+    };
+
+    let mut seen = HashSet::with_capacity(req.quantity);
+    let mut vouchers = Vec::with_capacity(req.quantity);
+
+    while vouchers.len() < req.quantity {
+        let core = security::generate_code(uname_len, charset);
+        let username = match &prefix {
+            Some(p) => format!("{p}{core}"),
+            None => core,
+        };
+        let username_norm = username.to_lowercase();
+        if !seen.insert(username_norm.clone()) {
+            continue;
+        }
+        let password = match pw_mode {
+            "same" => Some(username.clone()),
+            "random" => Some(security::generate_code(pw_len, charset)),
+            _ => None,
+        };
+        vouchers.push(NewVoucherInsert {
+            username,
+            username_norm,
+            password,
+            expires_at: fixed_expires_at,
+        });
+    }
+
+    let unit_price = profile.price;
+    let profile_id = profile.id;
+    let res = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateBatchAndVouchers {
+            batch_code: batch_code.clone(),
+            profile_id,
+            reseller_id: req.reseller_id,
+            prefix,
+            unit_price,
+            vouchers,
+            now,
+            reply,
+        })
+        .await?;
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "create_batch",
+            Some(&res.batch_code),
+            Some(serde_json::json!({ "quantity": res.quantity, "profile_id": profile_id }).to_string()),
+        )
+        .await;
+
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+pub struct FreezeReq {
+    pub is_frozen: bool,
+}
+
+pub async fn freeze_batch(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<FreezeReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let ok = state
+        .db
+        .send_write(|reply| DbWriteCmd::SetBatchFrozen {
+            batch_id: id,
+            is_frozen: req.is_frozen,
+            reply,
+        })
+        .await?;
+    if !ok {
+        return Err(ApiError::not_found("الدفعة غير موجودة"));
+    }
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            if req.is_frozen { "freeze_batch" } else { "unfreeze_batch" },
+            Some(&id.to_string()),
+            None,
+        )
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true, "is_frozen": req.is_frozen })))
+}
+
+pub async fn print_batch(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<crate::models::BatchPrintResponse>, ApiError> {
+    let res = state
+        .db
+        .get_batch_for_print(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("الدفعة غير موجودة"))?;
+    Ok(Json(res))
+}
+
+// ---- Vouchers Endpoints ----
+
+#[derive(Deserialize)]
+pub struct VoucherQuery {
+    pub search: Option<String>,
+    pub status: Option<String>,
+    pub batch_id: Option<i64>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+pub async fn list_vouchers(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<VoucherQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (items, total) = state
+        .db
+        .list_vouchers(
+            q.search,
+            q.status,
+            q.batch_id,
+            q.limit.unwrap_or(100),
+            q.offset.unwrap_or(0),
+        )
+        .await?;
+    Ok(Json(serde_json::json!({ "items": items, "total": total })))
+}
+
+#[derive(Deserialize)]
+pub struct VoucherStatusReq {
+    pub status: String,
+    pub disconnect_active: Option<bool>,
+}
+
+pub async fn set_voucher_status(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<VoucherStatusReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !matches!(req.status.as_str(), "active" | "disabled" | "unused") {
+        return Err(ApiError::bad_request("حالة غير مسموحة"));
+    }
+    let ok = state
+        .db
+        .send_write(|reply| DbWriteCmd::SetVoucherStatus {
+            voucher_id: id,
+            status: req.status.clone(),
+            reply,
+        })
+        .await?;
+    if !ok {
+        return Err(ApiError::not_found("الكرت غير موجود"));
+    }
+
+    if req.status == "disabled" && req.disconnect_active.unwrap_or(true) {
+        let now = chrono::Utc::now().timestamp();
+        let cfg = state.settings_snapshot();
+        let stat_date = date_str_in_tz(now, &cfg.timezone);
+        let sessions = state.get_voucher_live_sessions(id);
+        for s in sessions {
+            if let Some(nas) = state.nas_by_id.get(&s.nas_id).map(|r| r.value().clone()) {
+                let _ = coa::send_disconnect(
+                    &nas,
+                    &s.username,
+                    &s.acct_session_id,
+                    s.framed_ip.as_deref(),
+                    s.calling_station_id.as_deref(),
+                )
+                .await;
+            }
+            state.remove_active_session(&s.acct_session_id, s.nas_id);
+            state
+                .recently_stopped
+                .insert((s.acct_session_id.clone(), s.nas_id), now);
+            let _ = state
+                .db
+                .send_write(|reply| DbWriteCmd::StopSession {
+                    cmd: StopSessionCmd {
+                        acct_session_id: s.acct_session_id,
+                        nas_id: s.nas_id,
+                        nas_ip: s.nas_ip,
+                        username: s.username,
+                        voucher_id: s.voucher_id,
+                        sector_id: s.sector_id,
+                        framed_ip: s.framed_ip,
+                        calling_station_id: s.calling_station_id,
+                        started_at: s.started_at,
+                        stopped_at: now,
+                        duration_sec: s.session_time_sec,
+                        bytes_in: s.bytes_in,
+                        bytes_out: s.bytes_out,
+                        terminate_cause: "Admin-Reset".to_string(),
+                        stat_date: stat_date.clone(),
+                    },
+                    reply,
+                })
+                .await;
+        }
+    }
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "set_voucher_status",
+            Some(&id.to_string()),
+            Some(serde_json::json!({ "status": req.status }).to_string()),
+        )
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn unlock_voucher_mac(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let ok = state
+        .db
+        .send_write(|reply| DbWriteCmd::UnlockVoucherMac {
+            voucher_id: id,
+            reply,
+        })
+        .await?;
+    if !ok {
+        return Err(ApiError::not_found("الكرت غير موجود"));
+    }
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "unlock_voucher_mac",
+            Some(&id.to_string()),
+            None,
+        )
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ---- Live Sessions & CoA/PoD ----
+
+pub async fn list_active_sessions(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Json<Vec<ActiveSession>> {
+    let mut sessions: Vec<ActiveSession> = state
+        .active_sessions
+        .iter()
+        .map(|e| e.value().clone())
+        .collect();
+    sessions.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    Json(sessions)
+}
+
+#[derive(Deserialize)]
+pub struct DisconnectSessionReq {
+    pub acct_session_id: String,
+    pub nas_id: i64,
+}
+
+pub async fn disconnect_session(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<DisconnectSessionReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let sess = state
+        .active_sessions
+        .get(&(req.acct_session_id.clone(), req.nas_id))
+        .map(|r| r.value().clone())
+        .ok_or_else(|| ApiError::not_found("الجلسة غير موجودة في الذاكرة الحية"))?;
+
+    let nas = state
+        .nas_by_id
+        .get(&req.nas_id)
+        .map(|r| r.value().clone())
+        .ok_or_else(|| ApiError::not_found("الراوتر غير موجود"))?;
+
+    let outcome = coa::send_disconnect(
+        &nas,
+        &sess.username,
+        &sess.acct_session_id,
+        sess.framed_ip.as_deref(),
+        sess.calling_station_id.as_deref(),
+    )
+    .await?;
+
+    let (coa_status, coa_msg) = match &outcome {
+        CoaOutcome::Ack => ("ack", "تم فصل المشترك بنجاح (Disconnect-ACK)".to_string()),
+        CoaOutcome::Nak(m) => (
+            "nak",
+            format!("رفض الراوتر أمر الفصل (Disconnect-NAK): {}", m.as_deref().unwrap_or("")),
+        ),
+        CoaOutcome::Timeout => (
+            "timeout",
+            "لم يرد الراوتر على منفذ CoA 3799؛ تم إغلاق الجلسة محلياً".to_string(),
+        ),
+    };
+
+    let now = chrono::Utc::now().timestamp();
+    let cfg = state.settings_snapshot();
+    state.remove_active_session(&sess.acct_session_id, sess.nas_id);
+    state
+        .recently_stopped
+        .insert((sess.acct_session_id.clone(), sess.nas_id), now);
+
+    let _ = state
+        .db
+        .send_write(|reply| DbWriteCmd::StopSession {
+            cmd: StopSessionCmd {
+                acct_session_id: sess.acct_session_id,
+                nas_id: sess.nas_id,
+                nas_ip: sess.nas_ip,
+                username: sess.username.clone(),
+                voucher_id: sess.voucher_id,
+                sector_id: sess.sector_id,
+                framed_ip: sess.framed_ip,
+                calling_station_id: sess.calling_station_id,
+                started_at: sess.started_at,
+                stopped_at: now,
+                duration_sec: sess.session_time_sec,
+                bytes_in: sess.bytes_in,
+                bytes_out: sess.bytes_out,
+                terminate_cause: "Admin-Reset".to_string(),
+                stat_date: date_str_in_tz(now, &cfg.timezone),
+            },
+            reply,
+        })
+        .await;
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "disconnect_session",
+            Some(&sess.username),
+            Some(serde_json::json!({ "coa_status": coa_status }).to_string()),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "coa_status": coa_status,
+        "message": coa_msg
+    })))
+}
+
+// ---- Auth Logs & Settings & MikroTik Script ----
+
+#[derive(Deserialize)]
+pub struct AuthLogQuery {
+    pub limit: Option<i64>,
+}
+
+pub async fn list_auth_logs(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AuthLogQuery>,
+) -> Result<Json<Vec<crate::models::AuthLogView>>, ApiError> {
+    Ok(Json(state.db.list_auth_logs(q.limit.unwrap_or(100)).await?))
+}
+
+pub async fn get_settings(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Json<crate::models::SystemSettings> {
+    Json(state.settings_snapshot())
+}
+
+pub async fn update_settings(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<HashMap<String, serde_json::Value>>,
+) -> Result<Json<crate::models::SystemSettings>, ApiError> {
+    let allowed_keys = [
+        "brute_force_enabled",
+        "brute_force_max_attempts",
+        "brute_force_window_sec",
+        "brute_force_block_sec",
+        "stale_session_minutes",
+        "auto_cleanup_enabled",
+        "sector_tracking_enabled",
+        "default_currency",
+        "timezone",
+        "trim_username",
+        "case_insensitive_username",
+        "time_guard_enabled",
+        "flush_interval_sec",
+    ];
+
+    let mut pairs = Vec::new();
+    for (k, v) in payload {
+        if !allowed_keys.contains(&k.as_str()) {
+            continue;
+        }
+        let val_str = match v {
+            serde_json::Value::Bool(b) => if b { "1" } else { "0" }.to_string(),
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::String(s) => s.trim().to_string(),
+            _ => continue,
+        };
+        pairs.push((k, val_str));
+    }
+
+    state
+        .db
+        .send_write(|reply| DbWriteCmd::UpdateSettings {
+            settings: pairs.clone(),
+            reply,
+        })
+        .await?;
+
+    let boot = state.db.load_boot_data().await?;
+    *state.settings.write().unwrap() = boot.settings.clone();
+
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "update_settings", None, None)
+        .await;
+    Ok(Json(boot.settings))
+}
+
+#[derive(Deserialize)]
+pub struct ScriptQuery {
+    pub nas_id: Option<i64>,
+    pub server_ip: Option<String>,
+    pub ros_version: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct MikrotikScriptResponse {
+    pub ros_version: String,
+    pub script: String,
+}
+
+pub async fn mikrotik_script(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ScriptQuery>,
+) -> Json<MikrotikScriptResponse> {
+    let nas = q
+        .nas_id
+        .and_then(|id| state.nas_by_id.get(&id).map(|r| r.value().clone()));
+    let secret = nas
+        .as_ref()
+        .map(|n| n.secret.clone())
+        .unwrap_or_else(|| "CHANGE_ME_SECRET".to_string());
+    let coa_port = nas.as_ref().map(|n| n.coa_port).unwrap_or(3799);
+    let ros = q
+        .ros_version
+        .or_else(|| nas.as_ref().map(|n| n.ros_version.clone()))
+        .unwrap_or_else(|| "v7".to_string());
+    let req_msg_auth = nas.as_ref().map(|n| n.require_msg_auth).unwrap_or(ros == "v7");
+    let server_ip = q
+        .server_ip
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "172.16.255.10".to_string());
+
+    let auth_port = state
+        .config
+        .radius_auth_listen
+        .rsplit(':')
+        .next()
+        .unwrap_or("1812");
+    let acct_port = state
+        .config
+        .radius_acct_listen
+        .rsplit(':')
+        .next()
+        .unwrap_or("1813");
+
+    let script = if ros.starts_with("v6") {
+        format!(
+            "# === القناص RADIUS — إعداد RouterOS v6 ===\n\
+/radius add service=hotspot address={server_ip} secret=\"{secret}\" authentication-port={auth_port} accounting-port={acct_port} timeout=1500ms comment=\"qanas-radius\"\n\
+/radius incoming set accept=yes port={coa_port}\n\
+/ip hotspot profile set [find] use-radius=yes accounting=yes interim-update=00:02:00 radius-default-domain=\"\"\n\
+# مهم جداً: اجعل shared-users غير مقيد في المايكروتيك ليتولى الراديوس التحكم بالعدد وطرد الأقدم بدقة\n\
+/ip hotspot user profile set [find] shared-users=unlimited\n\
+# تفعيل خادم الوقت NTP السلكي لربط جهاز KT-9200 لاحقاً عبر الكيبل:\n\
+/system ntp server set enabled=yes manycast=no broadcast=no multicast=no\n"
+        )
+    } else {
+        let msg_auth_flag = if req_msg_auth {
+            " require-message-auth=yes"
+        } else {
+            ""
+        };
+        format!(
+            "# === القناص RADIUS — إعداد RouterOS v7 ===\n\
+/radius add service=hotspot address={server_ip} secret=\"{secret}\" authentication-port={auth_port} accounting-port={acct_port} timeout=1500ms{msg_auth_flag} comment=\"qanas-radius\"\n\
+/radius incoming set accept=yes port={coa_port}\n\
+/ip hotspot profile set [find] use-radius=yes accounting=yes interim-update=00:02:00\n\
+# مهم جداً: اجعل shared-users غير مقيد في المايكروتيك ليتولى الراديوس التحكم بالعدد وطرد الأقدم بدقة\n\
+/ip hotspot user profile set [find] shared-users=unlimited\n\
+# تفعيل خادم الوقت NTP السلكي لربط جهاز KT-9200 لاحقاً عبر الكيبل:\n\
+/system ntp server set enabled=yes manycast=no\n"
+        )
+    };
+
+    Json(MikrotikScriptResponse {
+        ros_version: ros,
+        script,
+    })
+}

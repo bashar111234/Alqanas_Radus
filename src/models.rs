@@ -1,0 +1,409 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Exact 6 lifecycle statuses for a voucher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoucherStatus {
+    Unused,
+    Active,
+    Disabled,
+    ExpiredValidity,
+    ExpiredUptime,
+    ExpiredQuota,
+}
+
+impl VoucherStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Unused => "unused",
+            Self::Active => "active",
+            Self::Disabled => "disabled",
+            Self::ExpiredValidity => "expired_validity",
+            Self::ExpiredUptime => "expired_uptime",
+            Self::ExpiredQuota => "expired_quota",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "unused" => Self::Unused,
+            "active" => Self::Active,
+            "disabled" => Self::Disabled,
+            "expired_validity" => Self::ExpiredValidity,
+            "expired_uptime" => Self::ExpiredUptime,
+            "expired_quota" => Self::ExpiredQuota,
+            _ => Self::Disabled,
+        }
+    }
+
+    pub fn arabic_reason(&self) -> &'static str {
+        match self {
+            Self::Unused => "كرت جديد غير مفعّل",
+            Self::Active => "نشط",
+            Self::Disabled => "هذا الكرت موقوف حالياً",
+            Self::ExpiredValidity => "انتهت الصلاحية الزمنية لهذا الكرت",
+            Self::ExpiredUptime => "انتهى رصيد الوقت لهذا الكرت",
+            Self::ExpiredQuota => "انتهى رصيد البيانات لهذا الكرت",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NasClient {
+    pub id: i64,
+    pub name: String,
+    pub ip_address: String,
+    pub nas_identifier: Option<String>,
+    #[serde(skip_serializing)]
+    pub secret: String,
+    pub ros_version: String,
+    pub coa_port: u16,
+    pub require_msg_auth: bool,
+    pub is_active: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NasClientView {
+    pub id: i64,
+    pub name: String,
+    pub ip_address: String,
+    pub nas_identifier: Option<String>,
+    pub secret_masked: String,
+    pub ros_version: String,
+    pub coa_port: u16,
+    pub require_msg_auth: bool,
+    pub is_active: bool,
+    pub created_at: i64,
+}
+
+impl From<&NasClient> for NasClientView {
+    fn from(n: &NasClient) -> Self {
+        let len = n.secret.chars().count();
+        let masked = if len <= 2 {
+            "**".to_string()
+        } else {
+            let prefix: String = n.secret.chars().take(2).collect();
+            format!("{prefix}{}", "*".repeat((len - 2).min(8)))
+        };
+        Self {
+            id: n.id,
+            name: n.name.clone(),
+            ip_address: n.ip_address.clone(),
+            nas_identifier: n.nas_identifier.clone(),
+            secret_masked: masked,
+            ros_version: n.ros_version.clone(),
+            coa_port: n.coa_port,
+            require_msg_auth: n.require_msg_auth,
+            is_active: n.is_active,
+            created_at: n.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Sector {
+    pub id: i64,
+    pub name: String,
+    pub match_type: String,
+    pub match_value: String,
+    pub nas_id: Option<i64>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: i64,
+    pub name: String,
+    pub mikrotik_group: String,
+    pub price: f64,
+    pub validity_sec: i64,
+    pub validity_mode: String,
+    pub uptime_limit_sec: i64,
+    pub quota_limit_bytes: i64,
+    pub shared_users: i64,
+    pub kick_oldest_on_limit: bool,
+    pub lock_mac_on_first_login: bool,
+    pub custom_rate_limit: Option<String>,
+    pub address_list: Option<String>,
+    pub allowed_hours_json: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoucherLookupRow {
+    pub id: i64,
+    pub username: String,
+    pub username_norm: String,
+    pub password: Option<String>,
+    pub profile_id: i64,
+    pub batch_id: Option<i64>,
+    pub reseller_id: Option<i64>,
+    pub status: String,
+    pub uptime_used_sec: i64,
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    pub extra_uptime_sec: i64,
+    pub extra_quota_bytes: i64,
+    pub lock_mac_override: Option<i64>,
+    pub locked_mac: Option<String>,
+    pub created_at: i64,
+    pub first_login_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub expired_at: Option<i64>,
+    pub activation_sector_id: Option<i64>,
+    pub batch_is_frozen: bool,
+    pub profile: Profile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoucherListItem {
+    pub id: i64,
+    pub username: String,
+    pub password: Option<String>,
+    pub profile_id: i64,
+    pub profile_name: String,
+    pub batch_id: Option<i64>,
+    pub batch_code: Option<String>,
+    pub status: String,
+    pub uptime_used_sec: i64,
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    pub uptime_limit_sec: i64,
+    pub quota_limit_bytes: i64,
+    pub locked_mac: Option<String>,
+    pub created_at: i64,
+    pub first_login_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub expired_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewVoucherInsert {
+    pub username: String,
+    pub username_norm: String,
+    pub password: Option<String>,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchSummary {
+    pub id: i64,
+    pub batch_code: String,
+    pub profile_id: i64,
+    pub profile_name: String,
+    pub reseller_id: Option<i64>,
+    pub prefix: Option<String>,
+    pub quantity: i64,
+    pub unit_price: f64,
+    pub is_frozen: bool,
+    pub created_at: i64,
+    pub unused_count: i64,
+    pub active_count: i64,
+    pub expired_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrintVoucherCard {
+    pub username: String,
+    pub password: Option<String>,
+    pub profile_name: String,
+    pub mikrotik_group: String,
+    pub price: f64,
+    pub validity_sec: i64,
+    pub uptime_limit_sec: i64,
+    pub quota_limit_bytes: i64,
+    pub batch_code: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchPrintResponse {
+    pub batch_id: i64,
+    pub batch_code: String,
+    pub profile_name: String,
+    pub unit_price: f64,
+    pub quantity: i64,
+    pub created_at: i64,
+    pub cards: Vec<PrintVoucherCard>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveSession {
+    pub acct_session_id: String,
+    pub nas_id: i64,
+    pub nas_ip: String,
+    pub username: String,
+    pub voucher_id: i64,
+    pub profile_id: i64,
+    pub reseller_id: Option<i64>,
+    pub framed_ip: Option<String>,
+    pub calling_station_id: Option<String>,
+    pub called_station_id: Option<String>,
+    pub nas_port_id: Option<String>,
+    pub sector_id: Option<i64>,
+    pub started_at: i64,
+    pub last_interim_at: i64,
+    pub session_time_sec: i64,
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    /// Snapshot of persisted counters + limits at session load/start for fast O(1) Interim limit checks
+    #[serde(default)]
+    pub base_uptime_used_sec: i64,
+    #[serde(default)]
+    pub base_bytes_used: i64,
+    #[serde(default)]
+    pub uptime_limit_sec: i64,
+    #[serde(default)]
+    pub quota_limit_bytes: i64,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthLogFlushItem {
+    pub username: String,
+    pub nas_ip: String,
+    pub calling_station_id: Option<String>,
+    pub result: String,
+    pub reason: Option<String>,
+    pub hit_count: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthLogView {
+    pub id: i64,
+    pub username: String,
+    pub nas_ip: String,
+    pub calling_station_id: Option<String>,
+    pub result: String,
+    pub reason: Option<String>,
+    pub hit_count: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminUser {
+    pub id: i64,
+    pub username: String,
+    #[serde(skip_serializing)]
+    pub password_hash: String,
+    pub role: String,
+    pub reseller_id: Option<i64>,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemSettings {
+    pub brute_force_enabled: bool,
+    pub brute_force_max_attempts: u32,
+    pub brute_force_window_sec: i64,
+    pub brute_force_block_sec: i64,
+    pub stale_session_minutes: i64,
+    pub auto_cleanup_enabled: bool,
+    pub sector_tracking_enabled: bool,
+    pub default_currency: String,
+    pub timezone: String,
+    pub trim_username: bool,
+    pub case_insensitive_username: bool,
+    pub time_guard_enabled: bool,
+    pub flush_interval_sec: u64,
+    pub last_known_time: i64,
+}
+
+impl Default for SystemSettings {
+    fn default() -> Self {
+        Self {
+            brute_force_enabled: true,
+            brute_force_max_attempts: 10,
+            brute_force_window_sec: 300,
+            brute_force_block_sec: 300,
+            stale_session_minutes: 15,
+            auto_cleanup_enabled: false,
+            sector_tracking_enabled: true,
+            default_currency: "YER".to_string(),
+            timezone: "Asia/Aden".to_string(),
+            trim_username: true,
+            case_insensitive_username: false,
+            time_guard_enabled: true,
+            flush_interval_sec: 30,
+            last_known_time: 0,
+        }
+    }
+}
+
+impl SystemSettings {
+    pub fn from_map(map: &HashMap<String, String>) -> Self {
+        let mut s = Self::default();
+        let b = |k: &str, def: bool| -> bool {
+            map.get(k).map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(def)
+        };
+        let i = |k: &str, def: i64| -> i64 {
+            map.get(k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(def)
+        };
+        s.brute_force_enabled = b("brute_force_enabled", s.brute_force_enabled);
+        s.brute_force_max_attempts = i("brute_force_max_attempts", s.brute_force_max_attempts as i64).max(1) as u32;
+        s.brute_force_window_sec = i("brute_force_window_sec", s.brute_force_window_sec).max(10);
+        s.brute_force_block_sec = i("brute_force_block_sec", s.brute_force_block_sec).max(10);
+        s.stale_session_minutes = i("stale_session_minutes", s.stale_session_minutes).max(1);
+        s.auto_cleanup_enabled = b("auto_cleanup_enabled", s.auto_cleanup_enabled);
+        s.sector_tracking_enabled = b("sector_tracking_enabled", s.sector_tracking_enabled);
+        if let Some(v) = map.get("default_currency") {
+            if !v.trim().is_empty() {
+                s.default_currency = v.trim().to_string();
+            }
+        }
+        if let Some(v) = map.get("timezone") {
+            if !v.trim().is_empty() {
+                s.timezone = v.trim().to_string();
+            }
+        }
+        s.trim_username = b("trim_username", s.trim_username);
+        s.case_insensitive_username = b("case_insensitive_username", s.case_insensitive_username);
+        s.time_guard_enabled = b("time_guard_enabled", s.time_guard_enabled);
+        s.flush_interval_sec = i("flush_interval_sec", s.flush_interval_sec as i64).max(5) as u64;
+        s.last_known_time = i("last_known_time", s.last_known_time).max(0);
+        s
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DashboardStats {
+    pub active_sessions_count: usize,
+    pub total_vouchers: i64,
+    pub unused_vouchers: i64,
+    pub active_vouchers: i64,
+    pub disabled_vouchers: i64,
+    pub expired_validity_vouchers: i64,
+    pub expired_uptime_vouchers: i64,
+    pub expired_quota_vouchers: i64,
+    pub today_activated_count: i64,
+    pub today_revenue: f64,
+    pub today_bytes: i64,
+    pub nas_count: usize,
+    pub profiles_count: usize,
+    pub server_time: i64,
+    pub time_is_sane: bool,
+    pub currency: String,
+    pub timezone: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PublicCheckResponse {
+    pub found: bool,
+    pub username: String,
+    pub status: String,
+    pub status_ar: String,
+    pub profile_name: Option<String>,
+    pub remaining_uptime_sec: Option<i64>,
+    pub remaining_quota_bytes: Option<i64>,
+    pub uptime_limit_sec: Option<i64>,
+    pub quota_limit_bytes: Option<i64>,
+    pub uptime_used_sec: Option<i64>,
+    pub bytes_used: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub active_devices: usize,
+    pub message: String,
+}

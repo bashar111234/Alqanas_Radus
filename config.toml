@@ -1,0 +1,14 @@
+data_dir = "./data"
+web_dir = "./web"
+require_sentinel_file = ""
+
+http_listen = "0.0.0.0:8096"
+radius_auth_listen = "0.0.0.0:1812"
+radius_acct_listen = "0.0.0.0:1813"
+
+flush_interval_sec = 30
+read_pool_size = 4
+
+# Seeded only if admin_users table is empty on first launch
+default_admin_user = "admin"
+default_admin_password = "admin123"
