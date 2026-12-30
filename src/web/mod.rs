@@ -2,7 +2,7 @@ pub mod api;
 
 use crate::state::AppState;
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, PRAGMA};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -128,6 +128,12 @@ async fn serve_asset(
     let mut resp = (StatusCode::OK, body).into_response();
     resp.headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    resp.headers_mut().insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+    );
+    resp.headers_mut()
+        .insert(PRAGMA, HeaderValue::from_static("no-cache"));
     resp
 }
 

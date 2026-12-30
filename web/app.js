@@ -1820,13 +1820,13 @@ function openChunkedPrintWindow(batch, tpl, mode = 'template') {
 
   win.document.write(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
     <title>طباعة سريعة — ${esc(batch.batch_code)} (${totalCards} كرت)</title>
-    <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/styles.css?v=2.1">
     <style>
       body{background:#111827;color:#f8fafc;margin:0;padding:0;}
       .chunk-bar{position:sticky;top:0;z-index:50;background:#0f172a;padding:12px 18px;border-bottom:1px solid #334155;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}
       @media print{.chunk-bar{display:none!important;}body{background:#fff!important;}}
     </style>
-    <script src="/qrcode.js"><\/script>
+    <script src="/qrcode.js?v=2.1"><\/script>
   </head><body>
     <div class="chunk-bar">
       <div><strong>طباعة سريعة مجزأة: ${esc(batch.batch_code)}</strong> — <span id="prog">جاري التجهيز: 0 / ${totalCards}</span></div>
