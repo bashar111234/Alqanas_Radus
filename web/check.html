@@ -10,24 +10,27 @@
       min-height: 100vh;
       display: grid;
       place-items: center;
-      padding: 20px;
-      background: var(--bg-canvas);
+      padding: 20px 16px 70px;
     }
     .check-card {
       width: 100%;
-      max-width: 480px;
+      max-width: 500px;
       background: var(--bg-surface);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
       border: 1px solid var(--border);
-      border-radius: 6px;
+      border-radius: 16px;
       overflow: hidden;
+      box-shadow: var(--shadow-glass);
     }
     .check-head {
       background: var(--rail-bg);
       color: #FFFFFF;
-      padding: 20px 22px;
+      padding: 18px 20px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      border-bottom: 1px solid var(--border);
     }
     .check-head h1 {
       margin: 0;
@@ -35,14 +38,14 @@
       font-weight: 700;
     }
     .check-body {
-      padding: 22px;
+      padding: 20px;
     }
     .result-box {
-      margin-top: 18px;
+      margin-top: 16px;
       border: 1px solid var(--border);
-      border-radius: 5px;
+      border-radius: 12px;
       background: var(--bg-subtle);
-      padding: 16px;
+      padding: 14px;
       display: none;
     }
     .result-row {
@@ -62,7 +65,7 @@
       background: var(--border);
       border-radius: 4px;
       overflow: hidden;
-      margin-top: 6px;
+      margin-top: 7px;
     }
     .bar-fill {
       height: 100%;
@@ -76,15 +79,19 @@
       <div class="check-head">
         <div>
           <h1>استعلام رصيد الكرت</h1>
-          <div style="font-size:12px;color:#9FB3C8;margin-top:2px;">القناص RADIUS — خدمة المشتركين والبقالات</div>
+          <div style="font-size:12px;color:#94A3B8;margin-top:2px;">القناص RADIUS — خدمة المشتركين والبقالات</div>
         </div>
-        <div class="brand-mark" style="background:var(--accent);">ق</div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button id="check-theme-btn" type="button" class="icon-btn" title="تبديل المظهر">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+          <div class="brand-mark" style="width:38px;height:38px;">ق</div>
+        </div>
       </div>
 
       <div class="check-body">
         <form id="check-form" style="display:flex;gap:8px;">
-          <input id="check-input" type="text" class="mono" placeholder="أدخل رمز الكرت..." required
-            style="flex:1;padding:10px 12px;border:1px solid var(--border-strong);border-radius:4px;font-size:15px;">
+          <input id="check-input" type="text" class="mono control-input" placeholder="أدخل رمز الكرت..." required style="flex:1;font-size:15px;">
           <button type="submit" class="btn btn-primary">فحص</button>
         </form>
 
@@ -93,7 +100,23 @@
     </div>
   </div>
 
+  <footer class="app-fixed-footer">
+    تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل 772432226
+  </footer>
+
   <script>
+    const savedTheme = localStorage.getItem('qanas_theme') || 'dark';
+    if (savedTheme === 'light') document.documentElement.setAttribute('data-theme', 'light');
+    document.getElementById('check-theme-btn').addEventListener('click', () => {
+      const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+      if (next === 'light') document.documentElement.setAttribute('data-theme', 'light');
+      else document.documentElement.removeAttribute('data-theme');
+      localStorage.setItem('qanas_theme', next);
+    });
+
+    function esc(v) {
+      return String(v || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
     function fmtBytes(b) {
       if (b == null) return 'غير محدود';
       if (b < 1024) return b + ' B';
@@ -117,7 +140,7 @@
     }
     function fmtDate(ts) {
       if (!ts) return 'لم يبدأ بعد';
-      return new Date(ts * 1000).toLocaleString('ar-EG');
+      return new Date(ts * 1000).toLocaleString('en-GB');
     }
 
     const form = document.getElementById('check-form');
@@ -131,7 +154,7 @@
         const res = await fetch('/api/public/check?username=' + encodeURIComponent(code));
         const data = await res.json();
         if (!res.ok || !data.found) {
-          box.innerHTML = '<div style="color:var(--err-text);font-weight:600;">' + (data.message || data.error || 'غير موجود') + '</div>';
+          box.innerHTML = '<div style="color:var(--err-text);font-weight:600;">' + esc(data.message || data.error || 'غير موجود') + '</div>';
           return;
         }
         const badgeClass = data.status === 'active' ? 'badge-active'
@@ -146,22 +169,10 @@
         }
 
         box.innerHTML = `
-          <div class="result-row">
-            <span>الكرت</span>
-            <strong class="mono">${data.username}</strong>
-          </div>
-          <div class="result-row">
-            <span>الحالة</span>
-            <span class="badge ${badgeClass}">${data.status_ar}</span>
-          </div>
-          <div class="result-row">
-            <span>الباقة</span>
-            <strong>${data.profile_name || '-'}</strong>
-          </div>
-          <div class="result-row">
-            <span>الوقت المتبقي</span>
-            <strong class="num">${fmtDuration(data.remaining_uptime_sec)}</strong>
-          </div>
+          <div class="result-row"><span>الكرت</span><strong class="mono">${esc(data.username)}</strong></div>
+          <div class="result-row"><span>الحالة</span><span class="badge ${badgeClass}">${esc(data.status_ar)}</span></div>
+          <div class="result-row"><span>الباقة</span><strong>${esc(data.profile_name || '-')}</strong></div>
+          <div class="result-row"><span>الوقت المتبقي</span><strong class="num">${fmtDuration(data.remaining_uptime_sec)}</strong></div>
           <div class="result-row" style="flex-direction:column;align-items:stretch;">
             <div style="display:flex;justify-content:space-between;">
               <span>البيانات المتبقية</span>
@@ -169,14 +180,8 @@
             </div>
             ${quotaBar}
           </div>
-          <div class="result-row">
-            <span>تاريخ الانتهاء</span>
-            <span class="num">${fmtDate(data.expires_at)}</span>
-          </div>
-          <div class="result-row">
-            <span>الأجهزة المتصلة الآن</span>
-            <strong class="num">${data.active_devices}</strong>
-          </div>
+          <div class="result-row"><span>تاريخ الانتهاء</span><span class="num">${fmtDate(data.expires_at)}</span></div>
+          <div class="result-row"><span>الأجهزة المتصلة الآن</span><strong class="num">${data.active_devices}</strong></div>
         `;
       } catch (e) {
         box.innerHTML = '<div style="color:var(--err-text);">تعذر الاتصال بالسيرفر</div>';
@@ -187,7 +192,6 @@
       e.preventDefault();
       if (input.value.trim()) runCheck(input.value.trim());
     });
-
     const params = new URLSearchParams(location.search);
     if (params.get('code')) {
       input.value = params.get('code');

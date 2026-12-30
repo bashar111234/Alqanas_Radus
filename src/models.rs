@@ -118,6 +118,14 @@ pub struct Profile {
     pub name: String,
     pub mikrotik_group: String,
     pub price: f64,
+    #[serde(default)]
+    pub accounting_price: f64,
+    #[serde(default)]
+    pub printed_price: f64,
+    #[serde(default)]
+    pub commission_value: f64,
+    #[serde(default = "default_comm_mode")]
+    pub commission_mode: String,
     pub validity_sec: i64,
     pub validity_mode: String,
     pub uptime_limit_sec: i64,
@@ -126,8 +134,71 @@ pub struct Profile {
     pub kick_oldest_on_limit: bool,
     pub lock_mac_on_first_login: bool,
     pub custom_rate_limit: Option<String>,
+    #[serde(default)]
+    pub rate_down_kbps: i64,
+    #[serde(default)]
+    pub rate_up_kbps: i64,
     pub address_list: Option<String>,
     pub allowed_hours_json: Option<String>,
+    #[serde(default)]
+    pub time_window_enabled: bool,
+    #[serde(default)]
+    pub stock_alert_enabled: bool,
+    #[serde(default = "default_warn_pct")]
+    pub stock_warn_percent: i64,
+    #[serde(default = "default_crit_pct")]
+    pub stock_critical_percent: i64,
+    pub default_template_id: Option<i64>,
+    pub created_at: i64,
+}
+
+fn default_comm_mode() -> String {
+    "percent".to_string()
+}
+fn default_warn_pct() -> i64 {
+    70
+}
+fn default_crit_pct() -> i64 {
+    95
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileView {
+    #[serde(flatten)]
+    pub profile: Profile,
+    pub voucher_count: i64,
+    pub unused_count: i64,
+    pub active_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PosPoint {
+    pub id: i64,
+    pub name: String,
+    pub pos_code: Option<String>,
+    pub pos_type: String,
+    pub phone: Option<String>,
+    pub location: Option<String>,
+    pub commission_percent: f64,
+    pub commission_mode: String,
+    pub alerts_enabled: bool,
+    pub card_prefix: Option<String>,
+    pub card_suffix: Option<String>,
+    pub is_active: bool,
+    pub notes: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Promotion {
+    pub id: i64,
+    pub name: String,
+    pub promo_type: String,
+    pub every_n: i64,
+    pub free_count: i64,
+    pub bonus_code_prefix: Option<String>,
+    pub bonus_note: Option<String>,
+    pub is_active: bool,
     pub created_at: i64,
 }
 
@@ -160,12 +231,15 @@ pub struct VoucherLookupRow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoucherListItem {
     pub id: i64,
+    pub serial_no: i64,
     pub username: String,
     pub password: Option<String>,
     pub profile_id: i64,
     pub profile_name: String,
     pub batch_id: Option<i64>,
     pub batch_code: Option<String>,
+    pub reseller_id: Option<i64>,
+    pub pos_name: Option<String>,
     pub status: String,
     pub uptime_used_sec: i64,
     pub bytes_in: i64,
@@ -174,20 +248,56 @@ pub struct VoucherListItem {
     pub extra_quota_bytes: i64,
     pub uptime_limit_sec: i64,
     pub quota_limit_bytes: i64,
+    pub remaining_uptime_sec: Option<i64>,
+    pub remaining_quota_bytes: Option<i64>,
+    pub validity_sec: i64,
     pub lock_mac_override: Option<i64>,
     pub locked_mac: Option<String>,
+    pub is_free_promo: bool,
+    pub promo_code: Option<String>,
+    pub is_archived: bool,
+    pub note: Option<String>,
     pub created_at: i64,
     pub first_login_at: Option<i64>,
+    pub last_login_at: Option<i64>,
     pub expires_at: Option<i64>,
     pub expired_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
+pub struct VoucherSessionHistoryItem {
+    pub acct_session_id: Option<String>,
+    pub nas_ip: String,
+    pub framed_ip: Option<String>,
+    pub calling_station_id: Option<String>,
+    pub started_at: i64,
+    pub stopped_at: i64,
+    pub duration_sec: i64,
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    pub terminate_cause: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VoucherDetailResponse {
+    pub voucher: VoucherListItem,
+    pub mikrotik_group: String,
+    pub source: String,
+    pub sessions: Vec<VoucherSessionHistoryItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NewVoucherInsert {
     pub username: String,
     pub username_norm: String,
     pub password: Option<String>,
     pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub is_free_promo: bool,
+    #[serde(default)]
+    pub promo_code: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,10 +307,17 @@ pub struct BatchSummary {
     pub profile_id: i64,
     pub profile_name: String,
     pub reseller_id: Option<i64>,
+    pub pos_name: Option<String>,
     pub prefix: Option<String>,
+    pub suffix: Option<String>,
+    pub note: Option<String>,
+    pub promo_id: Option<i64>,
     pub quantity: i64,
     pub unit_price: f64,
     pub is_frozen: bool,
+    pub is_archived: bool,
+    pub print_count: i64,
+    pub last_printed_at: Option<i64>,
     pub template_id: Option<i64>,
     pub created_at: i64,
     pub unused_count: i64,
@@ -208,8 +325,22 @@ pub struct BatchSummary {
     pub expired_count: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchPrintLogItem {
+    pub id: i64,
+    pub batch_id: i64,
+    pub batch_code: String,
+    pub profile_name: String,
+    pub template_id: Option<i64>,
+    pub print_mode: String,
+    pub cards_count: i64,
+    pub printed_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrintVoucherCard {
+    #[serde(default)]
+    pub serial_no: i64,
     pub username: String,
     pub password: Option<String>,
     pub profile_name: String,
@@ -219,7 +350,21 @@ pub struct PrintVoucherCard {
     pub uptime_limit_sec: i64,
     pub quota_limit_bytes: i64,
     pub batch_code: String,
+    #[serde(default)]
+    pub pos_name: Option<String>,
+    #[serde(default)]
+    pub is_free_promo: bool,
+    #[serde(default)]
+    pub promo_code: Option<String>,
+    #[serde(default = "default_print_one")]
+    pub print_count: i64,
+    #[serde(default)]
+    pub created_at: i64,
     pub status: String,
+}
+
+fn default_print_one() -> i64 {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,8 +372,11 @@ pub struct BatchPrintResponse {
     pub batch_id: i64,
     pub batch_code: String,
     pub profile_name: String,
+    pub pos_name: Option<String>,
+    pub note: Option<String>,
     pub unit_price: f64,
     pub quantity: i64,
+    pub print_count: i64,
     pub template_id: Option<i64>,
     pub created_at: i64,
     pub cards: Vec<PrintVoucherCard>,
@@ -242,16 +390,42 @@ pub struct CardTemplate {
     pub config_json: String,
     pub front_image_path: Option<String>,
     pub back_image_path: Option<String>,
+    pub logo_image_path: Option<String>,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoaResultItem {
+    pub acct_session_id: String,
+    pub nas_ip: String,
+    pub outcome: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtendedVoucherInfo {
     pub voucher_id: i64,
+    #[serde(default)]
+    pub username: String,
     pub status: String,
     pub uptime_limit_sec: i64,
     pub quota_limit_bytes: i64,
     pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub remaining_uptime_sec: Option<i64>,
+    #[serde(default)]
+    pub remaining_quota_bytes: Option<i64>,
+    #[serde(default)]
+    pub coa_results: Vec<CoaResultItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ImportOptions {
+    pub reseller_id: Option<i64>,
+    pub template_id: Option<i64>,
+    pub append_batch_id: Option<i64>,
+    pub lock_mac_override: Option<i64>,
+    pub default_shared_users: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -358,6 +532,11 @@ pub struct SystemSettings {
     pub time_guard_enabled: bool,
     pub flush_interval_sec: u64,
     pub last_known_time: i64,
+    pub ui_theme: String,
+    pub ui_numerals: String,
+    pub auto_archive_consumed_batches: bool,
+    pub last_backup_at: i64,
+    pub last_cleanup_at: i64,
 }
 
 impl Default for SystemSettings {
@@ -377,6 +556,11 @@ impl Default for SystemSettings {
             time_guard_enabled: true,
             flush_interval_sec: 30,
             last_known_time: 0,
+            ui_theme: "dark".to_string(),
+            ui_numerals: "en".to_string(),
+            auto_archive_consumed_batches: false,
+            last_backup_at: 0,
+            last_cleanup_at: 0,
         }
     }
 }
@@ -412,8 +596,34 @@ impl SystemSettings {
         s.time_guard_enabled = b("time_guard_enabled", s.time_guard_enabled);
         s.flush_interval_sec = i("flush_interval_sec", s.flush_interval_sec as i64).max(5) as u64;
         s.last_known_time = i("last_known_time", s.last_known_time).max(0);
+        if let Some(v) = map.get("ui_theme") {
+            if v == "light" || v == "dark" {
+                s.ui_theme = v.clone();
+            }
+        }
+        if let Some(v) = map.get("ui_numerals") {
+            if v == "ar" || v == "en" {
+                s.ui_numerals = v.clone();
+            }
+        }
+        s.auto_archive_consumed_batches = b("auto_archive_consumed_batches", s.auto_archive_consumed_batches);
+        s.last_backup_at = i("last_backup_at", s.last_backup_at).max(0);
+        s.last_cleanup_at = i("last_cleanup_at", s.last_cleanup_at).max(0);
         s
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MaintenanceStatus {
+    pub db_path: String,
+    pub db_size_bytes: u64,
+    pub wal_size_bytes: u64,
+    pub last_backup_at: i64,
+    pub last_cleanup_at: i64,
+    pub vouchers_count: i64,
+    pub history_count: i64,
+    pub auth_logs_count: i64,
+    pub archived_batches_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]

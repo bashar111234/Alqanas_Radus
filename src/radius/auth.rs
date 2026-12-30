@@ -9,7 +9,7 @@ use crate::radius::packet::{
     MIKROTIK_TOTAL_LIMIT, MIKROTIK_TOTAL_LIMIT_GIGAWORDS, VENDOR_MIKROTIK,
 };
 use crate::state::AppState;
-use crate::time_guard::{date_str_in_tz, is_allowed_now, is_time_sane};
+use crate::time_guard::{date_str_in_tz, is_time_sane, remaining_window_sec};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::UdpSocket;
@@ -224,7 +224,13 @@ pub async fn handle_access_request(
         return;
     }
 
-    if !is_allowed_now(voucher.profile.allowed_hours_json.as_deref(), now, &cfg.timezone) {
+    let window_remaining = remaining_window_sec(
+        voucher.profile.allowed_hours_json.as_deref(),
+        voucher.profile.time_window_enabled,
+        now,
+        &cfg.timezone,
+    );
+    if matches!(window_remaining, Some(0)) {
         send_reject(
             &state,
             &sock,
@@ -461,7 +467,11 @@ pub async fn handle_access_request(
             framed_ip.as_deref(),
         );
         let stat_date = date_str_in_tz(now, &cfg.timezone);
-        let unit_price = voucher.profile.price;
+        let unit_price = if voucher.profile.accounting_price > 0.0 {
+            voucher.profile.accounting_price
+        } else {
+            voucher.profile.price
+        };
         if let Err(e) = state
             .db
             .send_write(|reply| DbWriteCmd::ActivateVoucher {
@@ -481,6 +491,8 @@ pub async fn handle_access_request(
             warn!(error = %e, voucher_id = voucher.id, "Failed to persist voucher activation");
             return;
         }
+    } else {
+        state.db.touch_voucher_last_login(voucher.id, now);
     }
 
     // Build Access-Accept response attributes
@@ -492,12 +504,18 @@ pub async fn handle_access_request(
 
     let rem_uptime_opt = uptime_limit.map(|l| (l - total_uptime_used).max(1));
     let rem_validity_opt = computed_expires_at.map(|e| (e - now).max(1));
-    let session_timeout = match (rem_uptime_opt, rem_validity_opt) {
+    let mut session_timeout = match (rem_uptime_opt, rem_validity_opt) {
         (Some(u), Some(v)) => Some(u.min(v)),
         (Some(u), None) => Some(u),
         (None, Some(v)) => Some(v),
         (None, None) => None,
     };
+    if let Some(w_rem) = window_remaining.filter(|&w| w > 0) {
+        session_timeout = Some(match session_timeout {
+            Some(cur) => cur.min(w_rem),
+            None => w_rem,
+        });
+    }
     if let Some(timeout) = session_timeout {
         reply_attrs.push(RadiusAttr::u32_val(
             ATTR_SESSION_TIMEOUT,
@@ -517,15 +535,31 @@ pub async fn handle_access_request(
         ));
     }
 
-    if let Some(ref rl) = voucher.profile.custom_rate_limit {
-        let trimmed = rl.trim();
-        if !trimmed.is_empty() {
-            reply_attrs.push(RadiusAttr::vsa_string(
-                VENDOR_MIKROTIK,
-                MIKROTIK_RATE_LIMIT,
-                trimmed,
-            ));
-        }
+    let effective_rate_limit = voucher
+        .profile
+        .custom_rate_limit
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let down = voucher.profile.rate_down_kbps;
+            let up = voucher.profile.rate_up_kbps;
+            if down > 0 || up > 0 {
+                // RouterOS Hotspot Mikrotik-Rate-Limit syntax is <rx-rate>/<tx-rate> (rx = client upload, tx = client download)
+                let rx = if up > 0 { format!("{up}k") } else { "0".to_string() };
+                let tx = if down > 0 { format!("{down}k") } else { "0".to_string() };
+                Some(format!("{rx}/{tx}"))
+            } else {
+                None
+            }
+        });
+    if let Some(ref rl) = effective_rate_limit {
+        reply_attrs.push(RadiusAttr::vsa_string(
+            VENDOR_MIKROTIK,
+            MIKROTIK_RATE_LIMIT,
+            rl,
+        ));
     }
 
     if let Some(ref al) = voucher.profile.address_list {

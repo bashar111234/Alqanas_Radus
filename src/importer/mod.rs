@@ -1,3 +1,4 @@
+pub mod flexible;
 pub mod um_v6;
 pub mod um_v7;
 

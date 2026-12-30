@@ -44,17 +44,34 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             put(api::update_profile).delete(api::delete_profile),
         )
         .route("/api/batches", get(api::list_batches).post(api::create_batch))
+        .route("/api/batches/print-logs", get(api::list_print_logs))
         .route("/api/batches/{id}/freeze", post(api::freeze_batch))
+        .route("/api/batches/{id}/archive", post(api::archive_batch))
         .route("/api/batches/{id}/print", get(api::print_batch))
+        .route("/api/batches/{id}/print-log", post(api::record_batch_print))
+        .route("/api/pos", get(api::list_pos).post(api::create_pos))
+        .route(
+            "/api/pos/{id}",
+            put(api::update_pos).delete(api::delete_pos),
+        )
+        .route("/api/promotions", get(api::list_promotions).post(api::create_promotion))
+        .route(
+            "/api/promotions/{id}",
+            put(api::update_promotion).delete(api::delete_promotion),
+        )
         .route("/api/vouchers", get(api::list_vouchers))
         .route("/api/vouchers/single", post(api::create_single_voucher))
+        .route("/api/vouchers/bulk-delete", post(api::bulk_delete_vouchers))
+        .route("/api/vouchers/bulk-archive", post(api::bulk_archive_vouchers))
         .route("/api/vouchers/cleanup/preview", post(api::preview_cleanup))
         .route("/api/vouchers/cleanup", post(api::execute_cleanup))
         .route(
             "/api/vouchers/{id}",
             put(api::update_voucher).delete(api::delete_voucher),
         )
+        .route("/api/vouchers/{id}/details", get(api::get_voucher_details))
         .route("/api/vouchers/{id}/extend", post(api::extend_voucher))
+        .route("/api/vouchers/{id}/disconnect", post(api::disconnect_voucher_sessions))
         .route("/api/vouchers/{id}/status", post(api::set_voucher_status))
         .route("/api/vouchers/{id}/unlock-mac", post(api::unlock_voucher_mac))
         .route("/api/templates", get(api::list_templates).post(api::create_template))
@@ -64,16 +81,29 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/templates/{id}/image/{side}",
-            post(api::upload_template_image).layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
+            post(api::upload_template_image)
+                .delete(api::delete_template_image)
+                .layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
         )
         .route("/api/templates/assets/{filename}", get(api::serve_template_asset))
         .route("/api/cleanup/logs", post(api::cleanup_logs))
+        .route("/api/maintenance/status", get(api::maintenance_status))
+        .route("/api/maintenance/vacuum", post(api::run_vacuum))
+        .route("/api/maintenance/backup", get(api::download_backup))
         .route("/api/import/scripts", get(api::import_export_scripts))
         .route("/api/import/v6", post(api::import_um_v6))
         .route("/api/import/v7/csv", post(api::import_um_v7_csv))
         .route(
             "/api/import/v7/sqlite",
             post(api::import_um_v7_sqlite).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
+        .route(
+            "/api/import/flexible/inspect",
+            post(api::inspect_flexible_import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
+            "/api/import/flexible",
+            post(api::execute_flexible_import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .route("/api/sessions", get(api::list_active_sessions))
         .route("/api/sessions/disconnect", post(api::disconnect_session))

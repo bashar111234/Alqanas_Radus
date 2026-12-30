@@ -4,6 +4,11 @@ use tracing::info;
 
 const MIGRATIONS: &[(i64, &str, &str)] = &[
     (1, "001_init.sql", include_str!("../../migrations/001_init.sql")),
+    (
+        2,
+        "002_stage2_upgrade.sql",
+        include_str!("../../migrations/002_stage2_upgrade.sql"),
+    ),
 ];
 
 /// Apply pending embedded SQL migrations inside transactions.

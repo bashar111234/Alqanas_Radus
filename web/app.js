@@ -1,31 +1,101 @@
 const state = {
   view: 'dashboard',
+  vTab: 'all',
+  vPage: 1,
+  vLimit: 100,
+  vTotal: 0,
+  selectedVouchers: new Set(),
   profiles: [],
+  pos: [],
+  promotions: [],
   nas: [],
   batches: [],
+  printLogs: [],
   sessions: [],
   templates: [],
   vouchers: [],
+  settings: { ui_theme: 'dark', ui_numerals: 'en' },
   currentPrintBatch: null,
   importMode: 'um7-sqlite',
   importScripts: { v6_script: '', v7_script: '' },
   importDryRunOk: false,
-  importLastPreview: null,
+  importLastBatchId: null,
+  flexInspect: null,
+  tplSidePreview: 'front',
+  ctxVoucher: null,
+  lastDetailVoucher: null,
+  dragCtx: null,
 };
 
 const VIEW_TITLES = {
   dashboard: 'لوحة العمليات',
-  batches: 'الدفعات وتوليد الكروت',
-  templates: 'مصمم قوالب الكروت',
-  vouchers: 'دليل الكروت',
-  importer: 'مستورد User Manager',
+  batches: 'توليد الدفعات والطباعة',
+  templates: 'استوديو قوالب الكروت',
+  vouchers: 'إدارة الكروت والأرشيف',
+  importer: 'المستورد الشامل',
   sessions: 'المتصلون الآن',
   profiles: 'الباقات والبروفايلات',
+  pos: 'نقاط البيع والموزعون',
   nas: 'الراوترات والقطاعات',
   logs: 'سجل المصادقة',
   mikrotik: 'ربط المايكروتيك',
-  settings: 'إعدادات المحرك',
+  settings: 'الإعدادات والصيانة',
 };
+
+const STUDIO_FIELD_DEFS = [
+  { key: 'text1', label: 'سطر نص 1 (الشبكة)', isText: true },
+  { key: 'text2', label: 'سطر نص 2 (إضافي)', isText: true },
+  { key: 'username', label: 'اسم المستخدم (الكود)' },
+  { key: 'password', label: 'كلمة المرور' },
+  { key: 'serial', label: 'الرقم التسلسلي (Serial)' },
+  { key: 'pos', label: 'نقطة البيع (POS)' },
+  { key: 'profile', label: 'اسم الباقة' },
+  { key: 'price', label: 'السعر المطبوع' },
+  { key: 'uptime', label: 'الوقت' },
+  { key: 'validity', label: 'الصلاحية' },
+  { key: 'quota', label: 'كمية التحميل' },
+  { key: 'qr', label: 'QR Code (mm)', isMedia: true },
+  { key: 'logo', label: 'الشعار Logo (mm)', isMedia: true },
+];
+
+const DEFAULT_TABLE_ROWS = [
+  { key: 'text1', label: 'الشبكة', value: 'شبكة القناص', enabled: true, hasText: true },
+  { key: 'text2', label: 'إعلان علوي', value: '', enabled: false, hasText: true },
+  { key: 'username', label: 'الكود', enabled: true },
+  { key: 'password', label: 'المرور', enabled: true },
+  { key: 'uptime', label: 'الوقت', enabled: true },
+  { key: 'validity', label: 'الصلاحية', enabled: true },
+  { key: 'quota', label: 'التحميل', enabled: true },
+  { key: 'price', label: 'السعر', enabled: true },
+  { key: 'pos', label: 'النقطة', enabled: true },
+  { key: 'serial', label: 'التسلسل', enabled: true },
+  { key: 'print_date', label: 'تاريخ الطباعة', enabled: false },
+  { key: 'print_count', label: 'رقم الطبعة', enabled: false },
+  { key: 'text3', label: 'التواصل', value: '772432226', enabled: true, hasText: true },
+  { key: 'text4', label: 'إعلان 1', value: '', enabled: false, hasText: true },
+  { key: 'text5', label: 'إعلان 2', value: '', enabled: false, hasText: true },
+];
+
+// ---- Theme & Numeral Formatting ----
+function applyTheme(theme) {
+  const t = theme === 'light' ? 'light' : 'dark';
+  if (t === 'light') document.documentElement.setAttribute('data-theme', 'light');
+  else document.documentElement.removeAttribute('data-theme');
+  localStorage.setItem('qanas_theme', t);
+  if (state.settings) state.settings.ui_theme = t;
+  const sTheme = document.getElementById('s-theme');
+  if (sTheme) sTheme.value = t;
+}
+
+applyTheme(localStorage.getItem('qanas_theme') || 'dark');
+
+function fmtNum(val, opts = {}) {
+  if (val === null || val === undefined || val === '') return '-';
+  const num = Number(val);
+  if (Number.isNaN(num)) return String(val);
+  const locale = (state.settings?.ui_numerals === 'ar') ? 'ar-EG-u-nu-arab' : 'en-US';
+  return num.toLocaleString(locale, opts);
+}
 
 function esc(val) {
   if (val === null || val === undefined) return '';
@@ -38,33 +108,34 @@ function esc(val) {
 }
 
 function fmtBytes(b) {
-  if (b == null) return 'غير محدود';
+  if (b == null || b === 0) return b === 0 ? `${fmtNum(0)} B` : 'غير محدود';
   b = Number(b);
-  if (b <= 0) return '0 B';
-  if (b < 1024) return `${b} B`;
-  if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
-  if (b < 1073741824) return `${(b / 1048576).toFixed(2)} MB`;
-  return `${(b / 1073741824).toFixed(2)} GB`;
+  if (b < 1024) return `${fmtNum(b)} B`;
+  if (b < 1048576) return `${fmtNum((b / 1024).toFixed(1), { maximumFractionDigits: 1 })} KB`;
+  if (b < 1073741824) return `${fmtNum((b / 1048576).toFixed(2), { maximumFractionDigits: 2 })} MB`;
+  return `${fmtNum((b / 1073741824).toFixed(2), { maximumFractionDigits: 2 })} GB`;
 }
 
 function fmtDuration(sec) {
-  if (!sec || sec <= 0) return '0ث';
-  sec = Math.floor(sec);
+  if (sec === null || sec === undefined) return 'مفتوح';
+  sec = Math.floor(Number(sec));
+  if (sec <= 0) return `${fmtNum(0)}ث`;
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
   const s = sec % 60;
   const parts = [];
-  if (d) parts.push(`${d}ي`);
-  if (h) parts.push(`${h}س`);
-  if (m) parts.push(`${m}د`);
-  if (s && !d) parts.push(`${s}ث`);
-  return parts.join(' ') || '0ث';
+  if (d) parts.push(`${fmtNum(d)}ي`);
+  if (h) parts.push(`${fmtNum(h)}س`);
+  if (m) parts.push(`${fmtNum(m)}د`);
+  if (s && !d) parts.push(`${fmtNum(s)}ث`);
+  return parts.join(' ') || `${fmtNum(0)}ث`;
 }
 
 function fmtTime(ts) {
   if (!ts) return '-';
-  return new Date(ts * 1000).toLocaleString('ar-EG');
+  const locale = (state.settings?.ui_numerals === 'ar') ? 'ar-EG' : 'en-GB';
+  return new Date(ts * 1000).toLocaleString(locale);
 }
 
 function statusBadge(st) {
@@ -104,26 +175,24 @@ function toast(msg, isError = false) {
   el.className = 'toast' + (isError ? ' error' : '');
   el.textContent = msg;
   stack.appendChild(el);
-  setTimeout(() => el.remove(), 4200);
+  setTimeout(() => el.remove(), 4400);
 }
 
 async function api(url, opts = {}) {
-  const init = {
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-    ...opts,
-  };
-  const res = await fetch(url, init);
+  const headers = opts.body instanceof ArrayBuffer || opts.body instanceof Uint8Array
+    ? { ...(opts.headers || {}) }
+    : { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  const res = await fetch(url, { ...opts, headers });
   if (res.status === 401 && url !== '/api/auth/login') {
     showLogin();
     throw new Error('انتهت الجلسة');
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `خطأ (${res.status})`);
-  }
+  if (!res.ok) throw new Error(data.error || `خطأ (${res.status})`);
   return data;
 }
 
+// ---- Auth & Shell ----
 function showLogin() {
   document.getElementById('app-shell').style.display = 'none';
   document.getElementById('login-view').style.display = 'grid';
@@ -175,74 +244,69 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
   showLogin();
 });
 
+async function toggleThemeQuick() {
+  const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+  applyTheme(next);
+  try {
+    if (document.getElementById('app-shell').style.display !== 'none') {
+      await api('/api/settings', { method: 'PUT', body: JSON.stringify({ ui_theme: next }) });
+    }
+  } catch {}
+}
+
+document.getElementById('theme-toggle-btn').addEventListener('click', toggleThemeQuick);
+document.getElementById('login-theme-btn').addEventListener('click', toggleThemeQuick);
+
+function setMobileDrawer(open) {
+  document.getElementById('command-rail').classList.toggle('mobile-open', open);
+  document.getElementById('rail-backdrop').classList.toggle('open', open);
+}
 document.getElementById('mobile-menu-btn').addEventListener('click', () => {
-  document.getElementById('command-rail').classList.toggle('mobile-open');
+  setMobileDrawer(!document.getElementById('command-rail').classList.contains('mobile-open'));
 });
+document.getElementById('rail-backdrop').addEventListener('click', () => setMobileDrawer(false));
 
 document.querySelectorAll('.nav-item').forEach((btn) => {
   btn.addEventListener('click', () => {
-    document.getElementById('command-rail').classList.remove('mobile-open');
+    setMobileDrawer(false);
     switchView(btn.dataset.view);
   });
 });
 
-document.getElementById('refresh-btn').addEventListener('click', () => {
-  refreshCurrentView();
-});
+document.getElementById('refresh-btn').addEventListener('click', refreshCurrentView);
 
 async function switchView(view) {
   state.view = view;
-  document.querySelectorAll('.nav-item').forEach((b) => {
-    b.classList.toggle('active', b.dataset.view === view);
-  });
-  document.querySelectorAll('.view-panel').forEach((p) => {
-    p.classList.toggle('active', p.id === `view-${view}`);
-  });
+  document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  document.querySelectorAll('.view-panel').forEach((p) => p.classList.toggle('active', p.id === `view-${view}`));
   document.getElementById('page-title').textContent = VIEW_TITLES[view] || view;
   await refreshCurrentView();
 }
 
 async function loadAllCore() {
-  await Promise.all([loadProfiles(), loadNas(), loadTemplates()]);
+  try {
+    const s = await api('/api/settings');
+    state.settings = s;
+    applyTheme(s.ui_theme || 'dark');
+  } catch {}
+  await Promise.all([loadProfiles(), loadPos(), loadPromotions(), loadNas(), loadTemplates()]);
 }
 
 async function refreshCurrentView() {
   try {
     switch (state.view) {
-      case 'dashboard':
-        await loadDashboard();
-        break;
-      case 'batches':
-        await Promise.all([loadProfiles(), loadTemplates(), loadBatches()]);
-        break;
-      case 'templates':
-        await loadTemplates();
-        break;
-      case 'vouchers':
-        await Promise.all([loadProfiles(), loadVouchers()]);
-        break;
-      case 'importer':
-        await loadImporterView();
-        break;
-      case 'sessions':
-        await loadSessions();
-        break;
-      case 'profiles':
-        await loadProfiles();
-        break;
-      case 'nas':
-        await Promise.all([loadNas(), loadSectors()]);
-        break;
-      case 'logs':
-        await loadAuthLogs();
-        break;
-      case 'mikrotik':
-        await loadNas();
-        await generateMikrotikScript();
-        break;
-      case 'settings':
-        await loadSettings();
-        break;
+      case 'dashboard': await loadDashboard(); break;
+      case 'batches': await Promise.all([loadProfiles(), loadPos(), loadPromotions(), loadTemplates(), loadBatches(), loadPrintLogs()]); renderBatchTemplatePreview(); break;
+      case 'templates': await loadTemplates(); renderTemplateDesigner(); break;
+      case 'vouchers': await Promise.all([loadProfiles(), loadPos(), loadBatches()]); await loadVouchersTab(); break;
+      case 'importer': await loadImporterView(); break;
+      case 'sessions': await loadSessions(); break;
+      case 'profiles': await Promise.all([loadTemplates(), loadProfiles()]); break;
+      case 'pos': await loadPos(); break;
+      case 'nas': await Promise.all([loadNas(), loadSectors()]); break;
+      case 'logs': await loadAuthLogs(); break;
+      case 'mikrotik': await loadNas(); await generateMikrotikScript(); break;
+      case 'settings': await Promise.all([loadSettings(), loadMaintenanceStatus('maint-status-box')]); break;
     }
   } catch (err) {
     toast(err.message, true);
@@ -258,153 +322,231 @@ async function loadDashboard() {
   ]);
   state.sessions = sessions;
 
-  document.getElementById('nav-active-count').textContent = dash.active_sessions_count;
-  document.getElementById('kpi-online').textContent = dash.active_sessions_count;
-  document.getElementById('kpi-today-act').textContent = dash.today_activated_count;
-  document.getElementById('kpi-today-rev').textContent = Number(dash.today_revenue).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  document.getElementById('nav-active-count').textContent = fmtNum(dash.active_sessions_count);
+  document.getElementById('kpi-online').textContent = fmtNum(dash.active_sessions_count);
+  document.getElementById('kpi-today-act').textContent = fmtNum(dash.today_activated_count);
+  document.getElementById('kpi-today-rev').textContent = fmtNum(dash.today_revenue, { maximumFractionDigits: 2 });
   document.getElementById('kpi-currency').textContent = dash.currency;
   document.getElementById('kpi-today-bytes').textContent = fmtBytes(dash.today_bytes);
-  document.getElementById('kpi-infra').textContent = `${dash.nas_count} / ${dash.profiles_count}`;
+  document.getElementById('kpi-infra').textContent = `${fmtNum(dash.nas_count)} / ${fmtNum(dash.profiles_count)}`;
 
-  document.getElementById('st-unused').textContent = dash.unused_vouchers;
-  document.getElementById('st-active').textContent = dash.active_vouchers;
-  document.getElementById('st-disabled').textContent = dash.disabled_vouchers;
-  document.getElementById('st-exp-val').textContent = dash.expired_validity_vouchers;
-  document.getElementById('st-exp-up').textContent = dash.expired_uptime_vouchers;
-  document.getElementById('st-exp-quota').textContent = dash.expired_quota_vouchers;
+  document.getElementById('st-unused').textContent = fmtNum(dash.unused_vouchers);
+  document.getElementById('st-active').textContent = fmtNum(dash.active_vouchers);
+  document.getElementById('st-disabled').textContent = fmtNum(dash.disabled_vouchers);
+  document.getElementById('st-exp-val').textContent = fmtNum(dash.expired_validity_vouchers);
+  document.getElementById('st-exp-up').textContent = fmtNum(dash.expired_uptime_vouchers);
+  document.getElementById('st-exp-quota').textContent = fmtNum(dash.expired_quota_vouchers);
 
   const dot = document.getElementById('time-guard-dot');
   dot.className = 'dot' + (dash.time_is_sane ? '' : ' warn');
   document.getElementById('server-clock-text').textContent =
-    (dash.time_is_sane ? 'الوقت متزامن: ' : 'تحذير الوقت: ') + fmtTime(dash.server_time);
+    (dash.time_is_sane ? 'متزامن: ' : 'تحذير الوقت: ') + fmtTime(dash.server_time);
 
   const sBody = document.getElementById('dash-sessions-body');
-  if (!sessions.length) {
-    sBody.innerHTML = '<tr><td colspan="5" class="empty-state">لا توجد جلسات نشطة الآن</td></tr>';
-  } else {
-    sBody.innerHTML = sessions.slice(0, 8).map((s) => `
+  sBody.innerHTML = !sessions.length
+    ? '<tr><td colspan="5" class="empty-state">لا توجد جلسات نشطة الآن</td></tr>'
+    : sessions.slice(0, 8).map((s) => `
       <tr>
-        <td class="mono">${esc(s.username)}</td>
-        <td class="mono">${esc(s.nas_ip)}</td>
-        <td class="mono">${esc(s.framed_ip || '-')}</td>
-        <td class="num">${fmtDuration(s.session_time_sec)}</td>
-        <td class="num">${fmtBytes(Number(s.bytes_in) + Number(s.bytes_out))}</td>
+        <td data-label="الكرت" class="mono">${esc(s.username)}</td>
+        <td data-label="الراوتر" class="mono">${esc(s.nas_ip)}</td>
+        <td data-label="IP" class="mono">${esc(s.framed_ip || '-')}</td>
+        <td data-label="المدة" class="num">${fmtDuration(s.session_time_sec)}</td>
+        <td data-label="الاستهلاك" class="num">${fmtBytes(Number(s.bytes_in) + Number(s.bytes_out))}</td>
       </tr>
     `).join('');
-  }
 
   const lBody = document.getElementById('dash-logs-body');
-  if (!logs.length) {
-    lBody.innerHTML = '<tr><td colspan="4" class="empty-state">لا توجد محاولات مصادقة مسجلة بعد</td></tr>';
-  } else {
-    lBody.innerHTML = logs.map((l) => `
+  lBody.innerHTML = !logs.length
+    ? '<tr><td colspan="4" class="empty-state">لا توجد محاولات مصادقة بعد</td></tr>'
+    : logs.map((l) => `
       <tr>
-        <td class="mono">${esc(l.username)}</td>
-        <td><span class="badge ${l.result === 'accept' ? 'badge-active' : 'badge-expired'}">${l.result === 'accept' ? 'قبول' : 'رفض'}</span></td>
-        <td>${esc(l.result === 'accept' ? 'دخول ناجح' : reasonArabic(l.reason))}</td>
-        <td class="num">${l.hit_count}</td>
+        <td data-label="الكرت" class="mono">${esc(l.username)}</td>
+        <td data-label="النتيجة">${l.result === 'accept' ? '<span class="badge badge-active">قبول</span>' : '<span class="badge badge-expired">رفض</span>'}</td>
+        <td data-label="السبب">${esc(reasonArabic(l.reason))}</td>
+        <td data-label="التكرار" class="num">${fmtNum(l.hit_count)}</td>
       </tr>
     `).join('');
+}
+
+// ---- Profiles (Upgraded) ----
+document.querySelectorAll('#p-tw-days .day-chip').forEach((chip) => {
+  chip.addEventListener('click', () => chip.classList.toggle('active'));
+});
+
+function syncProfileSpeedInputs(downKbps, upKbps) {
+  if (downKbps > 0 && downKbps % 1000 === 0) {
+    document.getElementById('p-down-val').value = downKbps / 1000;
+    document.getElementById('p-down-unit').value = 'mbps';
+  } else {
+    document.getElementById('p-down-val').value = downKbps || 0;
+    document.getElementById('p-down-unit').value = 'kbps';
+  }
+  if (upKbps > 0 && upKbps % 1000 === 0) {
+    document.getElementById('p-up-val').value = upKbps / 1000;
+    document.getElementById('p-up-unit').value = 'mbps';
+  } else {
+    document.getElementById('p-up-val').value = upKbps || 0;
+    document.getElementById('p-up-unit').value = 'kbps';
   }
 }
 
-// ---- Profiles ----
 async function loadProfiles() {
-  const list = await api('/api/profiles');
-  state.profiles = list;
-
-  const bSelect = document.getElementById('b-profile');
-  if (bSelect) {
-    if (!list.length) {
-      bSelect.innerHTML = '<option value="">أضف باقة أولاً من تبويب الباقات</option>';
-    } else {
-      bSelect.innerHTML = list.map((p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.mikrotik_group)})</option>`).join('');
+  state.profiles = await api('/api/profiles');
+  const opts = state.profiles.map((p) => `<option value="${p.id}">${esc(p.name)} (${fmtNum(p.printed_price || p.price)} ${esc(state.settings?.default_currency || 'YER')})</option>`).join('');
+  ['b-profile', 'sv-profile', 'qp-profile-clone'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = opts || '<option value="">-- أنشئ باقة أولاً --</option>';
+      if (prev && [...el.options].some((o) => o.value === prev)) el.value = prev;
     }
-  }
+  });
+  const filterOpts = '<option value="">كل الباقات</option>' + state.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  ['cl-profile', 'v-filter-profile'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = filterOpts;
+      if (prev) el.value = prev;
+    }
+  });
+
+  // Sync batch default template when profile changes
+  applyProfileDefaultTemplate();
 
   const body = document.getElementById('profiles-body');
-  if (!list.length) {
-    body.innerHTML = '<tr><td colspan="6" class="empty-state">لا توجد باقات مضافة بعد — أنشئ أول باقة بالأعلى واربطها باسم البروفايل في المايكروتيك</td></tr>';
-    return;
-  }
-  body.innerHTML = list.map((p) => {
-    const valStr = p.validity_sec > 0 ? fmtDuration(p.validity_sec) : 'مفتوحة';
-    const upStr = p.uptime_limit_sec > 0 ? fmtDuration(p.uptime_limit_sec) : 'مفتوح';
-    const qStr = p.quota_limit_bytes > 0 ? fmtBytes(p.quota_limit_bytes) : 'مفتوح';
-    return `
-      <tr>
-        <td><strong>${esc(p.name)}</strong></td>
-        <td class="mono">${esc(p.mikrotik_group)}</td>
-        <td class="num">${p.price}</td>
-        <td class="num">${valStr} / ${upStr} / ${qStr}</td>
-        <td>${p.shared_users === 0 ? 'مفتوح' : p.shared_users} أجهزة ${p.kick_oldest_on_limit ? '(طرد الأقدم)' : ''} ${p.lock_mac_on_first_login ? '• قفل MAC' : ''}</td>
-        <td>
-          <button class="btn btn-secondary btn-sm" onclick="editProfile(${p.id})">تعديل</button>
-          <button class="btn btn-danger btn-sm" onclick="deleteProfile(${p.id})">حذف</button>
-        </td>
-      </tr>
-    `;
-  }).join('');
+  if (!body) return;
+  body.innerHTML = !state.profiles.length
+    ? '<tr><td colspan="7" class="empty-state">لا توجد باقات معرّفة بعد</td></tr>'
+    : state.profiles.map((p) => {
+      const limits = [
+        p.validity_sec ? `صلاحية: ${fmtDuration(p.validity_sec)}` : 'صلاحية: مفتوحة',
+        p.uptime_limit_sec ? `وقت: ${fmtDuration(p.uptime_limit_sec)}` : 'وقت: مفتوح',
+        p.quota_limit_bytes ? `كوتا: ${fmtBytes(p.quota_limit_bytes)}` : 'كوتا: مفتوحة',
+      ].join(' | ');
+      const speed = p.custom_rate_limit || ((p.rate_down_kbps > 0 || p.rate_up_kbps > 0) ? `${p.rate_up_kbps}k/${p.rate_down_kbps}k` : 'حسب المجموعة');
+      const badges = [
+        p.time_window_enabled ? '<span class="badge badge-warn">فترة زمنية</span>' : '',
+        p.stock_alert_enabled ? `<span class="badge badge-unused">تنبيه ${p.stock_warn_percent}%/${p.stock_critical_percent}%</span>` : '',
+        p.lock_mac_on_first_login ? '<span class="badge badge-disabled">قفل MAC</span>' : '',
+      ].filter(Boolean).join(' ') || '-';
+      return `
+        <tr>
+          <td data-label="الباقة"><strong>${esc(p.name)}</strong></td>
+          <td data-label="المجموعة / السرعة"><span class="mono">${esc(p.mikrotik_group)}</span><div class="field-hint mono">${esc(speed)}</div></td>
+          <td data-label="السعر" class="num">محاسبي: ${fmtNum(p.accounting_price || p.price)} / مطبوع: ${fmtNum(p.printed_price || p.price)}</td>
+          <td data-label="الحدود">${esc(limits)}</td>
+          <td data-label="الكروت" class="num"><strong>${fmtNum(p.voucher_count || 0)}</strong> <span class="field-hint">(جديد ${fmtNum(p.unused_count || 0)})</span></td>
+          <td data-label="المزايا">${badges}</td>
+          <td data-label="إجراءات">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="editProfile(${p.id})">تعديل</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="deleteProfile(${p.id})">حذف</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
 }
 
-window.editProfile = (id) => {
+function editProfile(id) {
   const p = state.profiles.find((x) => x.id === id);
   if (!p) return;
   document.getElementById('p-id').value = p.id;
   document.getElementById('p-name').value = p.name;
   document.getElementById('p-group').value = p.mikrotik_group;
-  document.getElementById('p-price').value = p.price;
-  document.getElementById('p-val-hours').value = Math.round(p.validity_sec / 3600);
-  document.getElementById('p-val-mode').value = p.validity_mode;
-  document.getElementById('p-up-mins').value = Math.round(p.uptime_limit_sec / 60);
-  document.getElementById('p-quota-mb').value = Math.round(p.quota_limit_bytes / 1048576);
-  document.getElementById('p-shared').value = p.shared_users;
+  document.getElementById('p-acct-price').value = p.accounting_price || p.price || 0;
+  document.getElementById('p-printed-price').value = p.printed_price || p.price || 0;
+  document.getElementById('p-comm-val').value = p.commission_value || 0;
+  document.getElementById('p-comm-mode').value = p.commission_mode || 'percent';
+  document.getElementById('p-default-tpl').value = p.default_template_id || '';
+  document.getElementById('p-val-hours').value = Math.round((p.validity_sec || 0) / 3600);
+  document.getElementById('p-val-mode').value = p.validity_mode || 'first_auth';
+  document.getElementById('p-up-mins').value = Math.round((p.uptime_limit_sec || 0) / 60);
+  document.getElementById('p-quota-mb').value = Math.round((p.quota_limit_bytes || 0) / 1048576);
+  document.getElementById('p-shared').value = p.shared_users || 1;
   document.getElementById('p-rate').value = p.custom_rate_limit || '';
   document.getElementById('p-addrlist').value = p.address_list || '';
-  document.getElementById('p-kick').checked = p.kick_oldest_on_limit;
-  document.getElementById('p-lockmac').checked = p.lock_mac_on_first_login;
-};
+  syncProfileSpeedInputs(p.rate_down_kbps || 0, p.rate_up_kbps || 0);
+  document.getElementById('p-tw-enabled').checked = !!p.time_window_enabled;
+  let tw = { days: ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri'], start: '08:00', end: '23:00' };
+  try { if (p.allowed_hours_json) tw = { ...tw, ...JSON.parse(p.allowed_hours_json) }; } catch {}
+  document.getElementById('p-tw-start').value = tw.start || '08:00';
+  document.getElementById('p-tw-end').value = tw.end || '23:00';
+  const daySet = new Set(Array.isArray(tw.days) ? tw.days : ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri']);
+  document.querySelectorAll('#p-tw-days .day-chip').forEach((ch) => {
+    ch.classList.toggle('active', daySet.has(ch.dataset.day));
+  });
+  document.getElementById('p-stock-en').checked = !!p.stock_alert_enabled;
+  document.getElementById('p-stock-warn').value = p.stock_warn_percent || 70;
+  document.getElementById('p-stock-crit').value = p.stock_critical_percent || 95;
+  document.getElementById('p-kick').checked = !!p.kick_oldest_on_limit;
+  document.getElementById('p-lockmac').checked = !!p.lock_mac_on_first_login;
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
 
 document.getElementById('p-reset-btn').addEventListener('click', () => {
   document.getElementById('profile-form').reset();
   document.getElementById('p-id').value = '';
+  document.querySelectorAll('#p-tw-days .day-chip').forEach((ch) => ch.classList.add('active'));
 });
 
 document.getElementById('profile-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const id = document.getElementById('p-id').value;
+  const downVal = Number(document.getElementById('p-down-val').value || 0);
+  const upVal = Number(document.getElementById('p-up-val').value || 0);
+  const downKbps = document.getElementById('p-down-unit').value === 'mbps' ? Math.round(downVal * 1000) : Math.round(downVal);
+  const upKbps = document.getElementById('p-up-unit').value === 'mbps' ? Math.round(upVal * 1000) : Math.round(upVal);
+  const twEnabled = document.getElementById('p-tw-enabled').checked;
+  const activeDays = [...document.querySelectorAll('#p-tw-days .day-chip.active')].map((c) => c.dataset.day);
+  const allowedHoursJson = twEnabled
+    ? JSON.stringify({
+      days: activeDays,
+      start: document.getElementById('p-tw-start').value || '08:00',
+      end: document.getElementById('p-tw-end').value || '23:00',
+    })
+    : null;
+  const acctPrice = Number(document.getElementById('p-acct-price').value || 0);
+  const printPrice = Number(document.getElementById('p-printed-price').value || 0);
+
   const payload = {
     name: document.getElementById('p-name').value.trim(),
     mikrotik_group: document.getElementById('p-group').value.trim(),
-    price: Number(document.getElementById('p-price').value || 0),
+    price: acctPrice,
+    accounting_price: acctPrice,
+    printed_price: printPrice,
+    commission_value: Number(document.getElementById('p-comm-val').value || 0),
+    commission_mode: document.getElementById('p-comm-mode').value,
+    default_template_id: Number(document.getElementById('p-default-tpl').value || 0) || null,
     validity_sec: Math.round(Number(document.getElementById('p-val-hours').value || 0) * 3600),
     validity_mode: document.getElementById('p-val-mode').value,
     uptime_limit_sec: Math.round(Number(document.getElementById('p-up-mins').value || 0) * 60),
     quota_limit_bytes: Math.round(Number(document.getElementById('p-quota-mb').value || 0) * 1048576),
     shared_users: Number(document.getElementById('p-shared').value || 1),
-    kick_oldest_on_limit: document.getElementById('p-kick').checked,
-    lock_mac_on_first_login: document.getElementById('p-lockmac').checked,
+    rate_down_kbps: downKbps,
+    rate_up_kbps: upKbps,
     custom_rate_limit: document.getElementById('p-rate').value.trim() || null,
     address_list: document.getElementById('p-addrlist').value.trim() || null,
+    time_window_enabled: twEnabled,
+    allowed_hours_json: allowedHoursJson,
+    stock_alert_enabled: document.getElementById('p-stock-en').checked,
+    stock_warn_percent: Number(document.getElementById('p-stock-warn').value || 70),
+    stock_critical_percent: Number(document.getElementById('p-stock-crit').value || 95),
+    kick_oldest_on_limit: document.getElementById('p-kick').checked,
+    lock_mac_on_first_login: document.getElementById('p-lockmac').checked,
   };
   try {
-    if (id) {
-      await api(`/api/profiles/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
-      toast('تم تحديث الباقة');
-    } else {
-      await api('/api/profiles', { method: 'POST', body: JSON.stringify(payload) });
-      toast('تمت إضافة الباقة');
-    }
-    document.getElementById('profile-form').reset();
-    document.getElementById('p-id').value = '';
+    if (id) await api(`/api/profiles/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+    else await api('/api/profiles', { method: 'POST', body: JSON.stringify(payload) });
+    toast('تم حفظ الباقة بنجاح');
+    document.getElementById('p-reset-btn').click();
     await loadProfiles();
   } catch (err) {
     toast(err.message, true);
   }
 });
 
-window.deleteProfile = async (id) => {
-  if (!confirm('حذف هذه الباقة؟')) return;
+async function deleteProfile(id) {
+  if (!confirm('حذف هذه الباقة؟ لن تُحذف إذا كانت مرتبطة بكروت حالية.')) return;
   try {
     await api(`/api/profiles/${id}`, { method: 'DELETE' });
     toast('تم حذف الباقة');
@@ -412,510 +554,1764 @@ window.deleteProfile = async (id) => {
   } catch (err) {
     toast(err.message, true);
   }
-};
+}
 
-// ---- Batches & Instant Client-Side Print ----
-async function loadBatches() {
-  const list = await api('/api/batches');
-  state.batches = list;
-  const body = document.getElementById('batches-body');
-  if (!list.length) {
-    body.innerHTML = '<tr><td colspan="6" class="empty-state">لا توجد دفعات كروت بعد — ولّد أول دفعة من النموذج أعلاه</td></tr>';
-    return;
+// ---- POS Points (Resellers) ----
+async function loadPos() {
+  state.pos = await api('/api/pos');
+  const posOptsNone = '<option value="">-- بدون نقطة بيع / مبيعات عامة --</option>' +
+    state.pos.filter((p) => p.is_active).map((p) => `<option value="${p.id}">${esc(p.name)}${p.pos_code ? ` (${esc(p.pos_code)})` : ''}</option>`).join('');
+  ['b-pos', 'imp-pos'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = posOptsNone;
+      if (prev) el.value = prev;
+    }
+  });
+  const filterPos = '<option value="">كل نقاط البيع</option>' + state.pos.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  const vfp = document.getElementById('v-filter-pos');
+  if (vfp) vfp.innerHTML = filterPos;
+
+  const body = document.getElementById('pos-body');
+  if (!body) return;
+  const typeNames = { pos: 'نقطة بيع', reseller: 'موزع', main_cash: 'الصندوق الأساسي', wallet: 'محفظة' };
+  body.innerHTML = !state.pos.length
+    ? '<tr><td colspan="6" class="empty-state">لا توجد نقاط بيع مسجلة</td></tr>'
+    : state.pos.map((p) => `
+      <tr>
+        <td data-label="الرقم" class="mono">${esc(p.pos_code || `#${p.id}`)}</td>
+        <td data-label="الاسم"><strong>${esc(p.name)}</strong><div class="field-hint">${esc(typeNames[p.pos_type] || p.pos_type)}</div></td>
+        <td data-label="العمولة" class="num">${fmtNum(p.commission_percent)}${p.commission_mode === 'percent' ? '%' : ''}</td>
+        <td data-label="بادئة / نهاية" class="mono">${esc(p.card_prefix || '-')} / ${esc(p.card_suffix || '-')}</td>
+        <td data-label="الحالة">${p.is_active ? '<span class="badge badge-active">نشطة</span>' : '<span class="badge badge-disabled">معطلة</span>'}</td>
+        <td data-label="إجراءات">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="editPos(${p.id})">تعديل</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="deletePos(${p.id})">حذف</button>
+        </td>
+      </tr>
+    `).join('');
+}
+
+function editPos(id) {
+  const p = state.pos.find((x) => x.id === id);
+  if (!p) return;
+  document.getElementById('pos-id').value = p.id;
+  document.getElementById('pos-name').value = p.name;
+  document.getElementById('pos-code').value = p.pos_code || '';
+  document.getElementById('pos-type').value = p.pos_type || 'pos';
+  document.getElementById('pos-phone').value = p.phone || '';
+  document.getElementById('pos-loc').value = p.location || '';
+  document.getElementById('pos-comm').value = p.commission_percent || 0;
+  document.getElementById('pos-comm-mode').value = p.commission_mode || 'percent';
+  document.getElementById('pos-prefix').value = p.card_prefix || '';
+  document.getElementById('pos-suffix').value = p.card_suffix || '';
+  document.getElementById('pos-notes').value = p.notes || '';
+  document.getElementById('pos-alerts').checked = !!p.alerts_enabled;
+  document.getElementById('pos-active').checked = !!p.is_active;
+}
+
+document.getElementById('pos-reset-btn').addEventListener('click', () => {
+  document.getElementById('pos-form').reset();
+  document.getElementById('pos-id').value = '';
+});
+
+document.getElementById('pos-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('pos-id').value;
+  const payload = {
+    name: document.getElementById('pos-name').value.trim(),
+    pos_code: document.getElementById('pos-code').value.trim() || null,
+    pos_type: document.getElementById('pos-type').value,
+    phone: document.getElementById('pos-phone').value.trim() || null,
+    location: document.getElementById('pos-loc').value.trim() || null,
+    commission_percent: Number(document.getElementById('pos-comm').value || 0),
+    commission_mode: document.getElementById('pos-comm-mode').value,
+    card_prefix: document.getElementById('pos-prefix').value.trim() || null,
+    card_suffix: document.getElementById('pos-suffix').value.trim() || null,
+    notes: document.getElementById('pos-notes').value.trim() || null,
+    alerts_enabled: document.getElementById('pos-alerts').checked,
+    is_active: document.getElementById('pos-active').checked,
+  };
+  try {
+    if (id) await api(`/api/pos/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+    else await api('/api/pos', { method: 'POST', body: JSON.stringify(payload) });
+    toast('تم حفظ نقطة البيع');
+    document.getElementById('pos-reset-btn').click();
+    await loadPos();
+  } catch (err) {
+    toast(err.message, true);
   }
-  body.innerHTML = list.map((b) => `
-    <tr>
-      <td class="mono"><strong>${esc(b.batch_code)}</strong></td>
-      <td>${esc(b.profile_name)}</td>
-      <td class="num">${b.quantity}</td>
-      <td class="num">${b.unused_count} / ${b.active_count} / ${b.expired_count}</td>
-      <td>${b.is_frozen ? '<span class="badge badge-expired">مجمدة</span>' : '<span class="badge badge-active">مفعّلة</span>'}</td>
-      <td>
-        <button class="btn btn-secondary btn-sm" onclick="reprintBatch(${b.id})">إعادة طباعة</button>
-        <button class="btn ${b.is_frozen ? 'btn-primary' : 'btn-danger'} btn-sm" onclick="toggleFreezeBatch(${b.id}, ${!b.is_frozen})">
-          ${b.is_frozen ? 'فك التجميد' : 'تجميد الدفعة'}
-        </button>
-      </td>
-    </tr>
-  `).join('');
+});
+
+async function deletePos(id) {
+  if (!confirm('حذف نقطة البيع هذه؟')) return;
+  try {
+    await api(`/api/pos/${id}`, { method: 'DELETE' });
+    toast('تم الحذف');
+    await loadPos();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+// ---- Promotions ----
+async function loadPromotions() {
+  state.promotions = await api('/api/promotions');
+  const bPromo = document.getElementById('b-promo');
+  if (bPromo) {
+    const prev = bPromo.value;
+    bPromo.innerHTML = '<option value="">-- بدون عرض ترويجي --</option>' +
+      state.promotions.filter((p) => p.is_active).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+    if (prev) bPromo.value = prev;
+  }
+  const body = document.getElementById('prm-body');
+  if (!body) return;
+  const typeAr = { free_every_n: 'مجاني كل N كرت', random_free: 'عشوائي مجاني', bonus_code: 'كود مكافأة' };
+  body.innerHTML = !state.promotions.length
+    ? '<tr><td colspan="5" class="empty-state">لا توجد عروض مسجلة بعد</td></tr>'
+    : state.promotions.map((p) => `
+      <tr>
+        <td data-label="الاسم"><strong>${esc(p.name)}</strong></td>
+        <td data-label="النوع">${esc(typeAr[p.promo_type] || p.promo_type)}</td>
+        <td data-label="العدد" class="num">${fmtNum(p.every_n)} / ${fmtNum(p.free_count)}</td>
+        <td data-label="الحالة">${p.is_active ? '<span class="badge badge-active">مفعّل</span>' : '<span class="badge badge-disabled">معطل</span>'}</td>
+        <td data-label="إجراء">
+          <button type="button" class="btn btn-danger btn-sm" onclick="deletePromotion(${p.id})">حذف</button>
+        </td>
+      </tr>
+    `).join('');
+}
+
+document.getElementById('b-manage-promos-btn').addEventListener('click', () => {
+  loadPromotions();
+  document.getElementById('promos-modal').classList.add('open');
+});
+document.getElementById('prm-close').addEventListener('click', () => document.getElementById('promos-modal').classList.remove('open'));
+document.getElementById('prm-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const id = document.getElementById('prm-id').value;
+    const payload = {
+      name: document.getElementById('prm-name').value.trim(),
+      promo_type: document.getElementById('prm-type').value,
+      every_n: Number(document.getElementById('prm-every').value || 0),
+      free_count: Number(document.getElementById('prm-free').value || 1),
+      bonus_code_prefix: document.getElementById('prm-prefix').value.trim() || null,
+      bonus_note: document.getElementById('prm-note').value.trim() || null,
+      is_active: document.getElementById('prm-active').checked,
+    };
+    if (id) await api(`/api/promotions/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+    else await api('/api/promotions', { method: 'POST', body: JSON.stringify(payload) });
+    document.getElementById('prm-form').reset();
+    document.getElementById('prm-id').value = '';
+    toast('تم حفظ العرض الترويجي');
+    await loadPromotions();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+async function deletePromotion(id) {
+  if (!confirm('حذف هذا العرض؟')) return;
+  try {
+    await api(`/api/promotions/${id}`, { method: 'DELETE' });
+    toast('تم حذف العرض');
+    await loadPromotions();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+// ---- Batches & Quick Modals ----
+function applyProfileDefaultTemplate() {
+  const pid = Number(document.getElementById('b-profile')?.value || 0);
+  const prof = state.profiles.find((p) => p.id === pid);
+  const bTpl = document.getElementById('b-template');
+  if (prof?.default_template_id && bTpl && [...bTpl.options].some((o) => Number(o.value) === prof.default_template_id)) {
+    bTpl.value = String(prof.default_template_id);
+    renderBatchTemplatePreview();
+  }
+}
+
+document.getElementById('b-profile').addEventListener('change', applyProfileDefaultTemplate);
+document.getElementById('b-template').addEventListener('change', () => renderBatchTemplatePreview());
+document.getElementById('b-pos').addEventListener('change', (e) => {
+  const posId = Number(e.target.value || 0);
+  const pos = state.pos.find((p) => p.id === posId);
+  if (pos) {
+    document.getElementById('b-prefix').value = pos.card_prefix || '';
+    document.getElementById('b-suffix').value = pos.card_suffix || '';
+  }
+});
+document.getElementById('b-append-mode').addEventListener('change', (e) => {
+  const isAppend = e.target.value === 'append';
+  document.getElementById('b-append-wrap').style.display = isAppend ? 'flex' : 'none';
+  document.getElementById('b-new-code-wrap').style.display = isAppend ? 'none' : 'flex';
+});
+
+// Quick + Profile
+document.getElementById('b-quick-prof-btn').addEventListener('click', () => document.getElementById('quick-profile-modal').classList.add('open'));
+document.getElementById('qp-close').addEventListener('click', () => document.getElementById('quick-profile-modal').classList.remove('open'));
+document.getElementById('qp-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const pr = Number(document.getElementById('qp-price').value || 0);
+    const created = await api('/api/profiles', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: document.getElementById('qp-name').value.trim(),
+        mikrotik_group: document.getElementById('qp-group').value.trim(),
+        price: pr, accounting_price: pr, printed_price: pr,
+        validity_sec: Math.round(Number(document.getElementById('qp-val').value || 0) * 3600),
+        uptime_limit_sec: Math.round(Number(document.getElementById('qp-up').value || 0) * 60),
+        quota_limit_bytes: Math.round(Number(document.getElementById('qp-quota').value || 0) * 1048576),
+      }),
+    });
+    document.getElementById('quick-profile-modal').classList.remove('open');
+    document.getElementById('qp-form').reset();
+    await loadProfiles();
+    document.getElementById('b-profile').value = String(created.id);
+    toast(`تمت إضافة الباقة ${created.name}`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+// Quick + POS
+document.getElementById('b-quick-pos-btn').addEventListener('click', () => document.getElementById('quick-pos-modal').classList.add('open'));
+document.getElementById('qpos-close').addEventListener('click', () => document.getElementById('quick-pos-modal').classList.remove('open'));
+document.getElementById('qpos-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const created = await api('/api/pos', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: document.getElementById('qpos-name').value.trim(),
+        card_prefix: document.getElementById('qpos-prefix').value.trim() || null,
+        card_suffix: document.getElementById('qpos-suffix').value.trim() || null,
+        commission_percent: Number(document.getElementById('qpos-comm').value || 0),
+        phone: document.getElementById('qpos-phone').value.trim() || null,
+      }),
+    });
+    document.getElementById('quick-pos-modal').classList.remove('open');
+    document.getElementById('qpos-form').reset();
+    await loadPos();
+    document.getElementById('b-pos').value = String(created.id);
+    document.getElementById('b-prefix').value = created.card_prefix || '';
+    document.getElementById('b-suffix').value = created.card_suffix || '';
+    toast(`تمت إضافة نقطة البيع ${created.name}`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+async function loadBatches() {
+  state.batches = await api('/api/batches');
+  const appendOpts = state.batches.map((b) => `<option value="${b.id}">${esc(b.batch_code)} — ${esc(b.profile_name)} (${fmtNum(b.quantity)})</option>`).join('');
+  ['b-append-id', 'imp-append-batch'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.innerHTML = (id === 'imp-append-batch' ? '<option value="">-- دفعة استيراد جديدة --</option>' : '') + appendOpts;
+    }
+  });
+  const filterB = '<option value="">كل الدفعات</option>' + state.batches.map((b) => `<option value="${b.id}">${esc(b.batch_code)}</option>`).join('');
+  const vfb = document.getElementById('v-filter-batch');
+  if (vfb) vfb.innerHTML = filterB;
+
+  const renderRows = (targetId) => {
+    const body = document.getElementById(targetId);
+    if (!body) return;
+    body.innerHTML = !state.batches.length
+      ? '<tr><td colspan="7" class="empty-state">لا توجد دفعات مولّدة بعد</td></tr>'
+      : state.batches.map((b) => `
+        <tr>
+          <td data-label="الدفعة"><strong class="mono">${esc(b.batch_code)}</strong><div class="field-hint">${esc(b.note || '')}</div></td>
+          <td data-label="الباقة / النقطة">${esc(b.profile_name)}<div class="field-hint">${esc(b.pos_name || 'عام')}</div></td>
+          <td data-label="الكمية" class="num">${fmtNum(b.quantity)}</td>
+          <td data-label="الحالات" class="num">${fmtNum(b.unused_count)} / ${fmtNum(b.active_count)} / ${fmtNum(b.expired_count)}</td>
+          <td data-label="طبعات" class="num">${fmtNum(b.print_count || 1)}</td>
+          <td data-label="الحالة">${b.is_archived ? '<span class="badge badge-warn">مؤرشفة</span>' : b.is_frozen ? '<span class="badge badge-disabled">مجمدة</span>' : '<span class="badge badge-active">نشطة</span>'}</td>
+          <td data-label="إجراءات">
+            <button type="button" class="btn btn-primary btn-sm" onclick="reprintBatch(${b.id}, 'template')">طباعة</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="toggleFreeze(${b.id}, ${!b.is_frozen})">${b.is_frozen ? 'فك' : 'تجميد'}</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="toggleArchiveBatch(${b.id}, ${!b.is_archived})">${b.is_archived ? 'استعادة' : 'أرشفة'}</button>
+          </td>
+        </tr>
+      `).join('');
+  };
+  renderRows('batches-body');
+  renderRows('vtab-batches-body');
+}
+
+async function loadPrintLogs() {
+  state.printLogs = await api('/api/batches/print-logs');
+  const body = document.getElementById('print-logs-body');
+  if (!body) return;
+  const modeMap = { generate: 'إنشاء', append: 'إلحاق', reprint: 'إعادة طباعة', sequential: 'متسلسل', fast_chunk: 'ضخم مجزأ', single: 'كرت واحد' };
+  body.innerHTML = !state.printLogs.length
+    ? '<tr><td colspan="5" class="empty-state">لا توجد عمليات طباعة بعد</td></tr>'
+    : state.printLogs.map((l) => `
+      <tr>
+        <td data-label="الدفعة" class="mono">${esc(l.batch_code)}</td>
+        <td data-label="الباقة">${esc(l.profile_name)}</td>
+        <td data-label="العدد" class="num">${fmtNum(l.cards_count)}</td>
+        <td data-label="الوضع">${esc(modeMap[l.print_mode] || l.print_mode)}</td>
+        <td data-label="التاريخ" class="num">${fmtTime(l.printed_at)}</td>
+      </tr>
+    `).join('');
 }
 
 document.getElementById('batch-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const profileId = Number(document.getElementById('b-profile').value);
-  if (!profileId) {
-    toast('اختر باقة صالحة أولاً', true);
-    return;
-  }
-  const printMode = document.getElementById('b-print-mode').value;
-  const tplIdRaw = document.getElementById('b-template').value;
-  const templateId = tplIdRaw ? Number(tplIdRaw) : null;
+  const isAppend = document.getElementById('b-append-mode').value === 'append';
   const payload = {
-    profile_id: profileId,
+    profile_id: Number(document.getElementById('b-profile').value),
+    reseller_id: Number(document.getElementById('b-pos').value || 0) || null,
     quantity: Number(document.getElementById('b-qty').value),
     prefix: document.getElementById('b-prefix').value.trim() || null,
+    suffix: document.getElementById('b-suffix').value.trim() || null,
+    note: document.getElementById('b-note').value.trim() || null,
+    promo_id: Number(document.getElementById('b-promo').value || 0) || null,
+    append_batch_id: isAppend ? (Number(document.getElementById('b-append-id').value || 0) || null) : null,
     username_len: Number(document.getElementById('b-ulen').value || 8),
     charset: document.getElementById('b-charset').value,
     password_mode: document.getElementById('b-pwmode').value,
     password_len: Number(document.getElementById('b-pwlen').value || 6),
-    template_id: templateId,
+    password_charset: document.getElementById('b-pwcharset').value,
+    batch_code: document.getElementById('b-code').value.trim() || null,
+    template_id: Number(document.getElementById('b-template').value || 0) || null,
   };
-
   try {
-    const batchData = await api('/api/batches', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    toast(`تم توليد ${batchData.quantity} كرت بنجاح (${batchData.batch_code})`);
-    await loadBatches();
-    if (printMode !== 'none') {
-      openPrintStudio(batchData, printMode, templateId);
+    const res = await api('/api/batches', { method: 'POST', body: JSON.stringify(payload) });
+    toast(`تم توليد ${fmtNum(res.cards.length)} كرت في الدفعة ${res.batch_code}`);
+    await Promise.all([loadBatches(), loadPrintLogs()]);
+    const pmode = document.getElementById('b-print-mode').value;
+    if (pmode === 'fast_chunk' || res.cards.length > 5000) {
+      const tpl = state.templates.find((t) => t.id === (res.template_id || Number(document.getElementById('b-template').value))) || state.templates[0];
+      openChunkedPrintWindow(res, tpl, pmode === 'sequential' ? 'sequential' : 'template');
+    } else if (pmode !== 'none') {
+      openPrintPreview(res, pmode);
     }
   } catch (err) {
     toast(err.message, true);
   }
 });
 
-window.reprintBatch = async (id) => {
+async function toggleFreeze(id, freeze) {
   try {
-    const batchData = await api(`/api/batches/${id}/print`);
-    openPrintStudio(batchData, 'template', batchData.template_id);
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
-
-window.toggleFreezeBatch = async (id, freeze) => {
-  try {
-    await api(`/api/batches/${id}/freeze`, {
-      method: 'POST',
-      body: JSON.stringify({ is_frozen: freeze }),
-    });
-    toast(freeze ? 'تم تجميد الدفعة' : 'تم تفعيل الدفعة');
+    await api(`/api/batches/${id}/freeze`, { method: 'POST', body: JSON.stringify({ is_frozen: freeze }) });
+    toast(freeze ? 'تم تجميد الدفعة' : 'تم فك التجميد');
     await loadBatches();
   } catch (err) {
     toast(err.message, true);
   }
-};
-
-function buildQrSvg(card, cfg) {
-  if (!cfg.show_qr || !window.QanasQR) return '';
-  const tpl = cfg.qr_url_template || 'http://hotspot.local/login?username={username}&password={password}';
-  const url = tpl
-    .replace(/\{username\}/g, encodeURIComponent(card.username || ''))
-    .replace(/\{password\}/g, encodeURIComponent(card.password || ''));
-  return window.QanasQR.toSvg(url, cfg.qr_px || 54);
 }
 
-function parseTemplateConfig(tpl) {
+async function toggleArchiveBatch(id, arch) {
   try {
-    return typeof tpl.config_json === 'string' ? JSON.parse(tpl.config_json) : (tpl.config_json || {});
-  } catch {
-    return {};
+    await api(`/api/batches/${id}/archive`, { method: 'POST', body: JSON.stringify({ is_archived: arch }) });
+    toast(arch ? 'تمت أرشفة الدفعة وكروتها' : 'تمت استعادة الدفعة');
+    await Promise.all([loadBatches(), loadVouchersTab()]);
+  } catch (err) {
+    toast(err.message, true);
   }
 }
 
-function renderSingleOverlayFront(card, tpl, cfg) {
-  const fields = cfg.fields || {};
-  const w = cfg.card_width_mm || 64;
-  const h = cfg.card_height_mm || 40;
-  const bgStyle = tpl.front_image_path ? `background-image:url('${esc(tpl.front_image_path)}');` : '';
-  const upStr = card.uptime_limit_sec > 0 ? fmtDuration(card.uptime_limit_sec) : 'مفتوح';
-  const qStr = card.quota_limit_bytes > 0 ? fmtBytes(card.quota_limit_bytes) : 'مفتوح';
-
-  const pos = (key, defX, defY, defSz, defCol) => {
-    const f = fields[key] || {};
-    if (f.show === false) return null;
-    return {
-      x: f.x ?? defX,
-      y: f.y ?? defY,
-      size: f.size ?? defSz,
-      color: f.color ?? defCol,
-    };
-  };
-
-  let inner = '';
-  const fu = pos('username', 50, 46, 14, '#0F1E2E');
-  if (fu) inner += `<div class="overlay-field mono" style="left:${fu.x}%;top:${fu.y}%;font-size:${fu.size}px;color:${esc(fu.color)};">${esc(card.username)}</div>`;
-
-  const fp = pos('password', 50, 62, 11, '#334E68');
-  if (fp && cfg.show_password !== false && card.password) {
-    inner += `<div class="overlay-field mono" style="left:${fp.x}%;top:${fp.y}%;font-size:${fp.size}px;color:${esc(fp.color)};">${esc(card.password)}</div>`;
-  }
-
-  const fpr = pos('profile', 20, 18, 10, '#0B6E99');
-  if (fpr) inner += `<div class="overlay-field" style="left:${fpr.x}%;top:${fpr.y}%;font-size:${fpr.size}px;color:${esc(fpr.color)};">${esc(card.profile_name)}</div>`;
-
-  const fprice = pos('price', 80, 18, 10, '#0F7B55');
-  if (fprice && cfg.show_price !== false && card.price > 0) {
-    inner += `<div class="overlay-field num" style="left:${fprice.x}%;top:${fprice.y}%;font-size:${fprice.size}px;color:${esc(fprice.color)};">${card.price}</div>`;
-  }
-
-  const fqr = pos('qr', 16, 65, 42, '#000000');
-  if (fqr && cfg.show_qr !== false && window.QanasQR) {
-    const svg = buildQrSvg(card, { ...cfg, qr_px: fqr.size });
-    inner += `<div class="overlay-field" style="left:${fqr.x}%;top:${fqr.y}%;line-height:0;background:#fff;padding:2px;">${svg}</div>`;
-  }
-
-  if (cfg.show_limits !== false) {
-    inner += `<div class="overlay-field" style="left:55%;top:86%;font-size:9px;color:#475569;">${upStr} • ${qStr}</div>`;
-  }
-
-  return `<div class="overlay-card" style="width:${w}mm;height:${h}mm;${bgStyle}">${inner}</div>`;
-}
-
-function renderSingleOverlayBack(card, tpl, cfg) {
-  const w = cfg.card_width_mm || 64;
-  const h = cfg.card_height_mm || 40;
-  const bgStyle = tpl.back_image_path ? `background-image:url('${esc(tpl.back_image_path)}');` : 'background:#F8FAFC;';
-  return `
-    <div class="overlay-card" style="width:${w}mm;height:${h}mm;${bgStyle}">
-      ${!tpl.back_image_path ? `<div class="overlay-field" style="left:50%;top:50%;font-size:11px;color:#475569;">${esc(cfg.brand_title || 'شبكة القناص')}</div>` : ''}
-    </div>
-  `;
-}
-
-function renderSingleGridCard(card, cfg, isThermal = false) {
-  const upStr = card.uptime_limit_sec > 0 ? fmtDuration(card.uptime_limit_sec) : 'مفتوح';
-  const qStr = card.quota_limit_bytes > 0 ? fmtBytes(card.quota_limit_bytes) : 'مفتوح';
-  const accent = esc(cfg.accent_color || '#0B6E99');
-  const brand = esc(cfg.brand_title || card.profile_name);
-  const priceTag = cfg.show_price !== false && card.price > 0 ? `<span class="num">${card.price}</span>` : '';
-  const passRow = cfg.show_password !== false && card.password
-    ? `<div class="vc-pass">كلمة المرور: ${esc(card.password)}</div>`
-    : '';
-  const qrHtml = cfg.show_qr !== false ? `<div class="vc-qr-wrap">${buildQrSvg(card, { ...cfg, qr_px: isThermal ? 64 : 46 })}</div>` : '';
-  const limitsRow = cfg.show_limits !== false
-    ? `<div class="vc-meta"><span>الوقت: ${upStr}</span><span>البيانات: ${qStr}</span></div>`
-    : '';
-  const footerNote = isThermal && cfg.footer_note
-    ? `<div style="text-align:center;font-size:10px;color:#475569;margin-top:4px;">${esc(cfg.footer_note)}</div>`
-    : '';
-
-  return `
-    <div class="voucher-card" style="border-color:${accent};">
-      <div class="vc-top" style="color:${accent};">
-        <span>${brand} — ${esc(card.profile_name)}</span>
-        ${priceTag}
-      </div>
-      <div class="vc-body-row">
-        <div style="flex:1;">
-          <div class="vc-code-label">رمز الدخول</div>
-          <div class="vc-code">${esc(card.username)}</div>
-          ${passRow}
-        </div>
-        ${qrHtml}
-      </div>
-      ${limitsRow}
-      ${footerNote}
-    </div>
-  `;
-}
-
-function renderBatchHtml(cards, tplObj) {
-  const cfg = parseTemplateConfig(tplObj);
-  const ttype = tplObj.template_type || 'a4_grid';
-
-  if (ttype === 'thermal_80' || ttype === 'thermal_58') {
-    const cls = ttype === 'thermal_58' ? 'print-grid-thermal-58' : 'print-grid-thermal';
-    return `<div class="${cls}">${cards.map((c) => renderSingleGridCard(c, cfg, true)).join('')}</div>`;
-  }
-
-  const cols = Number(cfg.columns || (ttype === 'a4_image_overlay' ? 3 : 4));
-  const perPage = cols * (ttype === 'a4_image_overlay' ? 6 : 8);
-  const useDuplex = Boolean(cfg.duplex || tplObj.back_image_path);
-
-  const renderCard = (c) => ttype === 'a4_image_overlay'
-    ? renderSingleOverlayFront(c, tplObj, cfg)
-    : renderSingleGridCard(c, cfg, false);
-
-  if (!useDuplex) {
-    return `<div class="print-grid-a4" style="grid-template-columns:repeat(${cols}, 1fr);">${cards.map(renderCard).join('')}</div>`;
-  }
-
-  // Duplex A4 pagination: Front sheet followed by horizontally mirrored Back sheet per page
-  let pagesHtml = '';
-  for (let i = 0; i < cards.length; i += perPage) {
-    const chunk = cards.slice(i, i + perPage);
-    const pageNum = Math.floor(i / perPage) + 1;
-    pagesHtml += `<div class="duplex-page-label">صفحة ${pageNum} — الوجه الأمامي</div>`;
-    pagesHtml += `<div class="print-grid-a4 duplex-page-break" style="grid-template-columns:repeat(${cols}, 1fr);">${chunk.map(renderCard).join('')}</div>`;
-
-    // Mirror each row horizontally so front & back align when flipping along the long edge
-    const mirrored = [];
-    for (let r = 0; r < chunk.length; r += cols) {
-      const row = chunk.slice(r, r + cols);
-      while (row.length < cols) row.push(null);
-      mirrored.push(...row.reverse());
+async function reprintBatch(id, mode = 'template') {
+  try {
+    const res = await api(`/api/batches/${id}/print`);
+    if (res.cards.length > 5000) {
+      const tpl = state.templates.find((t) => t.id === res.template_id) || state.templates[0];
+      await api(`/api/batches/${id}/print-log`, {
+        method: 'POST',
+        body: JSON.stringify({ template_id: tpl?.id || null, print_mode: 'fast_chunk', cards_count: res.cards.length }),
+      }).catch(() => {});
+      openChunkedPrintWindow(res, tpl, mode);
+    } else {
+      openPrintPreview(res, mode);
     }
-    pagesHtml += `<div class="duplex-page-label">صفحة ${pageNum} — الوجه الخلفي (معكوس للطباعة على الوجهين)</div>`;
-    pagesHtml += `<div class="print-grid-a4 duplex-page-break" style="grid-template-columns:repeat(${cols}, 1fr);">${mirrored.map((c) => c ? renderSingleOverlayBack(c, tplObj, cfg) : '<div></div>').join('')}</div>`;
+  } catch (err) {
+    toast(err.message, true);
   }
-  return pagesHtml;
 }
 
-function getSelectedPrintTemplate(preferredId = null) {
-  if (preferredId) {
-    const found = state.templates.find((t) => t.id === preferredId);
-    if (found) return found;
-  }
-  return state.templates[0] || {
-    id: 0,
-    name: 'افتراضي A4',
-    template_type: 'a4_grid',
-    config_json: JSON.stringify({ columns: 4, show_qr: true, show_price: true, show_limits: true }),
+// ---- Studio Card Templates (3 Modes + Thermal + Mathematical A4 Layout + Drag & Drop) ----
+function parseTplConfig(tpl) {
+  try { return JSON.parse(tpl?.config_json || '{}'); } catch { return {}; }
+}
+
+function defaultFieldState(key) {
+  const defaults = {
+    text1: { show: true, text: 'شبكة القناص', label: '', show_label: false, x: 50, y: 14, size: 11, color: '#0EA5E9', font: 'sans', bold: true, italic: false },
+    text2: { show: false, text: 'كروت إنترنت سريعة', label: '', show_label: false, x: 50, y: 92, size: 8, color: '#475569', font: 'sans', bold: false, italic: false },
+    username: { show: true, label: 'الكود:', show_label: true, x: 56, y: 50, size: 14, color: '#020617', font: 'mono', bold: true, italic: false },
+    password: { show: true, label: 'المرور:', show_label: true, x: 56, y: 66, size: 10, color: '#334155', font: 'mono', bold: false, italic: false },
+    serial: { show: true, label: '#', show_label: true, x: 85, y: 90, size: 8, color: '#64748B', font: 'mono', bold: false, italic: false },
+    pos: { show: false, label: 'نقطة:', show_label: true, x: 20, y: 90, size: 8, color: '#64748B', font: 'sans', bold: false, italic: false },
+    profile: { show: true, label: 'الباقة:', show_label: false, x: 18, y: 28, size: 9, color: '#0F172A', font: 'sans', bold: true, italic: false },
+    price: { show: true, label: 'السعر:', show_label: false, x: 84, y: 28, size: 10, color: '#047857', font: 'sans', bold: true, italic: false },
+    uptime: { show: true, label: 'الوقت:', show_label: true, x: 40, y: 80, size: 8, color: '#475569', font: 'sans', bold: false, italic: false },
+    validity: { show: false, label: 'صلاحية:', show_label: true, x: 70, y: 80, size: 8, color: '#475569', font: 'sans', bold: false, italic: false },
+    quota: { show: true, label: 'كوتا:', show_label: true, x: 68, y: 80, size: 8, color: '#475569', font: 'sans', bold: false, italic: false },
+    qr: { show: true, x: 16, y: 58, w_mm: 13, h_mm: 13 },
+    logo: { show: false, x: 85, y: 14, w_mm: 10, h_mm: 10 },
   };
+  return { ...(defaults[key] || { show: false, x: 50, y: 50, size: 10, color: '#0F172A' }) };
 }
 
-function renderPrintStudioContent(batchData, tplObj) {
-  const previewCards = batchData.cards.slice(0, 40);
-  const previewNotice = batchData.cards.length > 40
-    ? `<div class="field-hint" style="margin-bottom:10px;padding:8px;background:var(--warn-bg);color:var(--warn-text);border-radius:4px;">يتم عرض أول 40 كرتاً في المعاينة للحفاظ على سرعة المتصفح؛ وعند الضغط على (طباعة / PDF) ستُطبع جميع الكروت (${batchData.cards.length} كرت).</div>`
-    : '';
-  document.getElementById('pm-preview-body').innerHTML = previewNotice + renderBatchHtml(previewCards, tplObj);
-  document.getElementById('print-sheet-root').innerHTML = renderBatchHtml(batchData.cards, tplObj);
-}
+function computeA4Metrics(cfg, tplType) {
+  const isTable = tplType === 'a4_table';
+  const pageW = 210, pageH = 297;
+  const marginSide = Math.max(2, Number(cfg.margin_side_mm ?? 7));
+  const marginTop = Math.max(2, Number(cfg.margin_top_mm ?? 8));
+  const gapX = Math.max(0, Number(cfg.gap_x_mm ?? 3));
+  const gapY = Math.max(0, Number(cfg.gap_y_mm ?? 3));
+  const availW = Math.max(20, pageW - marginSide * 2);
+  const availH = Math.max(20, pageH - marginTop * 2);
 
-function openPrintStudio(batchData, mode = 'template', preferredTemplateId = null) {
-  state.currentPrintBatch = batchData;
-  document.getElementById('pm-title').textContent = `طباعة الدفعة ${batchData.batch_code}`;
-  document.getElementById('pm-sub').textContent = `${batchData.quantity} كرت — ${batchData.profile_name}`;
-
-  let tpl = getSelectedPrintTemplate(preferredTemplateId);
-  if (mode === 'a4') {
-    tpl = state.templates.find((t) => t.template_type === 'a4_grid') || tpl;
-  } else if (mode === 'thermal') {
-    tpl = state.templates.find((t) => t.template_type === 'thermal_80') || tpl;
+  let cardW = Number(cfg.card_width_mm || 64);
+  let cardH = Number(cfg.card_height_mm || 42);
+  if (isTable) {
+    const manualW = Number(cfg.manual_card_width_mm || 0);
+    const reqCols = Math.max(1, Math.min(8, Number(cfg.columns || 4)));
+    cardW = manualW > 0 ? manualW : Math.floor(((availW - gapX * (reqCols - 1)) / reqCols) * 10) / 10;
+    const rowsLen = (Array.isArray(cfg.rows) ? cfg.rows : DEFAULT_TABLE_ROWS).filter((r) => r.enabled).length || 5;
+    const pad = Number(cfg.center_split?.cell_padding_px ?? 3);
+    const fz = Number(cfg.font_size || 10);
+    const estPx = rowsLen * (fz * 1.4 + pad * 2 + 2) + 8;
+    cardH = Math.max(20, Math.round(estPx * 0.264583 * 10) / 10);
   }
-
-  const sel = document.getElementById('pm-template-sel');
-  if (tpl && tpl.id) sel.value = String(tpl.id);
-  renderPrintStudioContent(batchData, tpl);
-  document.getElementById('print-modal').classList.add('open');
+  const cols = isTable && !(Number(cfg.manual_card_width_mm || 0) > 0)
+    ? Math.max(1, Math.min(8, Number(cfg.columns || 4)))
+    : Math.max(1, Math.floor((availW + gapX) / (cardW + gapX)));
+  const rows = Math.max(1, Math.floor((availH + gapY) / (cardH + gapY)));
+  return { pageW, pageH, marginSide, marginTop, gapX, gapY, cardW, cardH, cols, rows, perPage: cols * rows };
 }
 
-document.getElementById('pm-template-sel').addEventListener('change', (e) => {
-  if (!state.currentPrintBatch) return;
-  const tpl = getSelectedPrintTemplate(Number(e.target.value));
-  renderPrintStudioContent(state.currentPrintBatch, tpl);
-});
-
-document.getElementById('pm-print-btn').addEventListener('click', () => {
-  window.print();
-});
-
-document.getElementById('pm-close-btn').addEventListener('click', () => {
-  document.getElementById('print-modal').classList.remove('open');
-});
-
-// ---- Vouchers, Single CRUD, Advanced Extend & Smart Cleanup ----
-async function loadVouchers() {
-  const search = document.getElementById('v-search').value.trim();
-  const status = document.getElementById('v-status').value;
-  const q = new URLSearchParams({ limit: '100' });
-  if (search) q.set('search', search);
-  if (status && status !== 'all') q.set('status', status);
-
-  const data = await api('/api/vouchers?' + q.toString());
-  state.vouchers = data.items;
-  const body = document.getElementById('vouchers-body');
-  if (!data.items.length) {
-    body.innerHTML = '<tr><td colspan="8" class="empty-state">لا توجد كروت مطابقة للبحث</td></tr>';
-    return;
+async function loadTemplates() {
+  state.templates = await api('/api/templates');
+  const tplOpts = state.templates.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  ['b-template', 'pm-template-sel', 'tpl-select'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = tplOpts;
+      if (prev && [...el.options].some((o) => o.value === prev)) el.value = prev;
+    }
+  });
+  const profTpl = document.getElementById('p-default-tpl');
+  if (profTpl) {
+    const prev = profTpl.value;
+    profTpl.innerHTML = '<option value="">-- حسب اختيار المدير عند التوليد --</option>' + tplOpts;
+    if (prev) profTpl.value = prev;
   }
-  body.innerHTML = data.items.map((v) => `
-    <tr>
-      <td class="mono"><strong>${esc(v.username)}</strong></td>
-      <td>${esc(v.profile_name)}</td>
-      <td class="mono">${esc(v.batch_code || '-')}</td>
-      <td>${statusBadge(v.status)}</td>
-      <td class="num">${fmtDuration(v.uptime_used_sec)}${v.uptime_limit_sec > 0 ? ' / ' + fmtDuration(v.uptime_limit_sec) : ''}</td>
-      <td class="num">${fmtBytes(Number(v.bytes_in) + Number(v.bytes_out))}${v.quota_limit_bytes > 0 ? ' / ' + fmtBytes(v.quota_limit_bytes) : ''}</td>
-      <td class="mono">${esc(v.locked_mac || '-')}</td>
-      <td style="white-space:nowrap;">
-        <button class="btn btn-primary btn-sm" onclick="openExtendModal(${v.id})">تمديد</button>
-        <button class="btn btn-secondary btn-sm" onclick="openEditVoucherModal(${v.id})">تعديل</button>
-        ${v.status === 'disabled'
-          ? `<button class="btn btn-secondary btn-sm" onclick="setVoucherStatus(${v.id}, 'active')">تفعيل</button>`
-          : `<button class="btn btn-danger btn-sm" onclick="setVoucherStatus(${v.id}, 'disabled')">إيقاف</button>`}
-        ${v.locked_mac ? `<button class="btn btn-secondary btn-sm" onclick="unlockMac(${v.id})">فك MAC</button>` : ''}
-        <button class="btn btn-danger btn-sm" onclick="deleteSingleVoucher(${v.id})">حذف</button>
+  const impTpl = document.getElementById('imp-tpl');
+  if (impTpl) impTpl.innerHTML = '<option value="">-- قالب افتراضي --</option>' + tplOpts;
+
+  if (state.templates.length && !document.getElementById('tpl-id').value) {
+    fillTemplateForm(state.templates[0]);
+  }
+}
+
+function fillTemplateForm(tpl) {
+  const cfg = parseTplConfig(tpl);
+  document.getElementById('tpl-id').value = tpl?.id || '';
+  document.getElementById('tpl-name').value = tpl?.name || '';
+  document.getElementById('tpl-type').value = tpl?.template_type || 'a4_scratch';
+  document.getElementById('tpl-qr-tpl').value = cfg.qr_url_template || 'http://hotspot.local/login?username={username}&password={password}';
+  document.getElementById('tpl-unit-currency').value = cfg.unit_currency || 'RY';
+
+  document.getElementById('tpl-w-mm').value = cfg.card_width_mm || 64;
+  document.getElementById('tpl-h-mm').value = cfg.card_height_mm || 42;
+  document.getElementById('tpl-gap-x').value = cfg.gap_x_mm ?? 3;
+  document.getElementById('tpl-gap-y').value = cfg.gap_y_mm ?? 3;
+  document.getElementById('tpl-margin-side').value = cfg.margin_side_mm ?? 7;
+  document.getElementById('tpl-margin-top').value = cfg.margin_top_mm ?? 8;
+  document.getElementById('tpl-border-w').value = cfg.border_width_px ?? 1;
+  document.getElementById('tpl-border-color').value = cfg.border_color || cfg.accent_color || '#0EA5E9';
+  document.getElementById('tpl-show-border').checked = cfg.show_border !== false;
+  document.getElementById('tpl-cut-marks').checked = cfg.cut_marks !== false;
+  document.getElementById('tpl-enable-bg').checked = cfg.enable_bg !== false;
+  document.getElementById('tpl-duplex').checked = !!cfg.duplex;
+  document.getElementById('tpl-show-unit').checked = cfg.show_unit !== false;
+
+  // Table mode controls
+  document.getElementById('tc-cols').value = cfg.columns || 4;
+  document.getElementById('tc-manual-w').value = cfg.manual_card_width_mm || 0;
+  document.getElementById('tc-font-size').value = cfg.font_size || 10;
+  document.getElementById('tc-line-w').value = cfg.center_split?.line_width_px || 1;
+  document.getElementById('tc-cell-pad').value = cfg.center_split?.cell_padding_px ?? 3;
+  document.getElementById('tc-border-color').value = cfg.border_color || '#0EA5E9';
+  document.getElementById('tc-show-border').checked = cfg.show_border !== false;
+  document.getElementById('tc-split-en').checked = cfg.center_split?.enabled !== false;
+  document.getElementById('tc-col-lines').checked = cfg.center_split?.col_lines !== false;
+  document.getElementById('tc-row-lines').checked = cfg.center_split?.row_lines !== false;
+  document.getElementById('tc-show-label').checked = cfg.show_label !== false;
+  document.getElementById('tc-show-unit').checked = cfg.show_unit !== false;
+  document.getElementById('tc-cut-marks').checked = cfg.cut_marks !== false;
+  renderTableRowsEditor(Array.isArray(cfg.rows) ? cfg.rows : DEFAULT_TABLE_ROWS.map((r) => ({ ...r })));
+
+  // Thermal controls
+  document.getElementById('th-brand').value = cfg.brand_title || 'شبكة القناص';
+  document.getElementById('th-footer').value = cfg.footer_note || 'شكراً لاستخدامكم شبكتنا';
+  document.getElementById('th-show-qr').checked = cfg.show_qr !== false;
+  document.getElementById('th-show-pw').checked = cfg.show_password !== false;
+  document.getElementById('th-show-price').checked = cfg.show_price !== false;
+  document.getElementById('th-show-limits').checked = cfg.show_limits !== false;
+  document.getElementById('th-show-serial').checked = cfg.show_serial !== false;
+  document.getElementById('th-show-pos').checked = cfg.show_pos !== false;
+
+  // Page numbering & page margin note
+  document.getElementById('tpl-pnum-show').checked = cfg.page_number?.show !== false;
+  document.getElementById('tpl-pnum-x').value = cfg.page_number?.x ?? 50;
+  document.getElementById('tpl-pnum-y').value = cfg.page_number?.y ?? 97;
+  document.getElementById('tpl-pnum-size').value = cfg.page_number?.size ?? 9;
+  document.getElementById('tpl-pnote-show').checked = !!cfg.page_note?.show;
+  document.getElementById('tpl-pnote-mode').value = cfg.page_note?.mode || 'batch_pos_date';
+  document.getElementById('tpl-pnote-text').value = cfg.page_note?.text || '';
+  document.getElementById('tpl-pnote-x').value = cfg.page_note?.x ?? 18;
+  document.getElementById('tpl-pnote-y').value = cfg.page_note?.y ?? 4;
+  document.getElementById('tpl-pnote-size').value = cfg.page_note?.size ?? 9;
+
+  renderScratchFieldsEditor(cfg.fields || {});
+  renderAssetThumbs(tpl);
+  toggleStudioSections();
+  renderTemplateDesigner();
+}
+
+function renderAssetThumbs(tpl) {
+  const renderOne = (elId, url, side) => {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    if (!url) {
+      el.innerHTML = '<span class="field-hint">لا توجد صورة مرفوعة</span>';
+      return;
+    }
+    el.innerHTML = `
+      <img src="${esc(url)}" alt="${esc(side)}" class="asset-thumb">
+      <button type="button" class="btn btn-danger btn-sm" onclick="removeTemplateImage('${side}')">حذف</button>
+    `;
+  };
+  renderOne('tpl-front-asset', tpl?.front_image_path, 'front');
+  renderOne('tpl-back-asset', tpl?.back_image_path, 'back');
+  renderOne('tpl-logo-asset', tpl?.logo_image_path, 'logo');
+}
+
+function renderScratchFieldsEditor(existingFields) {
+  const body = document.getElementById('tpl-fields-body');
+  body.innerHTML = STUDIO_FIELD_DEFS.map((def) => {
+    const f = { ...defaultFieldState(def.key), ...(existingFields[def.key] || {}) };
+    const textVal = def.isText ? (f.text ?? f.label ?? '') : (f.label ?? '');
+    const sizeCell = def.isMedia
+      ? `<div class="input-with-btn"><input type="number" class="tf-wmm" value="${f.w_mm || 12}" min="5" max="45" style="width:52px;"><input type="number" class="tf-hmm" value="${f.h_mm || 12}" min="5" max="45" style="width:52px;"></div>`
+      : `<input type="number" class="tf-size" value="${f.size || 10}" min="6" max="32" style="width:56px;">`;
+    const styleCell = def.isMedia
+      ? '<span class="field-hint">أبعاد mm</span>'
+      : `<div style="display:flex;gap:4px;align-items:center;">
+          <select class="tf-font" style="width:62px;padding:2px;"><option value="sans" ${f.font !== 'mono' ? 'selected' : ''}>عربي</option><option value="mono" ${f.font === 'mono' ? 'selected' : ''}>Mono</option></select>
+          <label title="غامق"><input type="checkbox" class="tf-bold" ${f.bold ? 'checked' : ''}>B</label>
+          <label title="مائل"><input type="checkbox" class="tf-italic" ${f.italic ? 'checked' : ''}>I</label>
+        </div>`;
+    return `
+      <tr data-field-key="${def.key}">
+        <td><strong>${esc(def.label)}</strong></td>
+        <td><input type="checkbox" class="tf-show" ${f.show ? 'checked' : ''}></td>
+        <td><input type="text" class="tf-text" value="${esc(textVal)}" placeholder="${def.isText ? 'النص' : 'تسمية'}" style="width:92px;"></td>
+        <td>${def.isMedia || def.isText ? '-' : `<input type="checkbox" class="tf-show-label" ${f.show_label ? 'checked' : ''}>`}</td>
+        <td><input type="number" class="tf-x" value="${Math.round(f.x ?? 50)}" min="0" max="100" style="width:52px;"></td>
+        <td><input type="number" class="tf-y" value="${Math.round(f.y ?? 50)}" min="0" max="100" style="width:52px;"></td>
+        <td>${sizeCell}</td>
+        <td>${def.isMedia ? '-' : `<input type="color" class="tf-color" value="${f.color || '#0F172A'}" style="width:42px;height:30px;padding:2px;">`}</td>
+        <td>${styleCell}</td>
+      </tr>
+    `;
+  }).join('');
+
+  body.querySelectorAll('input, select').forEach((inp) => {
+    inp.addEventListener('input', renderTemplateDesigner);
+    inp.addEventListener('change', renderTemplateDesigner);
+  });
+}
+
+function renderTableRowsEditor(rows) {
+  const body = document.getElementById('tc-rows-body');
+  const normRows = rows.length ? rows : DEFAULT_TABLE_ROWS;
+  body.innerHTML = normRows.map((r, idx) => `
+    <tr data-row-key="${esc(r.key)}">
+      <td><input type="checkbox" class="tr-en" ${r.enabled ? 'checked' : ''}></td>
+      <td><span class="mono">${esc(r.key)}</span></td>
+      <td><input type="text" class="tr-label" value="${esc(r.label || '')}" style="width:120px;"></td>
+      <td>${r.key.startsWith('text') ? `<input type="text" class="tr-val" value="${esc(r.value || '')}" style="width:130px;">` : '<span class="field-hint">بيانات الكرت</span>'}</td>
+      <td>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="moveTableRow(${idx}, -1)">▲</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="moveTableRow(${idx}, 1)">▼</button>
       </td>
     </tr>
   `).join('');
+  body.querySelectorAll('input').forEach((el) => {
+    el.addEventListener('input', renderTemplateDesigner);
+    el.addEventListener('change', renderTemplateDesigner);
+  });
 }
 
-document.getElementById('v-search-btn').addEventListener('click', loadVouchers);
-document.getElementById('v-status').addEventListener('change', loadVouchers);
-document.getElementById('v-search').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') loadVouchers();
-});
+function collectTableRowsFromEditor() {
+  const rows = [];
+  document.querySelectorAll('#tc-rows-body tr').forEach((tr) => {
+    const key = tr.dataset.rowKey;
+    rows.push({
+      key,
+      enabled: tr.querySelector('.tr-en').checked,
+      label: tr.querySelector('.tr-label').value,
+      value: tr.querySelector('.tr-val') ? tr.querySelector('.tr-val').value : '',
+    });
+  });
+  return rows;
+}
 
-document.getElementById('v-new-btn').addEventListener('click', () => {
-  document.getElementById('sv-title').textContent = 'إنشاء كرت فردي جديد';
-  document.getElementById('sv-id').value = '';
-  document.getElementById('sv-username').value = '';
-  document.getElementById('sv-username').disabled = false;
-  document.getElementById('sv-password').value = '';
-  document.getElementById('sv-lockmac').value = '';
-  document.getElementById('sv-profile').innerHTML = state.profiles
-    .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`)
-    .join('');
-  document.getElementById('single-voucher-modal').classList.add('open');
-});
-
-window.openEditVoucherModal = (id) => {
-  const v = state.vouchers.find((x) => x.id === id);
-  if (!v) return;
-  document.getElementById('sv-title').textContent = `تعديل الكرت ${v.username}`;
-  document.getElementById('sv-id').value = v.id;
-  document.getElementById('sv-username').value = v.username;
-  document.getElementById('sv-username').disabled = true;
-  document.getElementById('sv-password').value = v.password || '';
-  document.getElementById('sv-lockmac').value = v.lock_mac_override == null ? '' : String(v.lock_mac_override);
-  document.getElementById('sv-profile').innerHTML = state.profiles
-    .map((p) => `<option value="${p.id}" ${p.id === v.profile_id ? 'selected' : ''}>${esc(p.name)}</option>`)
-    .join('');
-  document.getElementById('single-voucher-modal').classList.add('open');
+window.moveTableRow = function (idx, dir) {
+  const rows = collectTableRowsFromEditor();
+  const target = idx + dir;
+  if (target < 0 || target >= rows.length) return;
+  const tmp = rows[idx];
+  rows[idx] = rows[target];
+  rows[target] = tmp;
+  renderTableRowsEditor(rows);
+  renderTemplateDesigner();
 };
 
-document.getElementById('sv-close').addEventListener('click', () => {
-  document.getElementById('single-voucher-modal').classList.remove('open');
+function collectTemplateConfigFromForm() {
+  const type = document.getElementById('tpl-type').value;
+  const fields = {};
+  document.querySelectorAll('#tpl-fields-body tr').forEach((tr) => {
+    const k = tr.dataset.fieldKey;
+    const isText = k.startsWith('text');
+    const txtEl = tr.querySelector('.tf-text');
+    const showLblEl = tr.querySelector('.tf-show-label');
+    const sizeEl = tr.querySelector('.tf-size');
+    const wEl = tr.querySelector('.tf-wmm');
+    const hEl = tr.querySelector('.tf-hmm');
+    const colorEl = tr.querySelector('.tf-color');
+    const fontEl = tr.querySelector('.tf-font');
+    const boldEl = tr.querySelector('.tf-bold');
+    const itEl = tr.querySelector('.tf-italic');
+    fields[k] = {
+      show: tr.querySelector('.tf-show').checked,
+      text: isText ? (txtEl?.value || '') : undefined,
+      label: !isText ? (txtEl?.value || '') : undefined,
+      show_label: showLblEl ? showLblEl.checked : false,
+      x: Number(tr.querySelector('.tf-x').value || 50),
+      y: Number(tr.querySelector('.tf-y').value || 50),
+      size: sizeEl ? Number(sizeEl.value || 10) : undefined,
+      w_mm: wEl ? Number(wEl.value || 12) : undefined,
+      h_mm: hEl ? Number(hEl.value || 12) : undefined,
+      color: colorEl ? colorEl.value : undefined,
+      font: fontEl ? fontEl.value : 'sans',
+      bold: boldEl ? boldEl.checked : false,
+      italic: itEl ? itEl.checked : false,
+    };
+  });
+
+  if (type === 'a4_table') {
+    return {
+      columns: Number(document.getElementById('tc-cols').value || 4),
+      manual_card_width_mm: Number(document.getElementById('tc-manual-w').value || 0),
+      font_size: Number(document.getElementById('tc-font-size').value || 10),
+      show_border: document.getElementById('tc-show-border').checked,
+      border_width_px: Number(document.getElementById('tc-line-w').value || 1),
+      border_color: document.getElementById('tc-border-color').value,
+      center_split: {
+        enabled: document.getElementById('tc-split-en').checked,
+        col_lines: document.getElementById('tc-col-lines').checked,
+        row_lines: document.getElementById('tc-row-lines').checked,
+        line_width_px: Number(document.getElementById('tc-line-w').value || 1),
+        cell_padding_px: Number(document.getElementById('tc-cell-pad').value || 3),
+      },
+      show_label: document.getElementById('tc-show-label').checked,
+      show_unit: document.getElementById('tc-show-unit').checked,
+      cut_marks: document.getElementById('tc-cut-marks').checked,
+      unit_currency: document.getElementById('tpl-unit-currency').value.trim() || 'RY',
+      qr_url_template: document.getElementById('tpl-qr-tpl').value.trim(),
+      rows: collectTableRowsFromEditor(),
+      page_number: {
+        show: document.getElementById('tpl-pnum-show').checked,
+        x: Number(document.getElementById('tpl-pnum-x').value || 50),
+        y: Number(document.getElementById('tpl-pnum-y').value || 97),
+        size: Number(document.getElementById('tpl-pnum-size').value || 9),
+      },
+      page_note: {
+        show: document.getElementById('tpl-pnote-show').checked,
+        mode: document.getElementById('tpl-pnote-mode').value,
+        text: document.getElementById('tpl-pnote-text').value,
+        x: Number(document.getElementById('tpl-pnote-x').value || 18),
+        y: Number(document.getElementById('tpl-pnote-y').value || 4),
+        size: Number(document.getElementById('tpl-pnote-size').value || 9),
+      },
+    };
+  }
+
+  return {
+    card_width_mm: Number(document.getElementById('tpl-w-mm').value || 64),
+    card_height_mm: Number(document.getElementById('tpl-h-mm').value || 42),
+    gap_x_mm: Number(document.getElementById('tpl-gap-x').value || 3),
+    gap_y_mm: Number(document.getElementById('tpl-gap-y').value || 3),
+    margin_side_mm: Number(document.getElementById('tpl-margin-side').value || 7),
+    margin_top_mm: Number(document.getElementById('tpl-margin-top').value || 8),
+    show_border: document.getElementById('tpl-show-border').checked,
+    border_width_px: Number(document.getElementById('tpl-border-w').value || 1),
+    border_color: document.getElementById('tpl-border-color').value,
+    accent_color: document.getElementById('tpl-border-color').value,
+    cut_marks: document.getElementById('tpl-cut-marks').checked,
+    enable_bg: document.getElementById('tpl-enable-bg').checked,
+    duplex: document.getElementById('tpl-duplex').checked,
+    show_unit: document.getElementById('tpl-show-unit').checked,
+    unit_currency: document.getElementById('tpl-unit-currency').value.trim() || 'RY',
+    qr_url_template: document.getElementById('tpl-qr-tpl').value.trim(),
+    columns: 4,
+    brand_title: document.getElementById('th-brand').value,
+    footer_note: document.getElementById('th-footer').value,
+    show_qr: document.getElementById('th-show-qr').checked,
+    show_password: document.getElementById('th-show-pw').checked,
+    show_price: document.getElementById('th-show-price').checked,
+    show_limits: document.getElementById('th-show-limits').checked,
+    show_serial: document.getElementById('th-show-serial').checked,
+    show_pos: document.getElementById('th-show-pos').checked,
+    page_number: {
+      show: document.getElementById('tpl-pnum-show').checked,
+      x: Number(document.getElementById('tpl-pnum-x').value || 50),
+      y: Number(document.getElementById('tpl-pnum-y').value || 97),
+      size: Number(document.getElementById('tpl-pnum-size').value || 9),
+    },
+    page_note: {
+      show: document.getElementById('tpl-pnote-show').checked,
+      mode: document.getElementById('tpl-pnote-mode').value,
+      text: document.getElementById('tpl-pnote-text').value,
+      x: Number(document.getElementById('tpl-pnote-x').value || 18),
+      y: Number(document.getElementById('tpl-pnote-y').value || 4),
+      size: Number(document.getElementById('tpl-pnote-size').value || 9),
+    },
+    fields,
+  };
+}
+
+function toggleStudioSections() {
+  const type = document.getElementById('tpl-type').value;
+  const isTable = type === 'a4_table';
+  const isThermal = type === 'thermal_58' || type === 'thermal_80';
+  document.getElementById('tpl-scratch-controls').style.display = (!isTable && !isThermal) ? 'block' : 'none';
+  document.getElementById('tpl-table-controls').style.display = isTable ? 'block' : 'none';
+  document.getElementById('tpl-thermal-controls').style.display = isThermal ? 'block' : 'none';
+  document.getElementById('tpl-page-meta-controls').style.display = isThermal ? 'none' : 'block';
+}
+
+const SAMPLE_CARD = {
+  serial_no: 1024,
+  username: 'QN849271',
+  password: '3829',
+  profile_name: 'باقة ساعتين',
+  pos_name: 'بقالة الأمل',
+  price: 200,
+  validity_sec: 86400,
+  uptime_limit_sec: 7200,
+  quota_limit_bytes: 524288000,
+  batch_code: 'B-20261230',
+  print_count: 1,
+  created_at: Math.floor(Date.now() / 1000),
+  is_free_promo: false,
+  promo_code: null,
+};
+
+function makeQrUrl(cfg, card) {
+  return (cfg.qr_url_template || 'http://hotspot.local/login?username={username}&password={password}')
+    .replace('{username}', encodeURIComponent(card.username))
+    .replace('{password}', encodeURIComponent(card.password || ''));
+}
+
+function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, scalePxPerMm = 0) {
+  const curTplAssets = tplAssets || {};
+  const showUnit = cfg.show_unit !== false;
+  const curr = cfg.unit_currency || 'RY';
+  const qrImg = window.QanasQR ? QanasQR.svg(makeQrUrl(cfg, card), 64) : '';
+  const unitFactor = scalePxPerMm > 0 ? `${scalePxPerMm}px` : null;
+  const mmToCss = (mm) => unitFactor ? `${(mm * scalePxPerMm).toFixed(1)}px` : `${mm}mm`;
+
+  if (tplType === 'thermal_80' || tplType === 'thermal_58') {
+    const showPw = cfg.show_password !== false && card.password;
+    return `
+      <div class="voucher-card" style="width:${tplType === 'thermal_58' ? '50mm' : '70mm'};border-color:${esc(cfg.border_color || '#0EA5E9')};">
+        <div class="vc-top" style="color:${esc(cfg.border_color || '#0EA5E9')};">
+          <span>${esc(cfg.brand_title || 'شبكة القناص')}</span>
+          <span>${cfg.show_price !== false && card.price ? `${fmtNum(card.price)} ${showUnit ? esc(curr) : ''}` : ''}</span>
+        </div>
+        <div class="vc-body-row">
+          <div style="flex:1;">
+            <div class="vc-code-label">${esc(card.profile_name)}</div>
+            <div class="vc-code">${esc(card.username)}</div>
+            ${showPw ? `<div class="vc-pass">المرور: ${esc(card.password)}</div>` : ''}
+            ${card.is_free_promo ? `<div style="text-align:center;color:#047857;font-size:10px;font-weight:700;">★ ${esc(card.promo_code || 'كرت مجاني')} ★</div>` : ''}
+          </div>
+          ${cfg.show_qr !== false ? `<div class="vc-qr-wrap">${qrImg}</div>` : ''}
+        </div>
+        <div class="vc-meta">
+          <span>${cfg.show_limits !== false ? (card.uptime_limit_sec ? fmtDuration(card.uptime_limit_sec) : 'مفتوح') : ''}</span>
+          <span>${cfg.show_serial !== false && card.serial_no ? `#${fmtNum(card.serial_no)}` : ''}</span>
+          <span>${cfg.show_pos !== false && card.pos_name ? esc(card.pos_name) : ''}</span>
+        </div>
+        ${cfg.footer_note ? `<div style="text-align:center;font-size:9px;color:#475569;margin-top:3px;">${esc(cfg.footer_note)}</div>` : ''}
+      </div>
+    `;
+  }
+
+  if (tplType === 'a4_table') {
+    const metrics = computeA4Metrics(cfg, tplType);
+    const showBorder = cfg.show_border !== false;
+    const bWidth = cfg.border_width_px ?? 1;
+    const bColor = cfg.border_color || '#0EA5E9';
+    const split = cfg.center_split || {};
+    const splitOn = split.enabled !== false;
+    const lineW = split.line_width_px || 1;
+    const cellPad = split.cell_padding_px ?? 3;
+    const showLbl = cfg.show_label !== false;
+    const valMap = {
+      username: card.username,
+      password: card.password || '-',
+      uptime: card.uptime_limit_sec ? (showUnit ? fmtDuration(card.uptime_limit_sec) : fmtNum(Math.round(card.uptime_limit_sec / 60))) : 'مفتوح',
+      validity: card.validity_sec ? (showUnit ? fmtDuration(card.validity_sec) : fmtNum(Math.round(card.validity_sec / 3600))) : 'مفتوحة',
+      quota: card.quota_limit_bytes ? (showUnit ? fmtBytes(card.quota_limit_bytes) : fmtNum(Math.round(card.quota_limit_bytes / 1048576))) : 'مفتوح',
+      price: `${fmtNum(card.price || 0)}${showUnit ? ` ${curr}` : ''}`,
+      pos: card.pos_name || '-',
+      serial: `#${fmtNum(card.serial_no || 0)}`,
+      print_date: new Date((card.created_at || Date.now() / 1000) * 1000).toLocaleDateString('en-CA'),
+      print_count: fmtNum(card.print_count || 1),
+    };
+    const rows = (Array.isArray(cfg.rows) ? cfg.rows : DEFAULT_TABLE_ROWS).filter((r) => r.enabled);
+    const fz = cfg.font_size || 10;
+    const rowLineCss = splitOn && split.row_lines !== false ? `${lineW}px solid ${bColor}` : 'none';
+    const colLineCss = splitOn && split.col_lines !== false ? `${lineW}px solid ${bColor}` : 'none';
+    const trs = rows.map((r) => {
+      if (r.key.startsWith('text')) {
+        return `<tr><td colspan="2" style="padding:${cellPad}px;border-bottom:${rowLineCss};text-align:center;font-weight:700;font-size:${fz}px;">${esc(r.value || r.label)}</td></tr>`;
+      }
+      const val = valMap[r.key] ?? '';
+      const valCls = (r.key === 'username' || r.key === 'password' || r.key === 'serial') ? 'mono' : '';
+      return showLbl
+        ? `<tr>
+            <td class="tc-label-cell" style="padding:${cellPad}px;border-bottom:${rowLineCss};border-left:${colLineCss};font-size:${fz - 1}px;">${esc(r.label)}</td>
+            <td class="tc-val-cell ${valCls}" style="padding:${cellPad}px;border-bottom:${rowLineCss};font-size:${fz}px;">${esc(val)}</td>
+          </tr>`
+        : `<tr><td colspan="2" class="tc-val-cell ${valCls}" style="padding:${cellPad}px;border-bottom:${rowLineCss};font-size:${fz}px;">${esc(val)}</td></tr>`;
+    }).join('');
+    return `
+      <div class="table-card ${cfg.cut_marks ? 'cut-marks' : ''}"
+           style="width:${mmToCss(metrics.cardW)};min-height:${mmToCss(metrics.cardH)};border:${showBorder ? `${bWidth}px solid ${esc(bColor)}` : '1px dashed #cbd5e1'};">
+        <table class="tc-table"><tbody>${trs}</tbody></table>
+      </div>
+    `;
+  }
+
+  // Scratch / Overlay / Grid
+  const wMm = Number(cfg.card_width_mm || 64);
+  const hMm = Number(cfg.card_height_mm || 42);
+  const enableBg = cfg.enable_bg !== false;
+  const frontBg = enableBg && curTplAssets.front_image_path ? `background-image:url('${esc(curTplAssets.front_image_path)}');` : '';
+  const showBorder = cfg.show_border !== false;
+  const bColor = cfg.border_color || cfg.accent_color || '#0EA5E9';
+  const bW = cfg.border_width_px ?? 1;
+  const fields = cfg.fields || {};
+  const valMap = {
+    username: card.username,
+    password: card.password || '',
+    serial: `#${fmtNum(card.serial_no || 0)}`,
+    pos: card.pos_name || '',
+    profile: card.profile_name || '',
+    price: `${fmtNum(card.price || 0)}${showUnit ? ` ${curr}` : ''}`,
+    uptime: card.uptime_limit_sec ? (showUnit ? fmtDuration(card.uptime_limit_sec) : fmtNum(Math.round(card.uptime_limit_sec / 60))) : 'مفتوح',
+    validity: card.validity_sec ? (showUnit ? fmtDuration(card.validity_sec) : fmtNum(Math.round(card.validity_sec / 3600))) : 'مفتوحة',
+    quota: card.quota_limit_bytes ? (showUnit ? fmtBytes(card.quota_limit_bytes) : fmtNum(Math.round(card.quota_limit_bytes / 1048576))) : 'مفتوح',
+  };
+
+  let innerHtml = '';
+  for (const def of STUDIO_FIELD_DEFS) {
+    const f = { ...defaultFieldState(def.key), ...(fields[def.key] || {}) };
+    if (!f.show) continue;
+    const dragCls = interactiveDrag ? 'studio-drag-el' : 'overlay-field';
+    const dataAttr = interactiveDrag ? `data-drag-field="${def.key}"` : '';
+
+    if (def.key === 'qr') {
+      const qW = Number(f.w_mm || 13);
+      const qH = Number(f.h_mm || 13);
+      innerHtml += `<div ${dataAttr} class="${dragCls}" style="left:${f.x}%;top:${f.y}%;width:${mmToCss(qW)};height:${mmToCss(qH)};background:#fff;padding:1.5px;border-radius:2px;">
+        ${window.QanasQR ? QanasQR.svg(makeQrUrl(cfg, card), 90).replace('<svg ', `<svg style="width:100%;height:100%;" `) : ''}
+      </div>`;
+      continue;
+    }
+    if (def.key === 'logo') {
+      if (!curTplAssets.logo_image_path && !interactiveDrag) continue;
+      const lW = Number(f.w_mm || 10);
+      const lH = Number(f.h_mm || 10);
+      const imgOrPlaceholder = curTplAssets.logo_image_path
+        ? `<img src="${esc(curTplAssets.logo_image_path)}" style="width:100%;height:100%;object-fit:contain;pointer-events:none;">`
+        : `<div style="width:100%;height:100%;border:1px dashed #64748B;display:grid;place-items:center;font-size:8px;color:#475569;">LOGO</div>`;
+      innerHtml += `<div ${dataAttr} class="${dragCls}" style="left:${f.x}%;top:${f.y}%;width:${mmToCss(lW)};height:${mmToCss(lH)};">${imgOrPlaceholder}</div>`;
+      continue;
+    }
+
+    let textOut = '';
+    if (def.isText) textOut = f.text || '';
+    else {
+      const rawVal = valMap[def.key] || '';
+      if (!rawVal && !interactiveDrag) continue;
+      textOut = (f.show_label && f.label ? `${f.label} ` : '') + (rawVal || '-');
+    }
+    if (!textOut && !interactiveDrag) continue;
+
+    const fontCss = f.font === 'mono' ? 'var(--font-mono)' : 'var(--font-ui)';
+    const weightCss = f.bold ? '800' : '500';
+    const styleCss = f.italic ? 'italic' : 'normal';
+    const fontScale = scalePxPerMm > 0 ? Math.round((f.size || 10) * (scalePxPerMm / 3.78)) : (f.size || 10);
+    innerHtml += `<div ${dataAttr} class="${dragCls}" style="left:${f.x}%;top:${f.y}%;font-size:${fontScale}px;color:${esc(f.color || '#0F172A')};font-family:${fontCss};font-weight:${weightCss};font-style:${styleCss};">${esc(textOut)}</div>`;
+  }
+
+  if (card.is_free_promo) {
+    innerHtml += `<div style="position:absolute;top:2px;left:2px;background:#047857;color:#fff;font-size:8px;padding:1px 5px;border-radius:3px;">★ ${esc(card.promo_code || 'مجاني')}</div>`;
+  }
+
+  return `
+    <div class="scratch-card ${cfg.cut_marks ? 'cut-marks' : ''}"
+         style="width:${mmToCss(wMm)};height:${mmToCss(hMm)};border:${showBorder ? `${bW}px solid ${esc(bColor)}` : '0'};${frontBg}">
+      ${innerHtml}
+    </div>
+  `;
+}
+
+function bindStudioDragEvents(stageEl) {
+  const cardEl = stageEl.querySelector('.scratch-card');
+  if (!cardEl) return;
+  cardEl.querySelectorAll('.studio-drag-el').forEach((el) => {
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      el.classList.add('dragging');
+      const rect = cardEl.getBoundingClientRect();
+      state.dragCtx = { el, key: el.dataset.dragField, rect };
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!state.dragCtx || state.dragCtx.el !== el) return;
+      const r = state.dragCtx.rect;
+      const xPct = Math.max(0, Math.min(100, Math.round(((e.clientX - r.left) / r.width) * 100)));
+      const yPct = Math.max(0, Math.min(100, Math.round(((e.clientY - r.top) / r.height) * 100)));
+      el.style.left = `${xPct}%`;
+      el.style.top = `${yPct}%`;
+      const row = document.querySelector(`#tpl-fields-body tr[data-field-key="${state.dragCtx.key}"]`);
+      if (row) {
+        row.querySelector('.tf-x').value = xPct;
+        row.querySelector('.tf-y').value = yPct;
+      }
+    });
+    el.addEventListener('pointerup', () => {
+      if (state.dragCtx?.el === el) {
+        el.classList.remove('dragging');
+        state.dragCtx = null;
+      }
+    });
+  });
+}
+
+function renderTemplateDesigner() {
+  const stage = document.getElementById('tpl-live-stage');
+  if (!stage) return;
+  const tplId = Number(document.getElementById('tpl-id').value || 0);
+  const existing = state.templates.find((t) => t.id === tplId) || {};
+  const type = document.getElementById('tpl-type').value;
+  const cfg = collectTemplateConfigFromForm();
+  const m = computeA4Metrics(cfg, type);
+
+  const metricsHtml = `
+    <span>الأعمدة: <strong class="num">${fmtNum(m.cols)}</strong></span>
+    <span>الصفوف: <strong class="num">${fmtNum(m.rows)}</strong></span>
+    <span>الكروت في الصفحة (A4): <strong class="num">${fmtNum(m.perPage)}</strong></span>
+    <span>مقاس الكرت: <strong class="num">${fmtNum(m.cardW)} × ${fmtNum(m.cardH)} mm</strong></span>
+  `;
+  const mBox1 = document.getElementById('tpl-a4-metrics');
+  const mBox2 = document.getElementById('tpl-table-metrics');
+  if (mBox1) mBox1.innerHTML = metricsHtml;
+  if (mBox2) mBox2.innerHTML = metricsHtml;
+
+  if (state.tplSidePreview === 'back' && existing.back_image_path) {
+    stage.innerHTML = `
+      <div class="duplex-page-label">الوجه الخلفي (Duplex Back)</div>
+      <div class="scratch-card" style="width:${(m.cardW * 4.5).toFixed(1)}px;height:${(m.cardH * 4.5).toFixed(1)}px;border:1px solid #64748B;background-image:url('${esc(existing.back_image_path)}');"></div>
+    `;
+    return;
+  }
+
+  stage.innerHTML = renderCardHtml(SAMPLE_CARD, type, cfg, existing, type !== 'a4_table' && !type.startsWith('thermal_'), 4.5);
+  bindStudioDragEvents(stage);
+}
+
+function renderBatchTemplatePreview() {
+  const stage = document.getElementById('batch-tpl-preview');
+  const metricsEl = document.getElementById('batch-preview-metrics');
+  if (!stage) return;
+  const tplId = Number(document.getElementById('b-template').value || 0);
+  const tpl = state.templates.find((t) => t.id === tplId) || state.templates[0];
+  if (!tpl) {
+    stage.innerHTML = '<span class="field-hint">اختر قالباً للمعاينة</span>';
+    return;
+  }
+  const cfg = parseTplConfig(tpl);
+  const m = computeA4Metrics(cfg, tpl.template_type);
+  if (metricsEl) metricsEl.textContent = tpl.template_type.startsWith('thermal_') ? tpl.name : `${m.cols}×${m.rows} (${m.perPage} كرت/صفحة A4)`;
+
+  const prof = state.profiles.find((p) => p.id === Number(document.getElementById('b-profile').value || 0));
+  const pos = state.pos.find((p) => p.id === Number(document.getElementById('b-pos').value || 0));
+  const sample = {
+    ...SAMPLE_CARD,
+    username: `${document.getElementById('b-prefix')?.value || ''}SAMPLE${document.getElementById('b-suffix')?.value || ''}`,
+    profile_name: prof?.name || SAMPLE_CARD.profile_name,
+    price: prof ? (prof.printed_price || prof.price) : SAMPLE_CARD.price,
+    uptime_limit_sec: prof?.uptime_limit_sec ?? SAMPLE_CARD.uptime_limit_sec,
+    validity_sec: prof?.validity_sec ?? SAMPLE_CARD.validity_sec,
+    quota_limit_bytes: prof?.quota_limit_bytes ?? SAMPLE_CARD.quota_limit_bytes,
+    pos_name: pos?.name || SAMPLE_CARD.pos_name,
+  };
+  stage.innerHTML = renderCardHtml(sample, tpl.template_type, cfg, tpl, false, 3.8);
+}
+
+['b-prefix', 'b-suffix', 'b-pos', 'b-profile'].forEach((id) => {
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener('input', renderBatchTemplatePreview);
+    el.addEventListener('change', renderBatchTemplatePreview);
+  }
 });
 
+document.getElementById('tpl-flip-side-btn').addEventListener('click', () => {
+  state.tplSidePreview = state.tplSidePreview === 'front' ? 'back' : 'front';
+  renderTemplateDesigner();
+});
+
+document.getElementById('tpl-select').addEventListener('change', (e) => {
+  const tpl = state.templates.find((t) => t.id === Number(e.target.value));
+  if (tpl) fillTemplateForm(tpl);
+});
+
+document.getElementById('tpl-type').addEventListener('change', () => {
+  toggleStudioSections();
+  renderTemplateDesigner();
+});
+
+['tpl-w-mm', 'tpl-h-mm', 'tpl-gap-x', 'tpl-gap-y', 'tpl-margin-side', 'tpl-margin-top', 'tpl-border-w', 'tpl-border-color', 'tpl-show-border', 'tpl-cut-marks', 'tpl-enable-bg', 'tpl-duplex', 'tpl-show-unit', 'tpl-unit-currency', 'tpl-qr-tpl', 'tc-cols', 'tc-manual-w', 'tc-font-size', 'tc-line-w', 'tc-cell-pad', 'tc-border-color', 'tc-show-border', 'tc-split-en', 'tc-col-lines', 'tc-row-lines', 'tc-show-label', 'tc-show-unit', 'tc-cut-marks', 'th-brand', 'th-footer', 'th-show-qr', 'th-show-pw', 'th-show-price', 'th-show-limits', 'th-show-serial', 'th-show-pos', 'tpl-pnum-show', 'tpl-pnum-x', 'tpl-pnum-y', 'tpl-pnum-size', 'tpl-pnote-show', 'tpl-pnote-mode', 'tpl-pnote-text', 'tpl-pnote-x', 'tpl-pnote-y', 'tpl-pnote-size'].forEach((id) => {
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener('input', renderTemplateDesigner);
+    el.addEventListener('change', renderTemplateDesigner);
+  }
+});
+
+document.getElementById('tpl-new-btn').addEventListener('click', () => {
+  fillTemplateForm({ id: '', name: 'قالب جديد', template_type: 'a4_scratch', config_json: '{}' });
+  document.getElementById('tpl-name').focus();
+});
+
+document.getElementById('tpl-del-btn').addEventListener('click', async () => {
+  const id = Number(document.getElementById('tpl-id').value);
+  if (!id) return;
+  if (!confirm('حذف هذا القالب؟')) return;
+  try {
+    await api(`/api/templates/${id}`, { method: 'DELETE' });
+    document.getElementById('tpl-id').value = '';
+    toast('تم حذف القالب');
+    await loadTemplates();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+document.getElementById('tpl-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('tpl-id').value;
+  const payload = {
+    name: document.getElementById('tpl-name').value.trim(),
+    template_type: document.getElementById('tpl-type').value,
+    config_json: collectTemplateConfigFromForm(),
+  };
+  try {
+    const saved = id
+      ? await api(`/api/templates/${id}`, { method: 'PUT', body: JSON.stringify(payload) })
+      : await api('/api/templates', { method: 'POST', body: JSON.stringify(payload) });
+    toast('تم حفظ القالب بنجاح');
+    await loadTemplates();
+    document.getElementById('tpl-select').value = String(saved.id);
+    fillTemplateForm(saved);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+async function uploadTemplateAsset(side, file) {
+  if (!file) return;
+  // Works seamlessly even when id == 0 (auto-creates draft template on backend!)
+  const id = Number(document.getElementById('tpl-id').value || 0);
+  try {
+    const buf = await file.arrayBuffer();
+    const res = await fetch(`/api/templates/${id}/image/${side}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: buf,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'فشل الرفع');
+    toast('تم رفع الصورة بنجاح');
+    await loadTemplates();
+    document.getElementById('tpl-select').value = String(data.id);
+    fillTemplateForm(data);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+window.removeTemplateImage = async function (side) {
+  const id = Number(document.getElementById('tpl-id').value || 0);
+  if (!id) return;
+  try {
+    const res = await api(`/api/templates/${id}/image/${side}`, { method: 'DELETE' });
+    toast('تم إزالة الصورة');
+    await loadTemplates();
+    fillTemplateForm(res);
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+
+document.getElementById('tpl-front-file').addEventListener('change', (e) => uploadTemplateAsset('front', e.target.files[0]));
+document.getElementById('tpl-back-file').addEventListener('change', (e) => uploadTemplateAsset('back', e.target.files[0]));
+document.getElementById('tpl-logo-file').addEventListener('change', (e) => uploadTemplateAsset('logo', e.target.files[0]));
+
+// ---- Mathematical A4 / Duplex / Sequential / Chunked Print Renderer ----
+function buildA4PagesHtml(batch, tpl, mode) {
+  const cfg = parseTplConfig(tpl);
+  const ttype = tpl?.template_type || 'a4_scratch';
+  const cards = mode === 'single' ? batch.cards.slice(0, 1) : batch.cards;
+
+  if (mode === 'sequential') {
+    return `<div class="print-sequential-list">${cards.map((c) => renderCardHtml(c, ttype, cfg, tpl, false, 0)).join('')}</div>`;
+  }
+  if (ttype === 'thermal_80' || ttype === 'thermal_58') {
+    const cls = ttype === 'thermal_58' ? 'print-grid-thermal-58' : 'print-grid-thermal';
+    return `<div class="${cls}">${cards.map((c) => renderCardHtml(c, ttype, cfg, tpl, false, 0)).join('')}</div>`;
+  }
+
+  const m = computeA4Metrics(cfg, ttype);
+  const perPage = m.perPage;
+  const totalPages = Math.max(1, Math.ceil(cards.length / perPage));
+  const pages = [];
+
+  for (let p = 0; p < totalPages; p++) {
+    const slice = cards.slice(p * perPage, (p + 1) * perPage);
+    const frontCards = slice.map((c) => renderCardHtml(c, ttype, cfg, tpl, false, 0)).join('');
+    const pNumHtml = cfg.page_number?.show !== false
+      ? `<div class="page-overlay-num" style="left:${cfg.page_number?.x ?? 50}%;top:${cfg.page_number?.y ?? 97}%;font-size:${cfg.page_number?.size ?? 9}px;">${fmtNum(p + 1)} / ${fmtNum(totalPages)}</div>`
+      : '';
+    const autoNote = `${batch.batch_code}${batch.pos_name ? ` — ${batch.pos_name}` : ''} — ${new Date((batch.created_at || Date.now() / 1000) * 1000).toLocaleDateString('en-CA')}`;
+    const noteText = cfg.page_note?.mode === 'custom' ? (cfg.page_note?.text || '') : autoNote;
+    const pNoteHtml = cfg.page_note?.show && noteText
+      ? `<div class="page-overlay-note" style="left:${cfg.page_note?.x ?? 18}%;top:${cfg.page_note?.y ?? 4}%;font-size:${cfg.page_note?.size ?? 9}px;">${esc(noteText)}</div>`
+      : '';
+
+    pages.push(`
+      <div class="a4-page" style="padding:${m.marginTop}mm ${m.marginSide}mm;">
+        <div class="a4-grid-wrap" style="grid-template-columns:repeat(${m.cols}, ${m.cardW}mm);gap:${m.gapY}mm ${m.gapX}mm;">
+          ${frontCards}
+        </div>
+        ${pNumHtml}
+        ${pNoteHtml}
+      </div>
+    `);
+
+    // Mirrored Duplex Back Sheet
+    if (cfg.duplex && tpl?.back_image_path) {
+      const mirrored = [];
+      for (let i = 0; i < slice.length; i += m.cols) {
+        const row = slice.slice(i, i + m.cols);
+        while (row.length < m.cols) row.push(null);
+        mirrored.push(...row.reverse());
+      }
+      const backCards = mirrored.map((c) => c
+        ? `<div class="scratch-card" style="width:${m.cardW}mm;height:${m.cardH}mm;background-image:url('${esc(tpl.back_image_path)}');"></div>`
+        : `<div style="width:${m.cardW}mm;height:${m.cardH}mm;"></div>`).join('');
+      pages.push(`
+        <div class="a4-page" style="padding:${m.marginTop}mm ${m.marginSide}mm;">
+          <div class="a4-grid-wrap" style="grid-template-columns:repeat(${m.cols}, ${m.cardW}mm);gap:${m.gapY}mm ${m.gapX}mm;">
+            ${backCards}
+          </div>
+        </div>
+      `);
+    }
+  }
+  return pages.join('');
+}
+
+function openPrintPreview(batch, mode = 'template') {
+  state.currentPrintBatch = batch;
+  document.getElementById('pm-title').textContent = `معاينة طباعة الدفعة: ${batch.batch_code}`;
+  document.getElementById('pm-sub').textContent = `${batch.profile_name} — ${fmtNum(batch.cards.length)} كرت (طبعة #${fmtNum(batch.print_count || 1)})`;
+  if (batch.template_id) document.getElementById('pm-template-sel').value = String(batch.template_id);
+  const modeSel = document.getElementById('pm-mode-sel');
+  if (modeSel && ['template', 'sequential', 'single'].includes(mode)) modeSel.value = mode;
+  renderPrintPreviewBody();
+  document.getElementById('print-modal').classList.add('open');
+}
+
+function renderPrintPreviewBody() {
+  const batch = state.currentPrintBatch;
+  if (!batch) return;
+  const tplId = Number(document.getElementById('pm-template-sel').value || batch.template_id || 0);
+  const tpl = state.templates.find((t) => t.id === tplId) || state.templates[0];
+  const mode = document.getElementById('pm-mode-sel').value;
+  document.getElementById('pm-preview-body').innerHTML = buildA4PagesHtml(batch, tpl, mode);
+}
+
+document.getElementById('pm-template-sel').addEventListener('change', renderPrintPreviewBody);
+document.getElementById('pm-mode-sel').addEventListener('change', renderPrintPreviewBody);
+document.getElementById('pm-close-btn').addEventListener('click', () => document.getElementById('print-modal').classList.remove('open'));
+document.getElementById('pm-print-btn').addEventListener('click', async () => {
+  const batch = state.currentPrintBatch;
+  if (!batch) return;
+  const tplId = Number(document.getElementById('pm-template-sel').value || batch.template_id || 0) || null;
+  const mode = document.getElementById('pm-mode-sel').value;
+  if (batch.cards.length > 5000) {
+    const tpl = state.templates.find((t) => t.id === tplId) || state.templates[0];
+    openChunkedPrintWindow(batch, tpl, mode);
+    return;
+  }
+  const sheet = document.getElementById('print-sheet-root');
+  sheet.innerHTML = document.getElementById('pm-preview-body').innerHTML;
+  if (batch.batch_id) {
+    await api(`/api/batches/${batch.batch_id}/print-log`, {
+      method: 'POST',
+      body: JSON.stringify({ template_id: tplId, print_mode: mode, cards_count: mode === 'single' ? 1 : batch.cards.length }),
+    }).catch(() => {});
+  }
+  window.print();
+});
+
+document.getElementById('pm-fast-chunk-btn').addEventListener('click', () => {
+  const batch = state.currentPrintBatch;
+  if (!batch) return;
+  const tplId = Number(document.getElementById('pm-template-sel').value || batch.template_id || 0);
+  const tpl = state.templates.find((t) => t.id === tplId) || state.templates[0];
+  openChunkedPrintWindow(batch, tpl, document.getElementById('pm-mode-sel').value);
+});
+
+// Standalone Light Window Chunked Print Renderer for Bulk > 5,000 Cards (Zero Main DOM Freeze)
+function openChunkedPrintWindow(batch, tpl, mode = 'template') {
+  const win = window.open('', '_blank', 'width=980,height=760');
+  if (!win) {
+    toast('الرجاء السماح بالنوافذ المنبثقة لفتح الطباعة الضخمة السريعة', true);
+    return;
+  }
+  const cfg = parseTplConfig(tpl);
+  const ttype = tpl?.template_type || 'a4_scratch';
+  const m = computeA4Metrics(cfg, ttype);
+  const perPage = mode === 'sequential' ? 1 : (ttype.startsWith('thermal_') ? 20 : m.perPage);
+  const totalCards = batch.cards.length;
+  const CHUNK_CARDS = 1000;
+
+  win.document.write(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
+    <title>طباعة سريعة — ${esc(batch.batch_code)} (${totalCards} كرت)</title>
+    <link rel="stylesheet" href="/styles.css">
+    <style>
+      body{background:#111827;color:#f8fafc;margin:0;padding:0;}
+      .chunk-bar{position:sticky;top:0;z-index:50;background:#0f172a;padding:12px 18px;border-bottom:1px solid #334155;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}
+      @media print{.chunk-bar{display:none!important;}body{background:#fff!important;}}
+    </style>
+    <script src="/qrcode.js"><\/script>
+  </head><body>
+    <div class="chunk-bar">
+      <div><strong>طباعة سريعة مجزأة: ${esc(batch.batch_code)}</strong> — <span id="prog">جاري التجهيز: 0 / ${totalCards}</span></div>
+      <div style="display:flex;gap:8px;">
+        <button id="go-print" class="btn btn-primary btn-sm" disabled onclick="window.print()">طباعة / حفظ PDF</button>
+        <button class="btn btn-secondary btn-sm" onclick="window.close()">إغلاق</button>
+      </div>
+    </div>
+    <div id="chunk-root" style="padding:14px;"></div>
+  </body></html>`);
+  win.document.close();
+
+  const root = win.document.getElementById('chunk-root');
+  const prog = win.document.getElementById('prog');
+  const goBtn = win.document.getElementById('go-print');
+  let offset = 0;
+
+  function renderNextChunk() {
+    const end = Math.min(totalCards, offset + CHUNK_CARDS);
+    const subBatch = { ...batch, cards: batch.cards.slice(offset, end) };
+    const fragDiv = win.document.createElement('div');
+    fragDiv.innerHTML = buildA4PagesHtml(subBatch, tpl, mode);
+    root.appendChild(fragDiv);
+    offset = end;
+    prog.textContent = `تم تجهيز ${offset} / ${totalCards} كرت (${perPage} بالصفحة)`;
+    if (offset < totalCards) {
+      setTimeout(renderNextChunk, 45);
+    } else {
+      goBtn.disabled = false;
+      prog.textContent = `جاهز للطباعة: ${totalCards} كرت`;
+    }
+  }
+  setTimeout(renderNextChunk, 80);
+}
+
+// ---- Vouchers 5-Tabs, Pagination, Context Menu, Bulk Actions, Extend CoA, Details ----
+document.querySelectorAll('[data-vtab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.vTab = btn.dataset.vtab;
+    state.vPage = 1;
+    state.selectedVouchers.clear();
+    updateBulkBar();
+    document.querySelectorAll('[data-vtab]').forEach((b) => b.classList.toggle('active', b === btn));
+    loadVouchersTab();
+  });
+});
+
+async function loadVouchersTab() {
+  const isTable = ['all', 'archived', 'expired'].includes(state.vTab);
+  document.getElementById('vtab-table-wrap').style.display = isTable ? 'block' : 'none';
+  document.getElementById('vtab-batches-wrap').style.display = state.vTab === 'batches' ? 'block' : 'none';
+  document.getElementById('vtab-sessions-wrap').style.display = state.vTab === 'sessions' ? 'block' : 'none';
+
+  if (state.vTab === 'batches') {
+    await loadBatches();
+    return;
+  }
+  if (state.vTab === 'sessions') {
+    await loadSessions();
+    return;
+  }
+  const headingMap = { all: 'جميع الكروت النشطة والجديدة', archived: 'الأرشيف والكروت المعلقة', expired: 'الكروت المنتهية الصلاحية / الوقت / الكوتا' };
+  document.getElementById('vtab-heading').textContent = headingMap[state.vTab] || 'الكروت';
+  await loadVouchers();
+}
+
+function updateBulkBar() {
+  const bar = document.getElementById('v-bulk-bar');
+  const cnt = state.selectedVouchers.size;
+  bar.classList.toggle('visible', cnt > 0);
+  document.getElementById('v-selected-count').textContent = `${fmtNum(cnt)} كرت محدد`;
+}
+
+async function loadVouchers() {
+  const limit = Number(document.getElementById('v-page-size').value || 100);
+  state.vLimit = limit;
+  const offset = (state.vPage - 1) * limit;
+  const qs = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+    sort_by: document.getElementById('v-sort-by').value || 'id',
+    sort_dir: document.getElementById('v-sort-dir').value || 'desc',
+  });
+  const search = document.getElementById('v-search').value.trim();
+  const status = document.getElementById('v-status').value;
+  const pid = document.getElementById('v-filter-profile').value;
+  const bid = document.getElementById('v-filter-batch').value;
+  const posId = document.getElementById('v-filter-pos').value;
+  if (search) qs.set('search', search);
+  if (status && status !== 'all') qs.set('status', status);
+  if (pid) qs.set('profile_id', pid);
+  if (bid) qs.set('batch_id', bid);
+  if (posId) qs.set('reseller_id', posId);
+  if (state.vTab === 'archived') qs.set('is_archived', 'true');
+  else if (state.vTab === 'all') qs.set('is_archived', 'false');
+  if (state.vTab === 'expired') qs.set('expired_only', 'true');
+
+  const res = await api(`/api/vouchers?${qs.toString()}`);
+  state.vouchers = res.items;
+  state.vTotal = res.total;
+  const totalPages = Math.max(1, Math.ceil(res.total / limit));
+  if (state.vPage > totalPages) state.vPage = totalPages;
+
+  document.getElementById('v-total-info').textContent = `الإجمالي: ${fmtNum(res.total)} كرت`;
+  document.getElementById('v-pg-label').textContent = `${fmtNum(state.vPage)} / ${fmtNum(totalPages)}`;
+  document.getElementById('v-pg-first').disabled = state.vPage <= 1;
+  document.getElementById('v-pg-prev').disabled = state.vPage <= 1;
+  document.getElementById('v-pg-next').disabled = state.vPage >= totalPages;
+  document.getElementById('v-pg-last').disabled = state.vPage >= totalPages;
+
+  const body = document.getElementById('vouchers-body');
+  if (!res.items.length) {
+    body.innerHTML = '<tr><td colspan="11" class="empty-state">لا توجد كروت مطابقة للبحث والفلترة</td></tr>';
+    return;
+  }
+
+  body.innerHTML = res.items.map((v) => {
+    const usedBytes = Number(v.bytes_in) + Number(v.bytes_out);
+    const remUp = v.remaining_uptime_sec != null ? fmtDuration(v.remaining_uptime_sec) : 'مفتوح';
+    const remQ = v.remaining_quota_bytes != null ? fmtBytes(v.remaining_quota_bytes) : 'مفتوح';
+    const checked = state.selectedVouchers.has(v.id) ? 'checked' : '';
+    const nextStatus = v.status === 'disabled' ? 'active' : 'disabled';
+    return `
+      <tr data-vid="${v.id}" class="${checked ? 'selected-row' : ''}">
+        <td data-label="تحديد"><input type="checkbox" class="v-row-chk" data-vid="${v.id}" ${checked}></td>
+        <td data-label="الحالة">${statusBadge(v.status)}${v.is_free_promo ? ' <span class="badge badge-warn">مجاني</span>' : ''}</td>
+        <td data-label="الاسم" class="mono"><strong>${esc(v.username)}</strong></td>
+        <td data-label="الباقة">${esc(v.profile_name)}</td>
+        <td data-label="التسلسل" class="mono">#${fmtNum(v.serial_no)}</td>
+        <td data-label="المرور" class="mono">${esc(v.password || 'بدون')}</td>
+        <td data-label="الوقت" class="num">${fmtDuration(v.uptime_used_sec)} / ${remUp}</td>
+        <td data-label="البيانات" class="num">${fmtBytes(usedBytes)} / ${remQ}</td>
+        <td data-label="النقطة">${esc(v.pos_name || '-')}</td>
+        <td data-label="MAC" class="mono">${esc(v.locked_mac || '-')}</td>
+        <td data-label="إجراءات">
+          <button type="button" class="btn btn-primary btn-sm" onclick="openExtendModal(${v.id})">تمديد</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="openVoucherDetails(${v.id})">تفاصيل</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="setVoucherStatus(${v.id}, '${nextStatus}')">${v.status === 'disabled' ? 'تفعيل' : 'إيقاف'}</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  body.querySelectorAll('.v-row-chk').forEach((chk) => {
+    chk.addEventListener('change', (e) => {
+      const id = Number(e.target.dataset.vid);
+      if (e.target.checked) state.selectedVouchers.add(id);
+      else state.selectedVouchers.delete(id);
+      e.target.closest('tr').classList.toggle('selected-row', e.target.checked);
+      updateBulkBar();
+    });
+  });
+
+  body.querySelectorAll('tr[data-vid]').forEach((tr) => {
+    tr.addEventListener('dblclick', () => openVoucherDetails(Number(tr.dataset.vid)));
+    tr.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      state.ctxVoucher = state.vouchers.find((v) => v.id === Number(tr.dataset.vid));
+      const menu = document.getElementById('ctx-menu');
+      menu.style.left = `${Math.min(e.clientX, window.innerWidth - 210)}px`;
+      menu.style.top = `${Math.min(e.clientY, window.innerHeight - 280)}px`;
+      menu.classList.add('open');
+    });
+  });
+}
+
+document.addEventListener('click', () => document.getElementById('ctx-menu').classList.remove('open'));
+document.getElementById('ctx-menu').querySelectorAll('.ctx-item').forEach((item) => {
+  item.addEventListener('click', async () => {
+    const v = state.ctxVoucher;
+    if (!v) return;
+    switch (item.dataset.ctx) {
+      case 'details': await openVoucherDetails(v.id); break;
+      case 'extend': openExtendModal(v.id); break;
+      case 'print1': printSingleVoucherCard(v); break;
+      case 'toggle': await setVoucherStatus(v.id, v.status === 'disabled' ? 'active' : 'disabled'); break;
+      case 'unlock': await unlockMac(v.id); break;
+      case 'copy': navigator.clipboard?.writeText(v.username); toast('تم نسخ الكود'); break;
+      case 'archive':
+        await api('/api/vouchers/bulk-archive', { method: 'POST', body: JSON.stringify({ voucher_ids: [v.id], is_archived: !v.is_archived }) });
+        toast(v.is_archived ? 'تمت الاستعادة' : 'تمت الأرشفة');
+        await loadVouchers();
+        break;
+      case 'delete': await deleteVoucher(v.id, v.username); break;
+    }
+  });
+});
+
+document.getElementById('v-check-all').addEventListener('change', (e) => {
+  const checked = e.target.checked;
+  state.vouchers.forEach((v) => checked ? state.selectedVouchers.add(v.id) : state.selectedVouchers.delete(v.id));
+  document.querySelectorAll('.v-row-chk').forEach((chk) => {
+    chk.checked = checked;
+    chk.closest('tr')?.classList.toggle('selected-row', checked);
+  });
+  updateBulkBar();
+});
+
+document.getElementById('v-bulk-del').addEventListener('click', async () => {
+  const ids = [...state.selectedVouchers];
+  if (!ids.length || !confirm(`حذف ${ids.length} كرت محدد نهائياً؟ (الكروت المتصلة سيتم تخطيها)`)) return;
+  try {
+    const res = await api('/api/vouchers/bulk-delete', { method: 'POST', body: JSON.stringify({ voucher_ids: ids }) });
+    toast(`تم حذف ${fmtNum(res.deleted)} كرت (متخطى متصل: ${fmtNum(res.skipped_online)})`);
+    state.selectedVouchers.clear();
+    updateBulkBar();
+    await loadVouchers();
+  } catch (err) { toast(err.message, true); }
+});
+
+async function runBulkArchive(arch) {
+  const ids = [...state.selectedVouchers];
+  if (!ids.length) return;
+  try {
+    await api('/api/vouchers/bulk-archive', { method: 'POST', body: JSON.stringify({ voucher_ids: ids, is_archived: arch }) });
+    toast(arch ? 'تمت أرشفة المحدد' : 'تمت استعادة المحدد');
+    state.selectedVouchers.clear();
+    updateBulkBar();
+    await loadVouchers();
+  } catch (err) { toast(err.message, true); }
+}
+document.getElementById('v-bulk-arch').addEventListener('click', () => runBulkArchive(true));
+document.getElementById('v-bulk-unarch').addEventListener('click', () => runBulkArchive(false));
+
+document.getElementById('v-search-btn').addEventListener('click', () => { state.vPage = 1; loadVouchers(); });
+document.getElementById('v-page-size').addEventListener('change', () => { state.vPage = 1; loadVouchers(); });
+document.getElementById('v-sort-by').addEventListener('change', () => loadVouchers());
+document.getElementById('v-sort-dir').addEventListener('change', () => loadVouchers());
+document.getElementById('v-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.vPage = 1; loadVouchers(); } });
+document.getElementById('v-pg-first').addEventListener('click', () => { state.vPage = 1; loadVouchers(); });
+document.getElementById('v-pg-prev').addEventListener('click', () => { state.vPage = Math.max(1, state.vPage - 1); loadVouchers(); });
+document.getElementById('v-pg-next').addEventListener('click', () => { state.vPage += 1; loadVouchers(); });
+document.getElementById('v-pg-last').addEventListener('click', () => { state.vPage = Math.max(1, Math.ceil(state.vTotal / state.vLimit)); loadVouchers(); });
+
+async function openVoucherDetails(id) {
+  try {
+    const det = await api(`/api/vouchers/${id}/details`);
+    state.lastDetailVoucher = det;
+    const v = det.voucher;
+    document.getElementById('vd-title').textContent = `تفاصيل الكرت: ${v.username} (#${fmtNum(v.serial_no)})`;
+    const histRows = !det.sessions.length
+      ? '<tr><td colspan="5" class="empty-state">لا توجد جلسات منتهية مسجلة</td></tr>'
+      : det.sessions.map((s) => `
+        <tr>
+          <td data-label="الراوتر" class="mono">${esc(s.nas_ip)}</td>
+          <td data-label="MAC" class="mono">${esc(s.calling_station_id || '-')}</td>
+          <td data-label="المدة" class="num">${fmtDuration(s.duration_sec)}</td>
+          <td data-label="الاستهلاك" class="num">${fmtBytes(Number(s.bytes_in) + Number(s.bytes_out))}</td>
+          <td data-label="السبب">${esc(s.terminate_cause || '-')}</td>
+        </tr>
+      `).join('');
+    document.getElementById('vd-body').innerHTML = `
+      <div class="form-grid" style="grid-template-columns:repeat(3,1fr);margin-bottom:14px;">
+        <div class="sub-card"><div class="field-hint">الحالة</div><strong>${statusBadge(v.status)}</strong></div>
+        <div class="sub-card"><div class="field-hint">الباقة / المجموعة</div><strong>${esc(v.profile_name)}</strong> <span class="mono">(${esc(det.mikrotik_group)})</span></div>
+        <div class="sub-card"><div class="field-hint">نقطة البيع / الدفعة</div><strong>${esc(v.pos_name || 'عام')}</strong> / <span class="mono">${esc(v.batch_code || '-')}</span></div>
+        <div class="sub-card"><div class="field-hint">الوقت المستخدم / المتبقي</div><strong class="num">${fmtDuration(v.uptime_used_sec)} / ${v.remaining_uptime_sec != null ? fmtDuration(v.remaining_uptime_sec) : 'مفتوح'}</strong></div>
+        <div class="sub-card"><div class="field-hint">البيانات المستخدمة / المتبقية</div><strong class="num">${fmtBytes(Number(v.bytes_in) + Number(v.bytes_out))} / ${v.remaining_quota_bytes != null ? fmtBytes(v.remaining_quota_bytes) : 'مفتوح'}</strong></div>
+        <div class="sub-card"><div class="field-hint">أول دخول / آخر دخول / انتهاء</div><div class="num" style="font-size:12px;">${fmtTime(v.first_login_at)}<br>${fmtTime(v.last_login_at)}<br>${fmtTime(v.expires_at)}</div></div>
+      </div>
+      <div class="table-wrap"><table class="responsive-cards"><thead><tr><th>الراوتر</th><th>MAC</th><th>المدة</th><th>الاستهلاك</th><th>الإنهاء</th></tr></thead><tbody>${histRows}</tbody></table></div>
+    `;
+    document.getElementById('voucher-detail-modal').classList.add('open');
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+document.getElementById('vd-close-btn').addEventListener('click', () => document.getElementById('voucher-detail-modal').classList.remove('open'));
+document.getElementById('vd-print1-btn').addEventListener('click', () => {
+  if (state.lastDetailVoucher?.voucher) printSingleVoucherCard(state.lastDetailVoucher.voucher);
+});
+
+function printSingleVoucherCard(v) {
+  const prof = state.profiles.find((p) => p.id === v.profile_id);
+  openPrintPreview({
+    batch_id: v.batch_id || 0,
+    batch_code: v.batch_code || 'SINGLE',
+    profile_name: v.profile_name,
+    pos_name: v.pos_name,
+    template_id: prof?.default_template_id || state.templates[0]?.id,
+    created_at: v.created_at,
+    print_count: 1,
+    cards: [{
+      serial_no: v.serial_no,
+      username: v.username,
+      password: v.password,
+      profile_name: v.profile_name,
+      mikrotik_group: prof?.mikrotik_group || '',
+      price: prof ? (prof.printed_price || prof.price) : 0,
+      validity_sec: v.validity_sec,
+      uptime_limit_sec: v.uptime_limit_sec,
+      quota_limit_bytes: v.quota_limit_bytes,
+      batch_code: v.batch_code || 'SINGLE',
+      pos_name: v.pos_name,
+      is_free_promo: v.is_free_promo,
+      promo_code: v.promo_code,
+      print_count: 1,
+      created_at: v.created_at,
+      status: v.status,
+    }],
+  }, 'single');
+}
+
+// Single Voucher Create / Status / Extend (+ Real CoA Feedback!) / Cleanup
+document.getElementById('v-new-btn').addEventListener('click', () => {
+  document.getElementById('sv-form').reset();
+  document.getElementById('sv-id').value = '';
+  document.getElementById('sv-username').disabled = false;
+  document.getElementById('single-voucher-modal').classList.add('open');
+});
+document.getElementById('sv-close').addEventListener('click', () => document.getElementById('single-voucher-modal').classList.remove('open'));
 document.getElementById('sv-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const id = document.getElementById('sv-id').value;
-  const lockVal = document.getElementById('sv-lockmac').value;
+  const lmRaw = document.getElementById('sv-lockmac').value;
   const payload = {
     username: document.getElementById('sv-username').value.trim(),
     password: document.getElementById('sv-password').value.trim() || null,
     profile_id: Number(document.getElementById('sv-profile').value),
-    lock_mac_override: lockVal === '' ? null : Number(lockVal),
+    lock_mac_override: lmRaw === '' ? null : Number(lmRaw),
   };
   try {
-    if (id) {
-      await api(`/api/vouchers/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
-      toast('تم تعديل بيانات الكرت');
-    } else {
-      await api('/api/vouchers/single', { method: 'POST', body: JSON.stringify(payload) });
-      toast('تم إنشاء الكرت الفردي');
-    }
+    if (id) await api(`/api/vouchers/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+    else await api('/api/vouchers/single', { method: 'POST', body: JSON.stringify(payload) });
+    toast('تم حفظ الكرت بنجاح');
     document.getElementById('single-voucher-modal').classList.remove('open');
     await loadVouchers();
-  } catch (err) {
-    toast(err.message, true);
-  }
+  } catch (err) { toast(err.message, true); }
 });
 
-window.deleteSingleVoucher = async (id) => {
-  if (!confirm('حذف هذا الكرت نهائياً؟')) return;
-  try {
-    await api(`/api/vouchers/${id}`, { method: 'DELETE' });
-    toast('تم حذف الكرت');
-    await loadVouchers();
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
-
-window.openExtendModal = (id) => {
+function openExtendModal(id) {
   const v = state.vouchers.find((x) => x.id === id);
-  if (!v) return;
-  document.getElementById('ex-title').textContent = `تمديد رصيد الكرت: ${v.username}`;
-  document.getElementById('ex-id').value = v.id;
+  document.getElementById('ex-id').value = id;
+  document.getElementById('ex-title').textContent = `تمديد رصيد الكرت: ${v?.username || id}`;
   document.getElementById('ex-up-mins').value = 0;
   document.getElementById('ex-quota-mb').value = 0;
   document.getElementById('ex-val-hours').value = 0;
   document.getElementById('ex-exp-date').value = '';
   document.getElementById('ex-reactivate').checked = true;
+  document.getElementById('ex-coa-feedback').style.display = 'none';
+  document.getElementById('ex-disconnect-wrap').style.display = 'none';
   document.getElementById('extend-modal').classList.add('open');
-};
-
-document.getElementById('ex-close').addEventListener('click', () => {
-  document.getElementById('extend-modal').classList.remove('open');
-});
-
+}
+document.getElementById('ex-close').addEventListener('click', () => document.getElementById('extend-modal').classList.remove('open'));
 document.getElementById('ex-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const id = document.getElementById('ex-id').value;
-  const dtVal = document.getElementById('ex-exp-date').value;
-  const newExp = dtVal ? Math.floor(new Date(dtVal).getTime() / 1000) : null;
+  const id = Number(document.getElementById('ex-id').value);
+  const expStr = document.getElementById('ex-exp-date').value;
+  const payload = {
+    add_uptime_sec: Math.round(Number(document.getElementById('ex-up-mins').value || 0) * 60),
+    add_quota_bytes: Math.round(Number(document.getElementById('ex-quota-mb').value || 0) * 1048576),
+    add_validity_sec: Math.round(Number(document.getElementById('ex-val-hours').value || 0) * 3600),
+    new_expires_at: expStr ? Math.floor(new Date(expStr).getTime() / 1000) : null,
+    reactivate: document.getElementById('ex-reactivate').checked,
+  };
   try {
-    const res = await api(`/api/vouchers/${id}/extend`, {
-      method: 'POST',
-      body: JSON.stringify({
-        add_uptime_sec: Math.round(Number(document.getElementById('ex-up-mins').value || 0) * 60),
-        add_quota_bytes: Math.round(Number(document.getElementById('ex-quota-mb').value || 0) * 1048576),
-        add_validity_sec: Math.round(Number(document.getElementById('ex-val-hours').value || 0) * 3600),
-        new_expires_at: newExp,
-        reactivate: document.getElementById('ex-reactivate').checked,
-      }),
-    });
-    toast(`تم التمديد بنجاح — الحالة الحالية: ${res.status}`);
-    document.getElementById('extend-modal').classList.remove('open');
+    const res = await api(`/api/vouchers/${id}/extend`, { method: 'POST', body: JSON.stringify(payload) });
+    const fb = document.getElementById('ex-coa-feedback');
+    const dcWrap = document.getElementById('ex-disconnect-wrap');
+    if (res.coa_results && res.coa_results.length > 0) {
+      const hasFail = res.coa_results.some((c) => c.outcome !== 'ack');
+      fb.style.display = 'block';
+      fb.innerHTML = '<strong>نتائج إرسال CoA للجلسات الحية:</strong><br>' + res.coa_results.map((c) =>
+        `<div style="margin-top:4px;color:${c.outcome === 'ack' ? 'var(--ok-text)' : 'var(--err-text)'};">${esc(c.nas_ip)}: ${esc(c.message)}</div>`
+      ).join('');
+      dcWrap.style.display = hasFail ? 'block' : 'none';
+      if (!hasFail) toast('تم تطبيق التمديد وتحديث الجلسة الحية على الراوتر (CoA-ACK)');
+      else toast('تم التمديد في السيرفر، لكن الراوتر رفض CoA — يمكنك فصل المشترك بالأسفل', true);
+    } else {
+      toast('تم تمديد الرصيد بنجاح');
+      document.getElementById('extend-modal').classList.remove('open');
+    }
     await loadVouchers();
   } catch (err) {
     toast(err.message, true);
   }
 });
 
-// Smart Cleanup Modal
+document.getElementById('ex-disconnect-btn').addEventListener('click', async () => {
+  const id = Number(document.getElementById('ex-id').value);
+  try {
+    const res = await api(`/api/vouchers/${id}/disconnect`, { method: 'POST', body: '{}' });
+    toast(`تم فصل ${fmtNum(res.disconnected)} جلسة لإعادة الاتصال بالرصيد الجديد`);
+    document.getElementById('extend-modal').classList.remove('open');
+    await Promise.all([loadVouchers(), loadSessions()]);
+  } catch (err) { toast(err.message, true); }
+});
+
+async function setVoucherStatus(id, st) {
+  try {
+    await api(`/api/vouchers/${id}/status`, { method: 'POST', body: JSON.stringify({ status: st, disconnect_active: st === 'disabled' }) });
+    toast(st === 'disabled' ? 'تم إيقاف الكرت' : 'تم تفعيل الكرت');
+    await loadVouchers();
+  } catch (err) { toast(err.message, true); }
+}
+
+async function unlockMac(id) {
+  try {
+    await api(`/api/vouchers/${id}/unlock-mac`, { method: 'POST', body: '{}' });
+    toast('تم فك تقييد الماك');
+    await loadVouchers();
+  } catch (err) { toast(err.message, true); }
+}
+
+async function deleteVoucher(id, name) {
+  if (!confirm(`حذف الكرت ${name}؟`)) return;
+  try {
+    await api(`/api/vouchers/${id}`, { method: 'DELETE' });
+    toast('تم حذف الكرت');
+    await loadVouchers();
+  } catch (err) { toast(err.message, true); }
+}
+
+// ---- Maintenance, Backup & Filtered Cleanup ----
+async function loadMaintenanceStatus(targetId) {
+  const el = document.getElementById(targetId);
+  if (!el) return;
+  try {
+    const st = await api('/api/maintenance/status');
+    const mb = (bytes) => `${(Number(bytes) / 1048576).toFixed(2)} MB`;
+    el.innerHTML = `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12.5px;">
+        <div>مسار القاعدة: <span class="mono">${esc(st.db_path)}</span></div>
+        <div>الحجم: <strong class="num">${mb(st.db_size_bytes)}</strong> (WAL: ${mb(st.wal_size_bytes)})</div>
+        <div>آخر نسخة احتياطية: <span class="num">${fmtTime(st.last_backup_at)}</span></div>
+        <div>آخر تنظيف/VACUUM: <span class="num">${fmtTime(st.last_cleanup_at)}</span></div>
+        <div>عدد الكروت: <strong class="num">${fmtNum(st.vouchers_count)}</strong></div>
+        <div>الدفعات المؤرشفة: <strong class="num">${fmtNum(st.archived_batches_count)}</strong></div>
+      </div>
+    `;
+  } catch (err) {
+    el.textContent = err.message;
+  }
+}
+
 document.getElementById('v-cleanup-btn').addEventListener('click', () => {
-  document.getElementById('cl-profile').innerHTML = '<option value="">كل الباقات</option>' +
-    state.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
   document.getElementById('cl-preview-result').innerHTML = '';
   document.getElementById('cl-exec-btn').disabled = true;
+  loadMaintenanceStatus('cl-maint-box');
   document.getElementById('cleanup-modal').classList.add('open');
 });
+document.getElementById('maint-cleanup-open-btn').addEventListener('click', () => document.getElementById('v-cleanup-btn').click());
+document.getElementById('cl-close').addEventListener('click', () => document.getElementById('cleanup-modal').classList.remove('open'));
 
-document.getElementById('cl-close').addEventListener('click', () => {
-  document.getElementById('cleanup-modal').classList.remove('open');
-});
+async function doVacuum(boxId) {
+  if (!confirm('تنفيذ ضغط قاعدة البيانات (VACUUM & Checkpoint)؟')) return;
+  try {
+    await api('/api/maintenance/vacuum', { method: 'POST', body: '{}' });
+    toast('تم تنظيف وضغط القاعدة بنجاح');
+    await loadMaintenanceStatus(boxId);
+  } catch (err) { toast(err.message, true); }
+}
 
-function readCleanupFilter() {
-  const statuses = Array.from(document.querySelectorAll('.cl-status:checked')).map((el) => el.value);
-  const pid = document.getElementById('cl-profile').value;
+document.getElementById('maint-vacuum-btn').addEventListener('click', () => doVacuum('maint-status-box'));
+document.getElementById('cl-vacuum-btn').addEventListener('click', () => doVacuum('cl-maint-box'));
+document.getElementById('maint-backup-btn').addEventListener('click', () => { window.location.href = '/api/maintenance/backup'; });
+document.getElementById('cl-backup-btn').addEventListener('click', () => { window.location.href = '/api/maintenance/backup'; });
+
+function getCleanupFilter() {
+  const statuses = [...document.querySelectorAll('.cl-status:checked')].map((c) => c.value);
   return {
     statuses,
     older_than_days: Number(document.getElementById('cl-days').value || 0),
     batch_id: null,
-    profile_id: pid ? Number(pid) : null,
+    profile_id: Number(document.getElementById('cl-profile').value || 0) || null,
   };
 }
 
 document.getElementById('cl-preview-btn').addEventListener('click', async () => {
   try {
-    const res = await api('/api/vouchers/cleanup/preview', {
-      method: 'POST',
-      body: JSON.stringify(readCleanupFilter()),
-    });
-    document.getElementById('cl-preview-result').innerHTML = `
-      <div style="padding:10px;background:var(--bg-subtle);border:1px solid var(--border);border-radius:4px;">
-        <div><strong>الكروت المطابقة القابلة للحذف:</strong> ${res.total_matching} كرت</div>
-        <div><strong>كروت متصلة حالياً (سيتم تخطيها تلقائياً):</strong> ${res.skipped_online}</div>
-        ${res.sample_usernames.length ? `<div class="mono" style="margin-top:6px;font-size:12px;">عينة: ${esc(res.sample_usernames.join(', '))}</div>` : ''}
-      </div>
-    `;
+    const res = await api('/api/vouchers/cleanup/preview', { method: 'POST', body: JSON.stringify(getCleanupFilter()) });
+    document.getElementById('cl-preview-result').innerHTML = `سيتم حذف <strong>${fmtNum(res.total_matching)}</strong> كرت (متخطى متصل: ${fmtNum(res.skipped_online)})`;
     document.getElementById('cl-exec-btn').disabled = res.total_matching === 0;
-  } catch (err) {
-    toast(err.message, true);
-  }
+  } catch (err) { toast(err.message, true); }
 });
 
 document.getElementById('cl-exec-btn').addEventListener('click', async () => {
-  if (!confirm('سيتم حذف الكروت المطابقة مع بقاء الإحصائيات المالية في daily_stats محفوظة. متابعة؟')) return;
+  if (!confirm('تأكيد حذف الكروت المنتهية؟ (daily_stats محفوظة بالكامل)')) return;
   try {
-    const res = await api('/api/vouchers/cleanup', {
-      method: 'POST',
-      body: JSON.stringify(readCleanupFilter()),
-    });
-    toast(`تم حذف ${res.deleted_vouchers} كرت منتهي بنجاح`);
-    document.getElementById('cleanup-modal').classList.remove('open');
-    await loadVouchers();
-  } catch (err) {
-    toast(err.message, true);
-  }
+    const res = await api('/api/vouchers/cleanup', { method: 'POST', body: JSON.stringify(getCleanupFilter()) });
+    toast(`تم حذف ${fmtNum(res.deleted_vouchers)} كرت`);
+    document.getElementById('cl-exec-btn').disabled = true;
+    await Promise.all([loadVouchers(), loadMaintenanceStatus('cl-maint-box')]);
+  } catch (err) { toast(err.message, true); }
 });
 
 document.getElementById('cl-logs-btn').addEventListener('click', async () => {
@@ -927,106 +2323,300 @@ document.getElementById('cl-logs-btn').addEventListener('click', async () => {
         auth_logs_days: Number(document.getElementById('cl-auth-days').value || 0),
       }),
     });
-    toast(`تم تنظيف ${res.deleted_history} جلسة مؤرشفة و ${res.deleted_auth_logs} سجل مصادقة`);
-  } catch (err) {
-    toast(err.message, true);
-  }
+    toast(`تم حذف ${fmtNum(res.deleted_history)} جلسة و ${fmtNum(res.deleted_auth_logs)} سجل مصادقة`);
+  } catch (err) { toast(err.message, true); }
 });
 
-window.setVoucherStatus = async (id, status) => {
+// ---- Universal Importer (UM v6/v7 + Flexible Excel/CSV/TXT) ----
+async function loadImporterView() {
+  if (!state.importScripts.v6_script) {
+    try { state.importScripts = await api('/api/import/scripts'); } catch {}
+  }
+  await Promise.all([loadPos(), loadTemplates(), loadBatches()]);
+  updateImporterModeUI();
+}
+
+function updateImporterModeUI() {
+  const m = state.importMode;
+  document.getElementById('imp-sqlite-box').style.display = m === 'um7-sqlite' ? 'flex' : 'none';
+  document.getElementById('imp-text-box').style.display = (m === 'um7-csv' || m === 'um6-csv') ? 'block' : 'none';
+  document.getElementById('imp-flex-box').style.display = m === 'flexible' ? 'block' : 'none';
+  if (m === 'um7-csv') document.getElementById('imp-script-box').textContent = state.importScripts.v7_script || '';
+  if (m === 'um6-csv') document.getElementById('imp-script-box').textContent = state.importScripts.v6_script || '';
+}
+
+document.querySelectorAll('[data-imp-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-imp-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+    state.importMode = btn.dataset.impTab;
+    state.importDryRunOk = false;
+    document.getElementById('imp-exec-btn').disabled = true;
+    document.getElementById('imp-preview-panel').style.display = 'none';
+    updateImporterModeUI();
+  });
+});
+
+document.getElementById('imp-copy-script').addEventListener('click', () => {
+  navigator.clipboard?.writeText(document.getElementById('imp-script-box').textContent);
+  toast('تم نسخ سكربت التصدير');
+});
+
+document.getElementById('imp-file-csv').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (file) document.getElementById('imp-text-area').value = await file.text();
+});
+
+async function inspectFlexibleSelectedFile() {
+  const file = document.getElementById('flex-file').files[0];
+  if (!file) return;
   try {
-    await api(`/api/vouchers/${id}/status`, {
+    const buf = await file.arrayBuffer();
+    const qs = new URLSearchParams({ filename: file.name });
+    const sh = document.getElementById('flex-sheet').value;
+    const dl = document.getElementById('flex-delim').value;
+    if (sh) qs.set('sheet_name', sh);
+    if (dl) qs.set('delimiter', dl);
+    const res = await fetch(`/api/import/flexible/inspect?${qs.toString()}`, {
       method: 'POST',
-      body: JSON.stringify({ status }),
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: buf,
     });
-    toast('تم تحديث حالة الكرت');
-    await loadVouchers();
+    const info = await res.json();
+    if (!res.ok) throw new Error(info.error || 'فشل فحص الملف');
+    state.flexInspect = info;
+    if (info.sheet_names?.length) {
+      document.getElementById('flex-sheet').innerHTML = info.sheet_names.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+    } else {
+      document.getElementById('flex-sheet').innerHTML = '<option value="">ملف نصي</option>';
+    }
+    document.getElementById('flex-header').checked = !!info.has_header_guess;
+
+    const colOptsRequired = info.headers.map((h, i) => `<option value="${i}">${i + 1}: ${esc(h)}</option>`).join('');
+    const colOptsOpt = '<option value="">-- غير مستخدم --</option>' + colOptsRequired;
+    document.getElementById('map-user').innerHTML = colOptsRequired;
+    ['map-pass', 'map-prof', 'map-up', 'map-dl', 'map-ul', 'map-mac', 'map-status', 'map-cmt'].forEach((id) => {
+      document.getElementById(id).innerHTML = colOptsOpt;
+    });
+    if (info.headers.length >= 2) document.getElementById('map-pass').value = '1';
+    if (info.headers.length >= 3) document.getElementById('map-prof').value = '2';
+
+    const tbl = `<table><thead><tr>${info.headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+      <tbody>${info.preview_rows.slice(0, 6).map((r) => `<tr>${r.map((c) => `<td class="mono">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    document.getElementById('flex-inspect-table').innerHTML = tbl;
+    document.getElementById('flex-mapping-wrap').style.display = 'block';
   } catch (err) {
     toast(err.message, true);
   }
-};
+}
 
-window.unlockMac = async (id) => {
+document.getElementById('flex-file').addEventListener('change', () => {
+  document.getElementById('flex-sheet').innerHTML = '';
+  inspectFlexibleSelectedFile();
+});
+document.getElementById('flex-sheet').addEventListener('change', inspectFlexibleSelectedFile);
+document.getElementById('flex-delim').addEventListener('change', inspectFlexibleSelectedFile);
+
+function collectCommonImportOpts() {
+  return {
+    default_profile: document.getElementById('imp-default-prof').value.trim() || 'Imported',
+    duplicate_policy: document.getElementById('imp-dup-policy').value,
+    batch_code: document.getElementById('imp-batch-code').value.trim() || null,
+    reseller_id: Number(document.getElementById('imp-pos').value || 0) || null,
+    template_id: Number(document.getElementById('imp-tpl').value || 0) || null,
+    append_batch_id: Number(document.getElementById('imp-append-batch').value || 0) || null,
+    default_shared_users: Number(document.getElementById('imp-shared').value || 1),
+    lock_mac_on_first_login: document.getElementById('imp-lockmac').checked,
+  };
+}
+
+async function runImportRequest(dryRun) {
+  const m = state.importMode;
+  const common = collectCommonImportOpts();
+  const profileMap = {};
+  document.querySelectorAll('.imp-prof-map').forEach((sel) => {
+    if (sel.value) profileMap[sel.dataset.src] = Number(sel.value);
+  });
+
+  if (m === 'flexible') {
+    const file = document.getElementById('flex-file').files[0];
+    if (!file) throw new Error('اختر ملف Excel أو CSV/TXT أولاً');
+    const optCol = (id) => { const v = document.getElementById(id).value; return v === '' ? null : Number(v); };
+    const mapping = {
+      has_header: document.getElementById('flex-header').checked,
+      sheet_name: document.getElementById('flex-sheet').value || null,
+      delimiter: document.getElementById('flex-delim').value || null,
+      username_col: Number(document.getElementById('map-user').value || 0),
+      password_col: optCol('map-pass'),
+      profile_col: optCol('map-prof'),
+      uptime_used_col: optCol('map-up'),
+      download_col: optCol('map-dl'),
+      upload_col: optCol('map-ul'),
+      status_col: optCol('map-status'),
+      mac_col: optCol('map-mac'),
+      comment_col: optCol('map-cmt'),
+    };
+    const qs = new URLSearchParams({
+      filename: file.name,
+      mapping_json: JSON.stringify(mapping),
+      default_profile: common.default_profile,
+      dry_run: String(dryRun),
+      duplicate_policy: common.duplicate_policy,
+    });
+    if (common.batch_code) qs.set('batch_code', common.batch_code);
+    if (common.reseller_id) qs.set('reseller_id', String(common.reseller_id));
+    if (common.template_id) qs.set('template_id', String(common.template_id));
+    if (common.append_batch_id) qs.set('append_batch_id', String(common.append_batch_id));
+    if (common.lock_mac_on_first_login) qs.set('lock_mac_on_first_login', 'true');
+    if (common.default_shared_users) qs.set('default_shared_users', String(common.default_shared_users));
+    if (Object.keys(profileMap).length) qs.set('profile_map_json', JSON.stringify(profileMap));
+    const res = await fetch(`/api/import/flexible?${qs.toString()}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: await file.arrayBuffer(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'فشل الاستيراد المرن');
+    return data;
+  }
+
+  if (m === 'um7-sqlite') {
+    const file = document.getElementById('imp-sqlite-file').files[0];
+    if (!file) throw new Error('اختر ملف um5.sqlite أولاً');
+    const qs = new URLSearchParams({
+      dry_run: String(dryRun),
+      duplicate_policy: common.duplicate_policy,
+      default_profile: common.default_profile,
+    });
+    if (common.batch_code) qs.set('batch_code', common.batch_code);
+    if (common.reseller_id) qs.set('reseller_id', String(common.reseller_id));
+    if (common.template_id) qs.set('template_id', String(common.template_id));
+    if (common.append_batch_id) qs.set('append_batch_id', String(common.append_batch_id));
+    if (common.lock_mac_on_first_login) qs.set('lock_mac_on_first_login', 'true');
+    if (common.default_shared_users) qs.set('default_shared_users', String(common.default_shared_users));
+    if (Object.keys(profileMap).length) qs.set('profile_map_json', JSON.stringify(profileMap));
+    const res = await fetch(`/api/import/v7/sqlite?${qs.toString()}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: await file.arrayBuffer(),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'فشل تحليل um5.sqlite');
+    return data;
+  }
+
+  const endpoint = m === 'um6-csv' ? '/api/import/v6' : '/api/import/v7/csv';
+  const text = document.getElementById('imp-text-area').value.trim();
+  if (!text) throw new Error('الصق البيانات أو ارفع الملف أولاً');
+  return await api(endpoint, {
+    method: 'POST',
+    body: JSON.stringify({ ...common, text, dry_run: dryRun, profile_map: profileMap }),
+  });
+}
+
+document.getElementById('imp-dry-run-btn').addEventListener('click', async () => {
   try {
-    await api(`/api/vouchers/${id}/unlock-mac`, { method: 'POST' });
-    toast('تم فك قفل الـ MAC');
-    await loadVouchers();
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
+    const res = await runImportRequest(true);
+    const p = res.preview;
+    state.importDryRunOk = true;
+    document.getElementById('imp-exec-btn').disabled = false;
+    document.getElementById('imp-print-after-btn').style.display = 'none';
+    const warnHtml = p.warnings.length ? `<div class="sub-card" style="margin-bottom:10px;border-color:var(--warn-text);">${p.warnings.map((w) => `<div style="color:var(--warn-text);">${esc(w)}</div>`).join('')}</div>` : '';
+    const mapRows = p.profiles_to_create.map((sp) => `
+      <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px;">
+        <span style="min-width:150px;">باقة: <strong>${esc(sp.name)}</strong></span>
+        <select class="imp-prof-map control-input" data-src="${esc(sp.name)}" style="max-width:260px;">
+          <option value="">إنشاء باقة جديدة تلقائياً</option>
+          ${state.profiles.map((ep) => `<option value="${ep.id}">ربط بالباقة: ${esc(ep.name)}</option>`).join('')}
+        </select>
+      </div>
+    `).join('');
+    document.getElementById('imp-preview-body').innerHTML = `
+      ${warnHtml}
+      <div class="status-strip" style="grid-template-columns:repeat(4,1fr);">
+        <div class="status-box"><span>إجمالي السجلات</span><strong>${fmtNum(p.total_found)}</strong></div>
+        <div class="status-box"><span>جديد</span><strong style="color:var(--ok-text);">${fmtNum(p.new_count)}</strong></div>
+        <div class="status-box"><span>مكرر</span><strong style="color:var(--warn-text);">${fmtNum(p.duplicate_count)}</strong></div>
+        <div class="status-box"><span>الصيغة المكتشفة</span><strong class="mono" style="font-size:13px;">${esc(p.detected_format)}</strong></div>
+      </div>
+      ${mapRows}
+      <div class="table-wrap"><table class="responsive-cards"><thead><tr><th>المستخدم</th><th>المرور</th><th>الباقة</th><th>الحالة</th><th>الوقت</th><th>التحميل</th><th>MAC</th></tr></thead>
+      <tbody>${p.sample_rows.map((r) => `<tr><td data-label="المستخدم" class="mono">${esc(r.username)}</td><td data-label="المرور" class="mono">${esc(r.password || '-')}</td><td data-label="الباقة">${esc(r.profile_name)}</td><td data-label="الحالة">${statusBadge(r.status)}</td><td data-label="الوقت" class="num">${fmtDuration(r.uptime_used_sec)}</td><td data-label="التحميل" class="num">${fmtBytes(r.bytes_in + r.bytes_out)}</td><td data-label="MAC" class="mono">${esc(r.locked_mac || '-')}</td></tr>`).join('')}</tbody></table></div>
+    `;
+    document.getElementById('imp-preview-panel').style.display = 'block';
+  } catch (err) { toast(err.message, true); }
+});
 
-// ---- Active Sessions ----
+document.getElementById('imp-exec-btn').addEventListener('click', async () => {
+  try {
+    const res = await runImportRequest(false);
+    const r = res.result;
+    toast(`تم استيراد ${fmtNum(r.imported_count)} كرت (تحديث: ${fmtNum(r.updated_count)} / متخطى: ${fmtNum(r.skipped_duplicates)})`);
+    document.getElementById('imp-exec-btn').disabled = true;
+    state.importLastBatchId = r.batch_id || null;
+    if (r.batch_id) document.getElementById('imp-print-after-btn').style.display = 'inline-flex';
+    await loadProfiles();
+    await loadBatches();
+  } catch (err) { toast(err.message, true); }
+});
+
+document.getElementById('imp-print-after-btn').addEventListener('click', () => {
+  if (state.importLastBatchId) reprintBatch(state.importLastBatchId);
+});
+
+// ---- Sessions, NAS, Sectors, Logs, MikroTik Script, Settings ----
 async function loadSessions() {
-  const list = await api('/api/sessions');
-  state.sessions = list;
-  document.getElementById('nav-active-count').textContent = list.length;
-  const body = document.getElementById('sessions-body');
-  if (!list.length) {
-    body.innerHTML = '<tr><td colspan="7" class="empty-state">لا توجد جلسات متصلة حالياً</td></tr>';
-    return;
-  }
-  body.innerHTML = list.map((s) => `
-    <tr>
-      <td class="mono"><strong>${esc(s.username)}</strong></td>
-      <td class="mono">${esc(s.nas_ip)}</td>
-      <td class="mono">${esc(s.framed_ip || '-')}</td>
-      <td class="mono">${esc(s.calling_station_id || '-')}</td>
-      <td class="num">${fmtDuration(s.session_time_sec)}</td>
-      <td class="num">${fmtBytes(s.bytes_out)} / ${fmtBytes(s.bytes_in)}</td>
-      <td>
-        <button class="btn btn-danger btn-sm" onclick="disconnectSession('${esc(s.acct_session_id)}', ${s.nas_id})">فصل فوري</button>
-      </td>
-    </tr>
-  `).join('');
+  state.sessions = await api('/api/sessions');
+  document.getElementById('nav-active-count').textContent = fmtNum(state.sessions.length);
+  const renderSess = (targetId) => {
+    const body = document.getElementById(targetId);
+    if (!body) return;
+    body.innerHTML = !state.sessions.length
+      ? '<tr><td colspan="7" class="empty-state">لا توجد جلسات متصلة حالياً</td></tr>'
+      : state.sessions.map((s) => `
+        <tr>
+          <td data-label="الكرت" class="mono"><strong>${esc(s.username)}</strong></td>
+          <td data-label="الراوتر" class="mono">${esc(s.nas_ip)}</td>
+          <td data-label="IP" class="mono">${esc(s.framed_ip || '-')}</td>
+          <td data-label="MAC" class="mono">${esc(s.calling_station_id || '-')}</td>
+          <td data-label="المدة" class="num">${fmtDuration(s.session_time_sec)}</td>
+          <td data-label="الاستهلاك" class="num">${fmtBytes(s.bytes_in)} / ${fmtBytes(s.bytes_out)}</td>
+          <td data-label="إجراء"><button type="button" class="btn btn-danger btn-sm" onclick="disconnectSession('${esc(s.acct_session_id)}', ${s.nas_id})">فصل PoD</button></td>
+        </tr>
+      `).join('');
+  };
+  renderSess('sessions-body');
+  renderSess('vtab-sessions-body');
 }
 
-window.disconnectSession = async (acctSessionId, nasId) => {
+async function disconnectSession(sid, nid) {
   try {
-    const res = await api('/api/sessions/disconnect', {
-      method: 'POST',
-      body: JSON.stringify({ acct_session_id: acctSessionId, nas_id: nasId }),
-    });
-    toast(res.message || 'تم الفصل');
+    const res = await api('/api/sessions/disconnect', { method: 'POST', body: JSON.stringify({ acct_session_id: sid, nas_id: nid }) });
+    toast(res.message);
     await loadSessions();
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
-
-// ---- NAS & Sectors ----
-async function loadNas() {
-  const list = await api('/api/nas');
-  state.nas = list;
-
-  const mkNas = document.getElementById('mk-nas');
-  if (mkNas) {
-    mkNas.innerHTML = '<option value="">عام (بدون راوتر محدد)</option>' +
-      list.map((n) => `<option value="${n.id}">${esc(n.name)} (${esc(n.ip_address)} - ${esc(n.ros_version)})</option>`).join('');
-  }
-
-  const body = document.getElementById('nas-body');
-  if (!list.length) {
-    body.innerHTML = '<tr><td colspan="7" class="empty-state">لا توجد راوترات NAS مضافة بعد — أضف راوتر المايكروتيك لبدء استقبال المصادقة</td></tr>';
-    return;
-  }
-  body.innerHTML = list.map((n) => `
-    <tr>
-      <td><strong>${esc(n.name)}</strong></td>
-      <td class="mono">${esc(n.ip_address)}</td>
-      <td>${esc(n.ros_version)}</td>
-      <td class="num">${n.coa_port}</td>
-      <td>${n.require_msg_auth ? 'إلزامي' : 'اختياري'}</td>
-      <td>${n.is_active ? '<span class="badge badge-active">مفعّل</span>' : '<span class="badge badge-disabled">معطّل</span>'}</td>
-      <td>
-        <button class="btn btn-secondary btn-sm" onclick="editNas(${n.id})">تعديل</button>
-        <button class="btn btn-danger btn-sm" onclick="deleteNas(${n.id})">حذف</button>
-      </td>
-    </tr>
-  `).join('');
+  } catch (err) { toast(err.message, true); }
 }
 
-window.editNas = (id) => {
+async function loadNas() {
+  state.nas = await api('/api/nas');
+  const mkSel = document.getElementById('mk-nas');
+  if (mkSel) mkSel.innerHTML = state.nas.map((n) => `<option value="${n.id}">${esc(n.name)} (${esc(n.ip_address)})</option>`).join('') || '<option value="">لا يوجد راوتر</option>';
+  const body = document.getElementById('nas-body');
+  if (!body) return;
+  body.innerHTML = !state.nas.length
+    ? '<tr><td colspan="7" class="empty-state">لا توجد راوترات مضافة</td></tr>'
+    : state.nas.map((n) => `
+      <tr>
+        <td data-label="الاسم"><strong>${esc(n.name)}</strong></td>
+        <td data-label="IP" class="mono">${esc(n.ip_address)}</td>
+        <td data-label="RouterOS"><span class="badge badge-unused">${esc(n.ros_version)}</span></td>
+        <td data-label="CoA" class="num">${fmtNum(n.coa_port)}</td>
+        <td data-label="Msg-Auth">${n.require_msg_auth ? 'ملزم' : 'مرن'}</td>
+        <td data-label="الحالة">${n.is_active ? '<span class="badge badge-active">مفعّل</span>' : '<span class="badge badge-disabled">معطل</span>'}</td>
+        <td data-label="إجراءات">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="editNas(${n.id})">تعديل</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="deleteNas(${n.id})">حذف</button>
+        </td>
+      </tr>
+    `).join('');
+}
+
+function editNas(id) {
   const n = state.nas.find((x) => x.id === id);
   if (!n) return;
   document.getElementById('n-id').value = n.id;
@@ -1036,23 +2626,17 @@ window.editNas = (id) => {
   document.getElementById('n-ros').value = n.ros_version;
   document.getElementById('n-coa').value = n.coa_port;
   document.getElementById('n-ident').value = n.nas_identifier || '';
-  document.getElementById('n-msgauth').checked = n.require_msg_auth;
-  document.getElementById('n-active').checked = n.is_active;
-};
-
-document.getElementById('nas-reset-btn').addEventListener('click', () => {
-  document.getElementById('nas-form').reset();
-  document.getElementById('n-id').value = '';
-  document.getElementById('n-active').checked = true;
-});
-
+  document.getElementById('n-msgauth').checked = !!n.require_msg_auth;
+  document.getElementById('n-active').checked = !!n.is_active;
+}
+document.getElementById('nas-reset-btn').addEventListener('click', () => { document.getElementById('nas-form').reset(); document.getElementById('n-id').value = ''; });
 document.getElementById('nas-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const id = document.getElementById('n-id').value;
   const payload = {
     name: document.getElementById('n-name').value.trim(),
     ip_address: document.getElementById('n-ip').value.trim(),
-    secret: document.getElementById('n-secret').value,
+    secret: document.getElementById('n-secret').value.trim() || null,
     ros_version: document.getElementById('n-ros').value,
     coa_port: Number(document.getElementById('n-coa').value || 3799),
     nas_identifier: document.getElementById('n-ident').value.trim() || null,
@@ -1060,142 +2644,98 @@ document.getElementById('nas-form').addEventListener('submit', async (e) => {
     is_active: document.getElementById('n-active').checked,
   };
   try {
-    if (id) {
-      await api(`/api/nas/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
-      toast('تم تحديث بيانات الراوتر');
-    } else {
-      await api('/api/nas', { method: 'POST', body: JSON.stringify(payload) });
-      toast('تمت إضافة الراوتر');
-    }
-    document.getElementById('nas-form').reset();
-    document.getElementById('n-id').value = '';
-    document.getElementById('n-active').checked = true;
+    if (id) await api(`/api/nas/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+    else await api('/api/nas', { method: 'POST', body: JSON.stringify(payload) });
+    toast('تم حفظ الراوتر');
+    document.getElementById('nas-reset-btn').click();
     await loadNas();
-  } catch (err) {
-    toast(err.message, true);
-  }
+  } catch (err) { toast(err.message, true); }
 });
-
-window.deleteNas = async (id) => {
+async function deleteNas(id) {
   if (!confirm('حذف هذا الراوتر؟')) return;
-  try {
-    await api(`/api/nas/${id}`, { method: 'DELETE' });
-    toast('تم حذف الراوتر');
-    await loadNas();
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
-
-async function loadSectors() {
-  const list = await api('/api/sectors');
-  const body = document.getElementById('sectors-body');
-  if (!list.length) {
-    body.innerHTML = '<tr><td colspan="4" class="empty-state">لا توجد قطاعات معرّفة</td></tr>';
-    return;
-  }
-  body.innerHTML = list.map((s) => `
-    <tr>
-      <td>${esc(s.name)}</td>
-      <td class="mono">${esc(s.match_type)}</td>
-      <td class="mono">${esc(s.match_value)}</td>
-      <td><button class="btn btn-danger btn-sm" onclick="deleteSector(${s.id})">حذف</button></td>
-    </tr>
-  `).join('');
+  try { await api(`/api/nas/${id}`, { method: 'DELETE' }); toast('تم الحذف'); await loadNas(); } catch (err) { toast(err.message, true); }
 }
 
+async function loadSectors() {
+  const sectors = await api('/api/sectors');
+  const body = document.getElementById('sectors-body');
+  body.innerHTML = !sectors.length
+    ? '<tr><td colspan="4" class="empty-state">لا توجد قطاعات مسجلة</td></tr>'
+    : sectors.map((s) => `
+      <tr>
+        <td data-label="القطاع">${esc(s.name)}</td>
+        <td data-label="النوع">${esc(s.match_type)}</td>
+        <td data-label="القيمة" class="mono">${esc(s.match_value)}</td>
+        <td data-label="حذف"><button type="button" class="btn btn-danger btn-sm" onclick="deleteSector(${s.id})">حذف</button></td>
+      </tr>
+    `).join('');
+}
 document.getElementById('sector-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
-    await api('/api/sectors', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: document.getElementById('sec-name').value.trim(),
-        match_type: document.getElementById('sec-type').value,
-        match_value: document.getElementById('sec-val').value.trim(),
-      }),
-    });
+    await api('/api/sectors', { method: 'POST', body: JSON.stringify({ name: document.getElementById('sec-name').value.trim(), match_type: document.getElementById('sec-type').value, match_value: document.getElementById('sec-val').value.trim() }) });
     document.getElementById('sector-form').reset();
     toast('تمت إضافة القطاع');
     await loadSectors();
-  } catch (err) {
-    toast(err.message, true);
-  }
+  } catch (err) { toast(err.message, true); }
 });
-
-window.deleteSector = async (id) => {
-  try {
-    await api(`/api/sectors/${id}`, { method: 'DELETE' });
-    await loadSectors();
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
-
-// ---- Auth Logs ----
-async function loadAuthLogs() {
-  const list = await api('/api/auth-logs?limit=150');
-  const body = document.getElementById('logs-body');
-  if (!list.length) {
-    body.innerHTML = '<tr><td colspan="7" class="empty-state">لا توجد سجلات مصادقة بعد</td></tr>';
-    return;
-  }
-  body.innerHTML = list.map((l) => `
-    <tr>
-      <td class="num">${fmtTime(l.created_at)}</td>
-      <td class="mono">${esc(l.username)}</td>
-      <td class="mono">${esc(l.nas_ip)}</td>
-      <td class="mono">${esc(l.calling_station_id || '-')}</td>
-      <td><span class="badge ${l.result === 'accept' ? 'badge-active' : 'badge-expired'}">${l.result === 'accept' ? 'قبول' : 'رفض'}</span></td>
-      <td>${esc(l.result === 'accept' ? 'دخول ناجح' : reasonArabic(l.reason))}</td>
-      <td class="num">${l.hit_count}</td>
-    </tr>
-  `).join('');
+async function deleteSector(id) {
+  try { await api(`/api/sectors/${id}`, { method: 'DELETE' }); await loadSectors(); } catch (err) { toast(err.message, true); }
 }
 
-// ---- MikroTik Script Generator ----
+async function loadAuthLogs() {
+  const logs = await api('/api/auth-logs?limit=120');
+  document.getElementById('logs-body').innerHTML = !logs.length
+    ? '<tr><td colspan="7" class="empty-state">لا توجد سجلات</td></tr>'
+    : logs.map((l) => `
+      <tr>
+        <td data-label="الوقت" class="num">${fmtTime(l.created_at)}</td>
+        <td data-label="الكرت" class="mono">${esc(l.username)}</td>
+        <td data-label="الراوتر" class="mono">${esc(l.nas_ip)}</td>
+        <td data-label="MAC" class="mono">${esc(l.calling_station_id || '-')}</td>
+        <td data-label="النتيجة">${l.result === 'accept' ? '<span class="badge badge-active">قبول</span>' : '<span class="badge badge-expired">رفض</span>'}</td>
+        <td data-label="السبب">${esc(reasonArabic(l.reason))}</td>
+        <td data-label="التكرار" class="num">${fmtNum(l.hit_count)}</td>
+      </tr>
+    `).join('');
+}
+
 async function generateMikrotikScript() {
-  const q = new URLSearchParams();
+  const qs = new URLSearchParams();
   const nid = document.getElementById('mk-nas').value;
-  const sip = document.getElementById('mk-server-ip').value.trim();
-  const ver = document.getElementById('mk-ver').value;
-  if (nid) q.set('nas_id', nid);
-  if (sip) q.set('server_ip', sip);
-  if (ver) q.set('ros_version', ver);
-  const res = await api('/api/mikrotik-script?' + q.toString());
+  if (nid) qs.set('nas_id', nid);
+  qs.set('server_ip', document.getElementById('mk-server-ip').value.trim() || window.location.hostname);
+  qs.set('ros_version', document.getElementById('mk-ver').value);
+  const res = await api(`/api/mikrotik-script?${qs.toString()}`);
   document.getElementById('mk-script-out').textContent = res.script;
 }
+document.getElementById('mk-gen-btn').addEventListener('click', () => generateMikrotikScript().catch((e) => toast(e.message, true)));
+document.getElementById('mk-copy-btn').addEventListener('click', () => { navigator.clipboard?.writeText(document.getElementById('mk-script-out').textContent); toast('تم نسخ السكربت'); });
 
-document.getElementById('mk-gen-btn').addEventListener('click', generateMikrotikScript);
-document.getElementById('mk-nas').addEventListener('change', generateMikrotikScript);
-document.getElementById('mk-ver').addEventListener('change', generateMikrotikScript);
-
-document.getElementById('mk-copy-btn').addEventListener('click', async () => {
-  const txt = document.getElementById('mk-script-out').textContent;
-  await navigator.clipboard.writeText(txt);
-  toast('تم نسخ السكربت إلى الحافظة');
-});
-
-// ---- Settings ----
 async function loadSettings() {
   const s = await api('/api/settings');
+  state.settings = s;
+  applyTheme(s.ui_theme || 'dark');
   document.getElementById('s-currency').value = s.default_currency;
   document.getElementById('s-tz').value = s.timezone;
   document.getElementById('s-stale').value = s.stale_session_minutes;
   document.getElementById('s-flush').value = s.flush_interval_sec;
   document.getElementById('s-bf-max').value = s.brute_force_max_attempts;
   document.getElementById('s-bf-block').value = s.brute_force_block_sec;
+  document.getElementById('s-theme').value = s.ui_theme || 'dark';
+  document.getElementById('s-numerals').value = s.ui_numerals || 'en';
   document.getElementById('s-bf-en').checked = s.brute_force_enabled;
   document.getElementById('s-trim').checked = s.trim_username;
   document.getElementById('s-ci').checked = s.case_insensitive_username;
   document.getElementById('s-tguard').checked = s.time_guard_enabled;
   document.getElementById('s-sec').checked = s.sector_tracking_enabled;
+  document.getElementById('s-auto-archive').checked = !!s.auto_archive_consumed_batches;
 }
 
 document.getElementById('settings-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
-    await api('/api/settings', {
+    const updated = await api('/api/settings', {
       method: 'PUT',
       body: JSON.stringify({
         default_currency: document.getElementById('s-currency').value.trim(),
@@ -1204,417 +2744,20 @@ document.getElementById('settings-form').addEventListener('submit', async (e) =>
         flush_interval_sec: Number(document.getElementById('s-flush').value),
         brute_force_max_attempts: Number(document.getElementById('s-bf-max').value),
         brute_force_block_sec: Number(document.getElementById('s-bf-block').value),
+        ui_theme: document.getElementById('s-theme').value,
+        ui_numerals: document.getElementById('s-numerals').value,
         brute_force_enabled: document.getElementById('s-bf-en').checked,
         trim_username: document.getElementById('s-trim').checked,
         case_insensitive_username: document.getElementById('s-ci').checked,
         time_guard_enabled: document.getElementById('s-tguard').checked,
         sector_tracking_enabled: document.getElementById('s-sec').checked,
+        auto_archive_consumed_batches: document.getElementById('s-auto-archive').checked,
       }),
     });
+    state.settings = updated;
+    applyTheme(updated.ui_theme);
     toast('تم حفظ الإعدادات وتطبيقها فوراً');
-  } catch (err) {
-    toast(err.message, true);
-  }
-});
-
-// ---- Card Template Designer ----
-const DEFAULT_OVERLAY_FIELDS = {
-  username: { x: 50, y: 46, size: 14, color: '#0F1E2E', show: true },
-  password: { x: 50, y: 62, size: 11, color: '#334E68', show: true },
-  profile: { x: 18, y: 18, size: 10, color: '#0B6E99', show: true },
-  price: { x: 82, y: 18, size: 10, color: '#0F7B55', show: true },
-  qr: { x: 16, y: 64, size: 42, color: '#000000', show: true },
-};
-const OVERLAY_LABELS = {
-  username: 'اسم المستخدم',
-  password: 'كلمة المرور',
-  profile: 'الباقة',
-  price: 'السعر',
-  qr: 'QR Code',
-};
-
-async function loadTemplates() {
-  const list = await api('/api/templates');
-  state.templates = list;
-
-  const opts = list.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
-  const bTpl = document.getElementById('b-template');
-  if (bTpl) bTpl.innerHTML = opts;
-  const pmSel = document.getElementById('pm-template-sel');
-  if (pmSel) pmSel.innerHTML = opts;
-
-  const tplSel = document.getElementById('tpl-select');
-  if (tplSel) {
-    const curId = Number(document.getElementById('tpl-id').value || 0);
-    tplSel.innerHTML = opts;
-    const active = list.find((t) => t.id === curId) || list[0];
-    if (active) {
-      tplSel.value = String(active.id);
-      fillTemplateEditor(active);
-    }
-  }
-}
-
-function fillTemplateEditor(tpl) {
-  const cfg = parseTemplateConfig(tpl);
-  document.getElementById('tpl-id').value = tpl.id || '';
-  document.getElementById('tpl-name').value = tpl.name || '';
-  document.getElementById('tpl-type').value = tpl.template_type || 'a4_grid';
-  document.getElementById('tpl-cols').value = cfg.columns || 4;
-  document.getElementById('tpl-brand').value = cfg.brand_title || 'شبكة القناص';
-  document.getElementById('tpl-accent').value = cfg.accent_color || '#0B6E99';
-  document.getElementById('tpl-qr-tpl').value = cfg.qr_url_template || 'http://hotspot.local/login?username={username}&password={password}';
-  document.getElementById('tpl-show-qr').checked = cfg.show_qr !== false;
-  document.getElementById('tpl-show-pw').checked = cfg.show_password !== false;
-  document.getElementById('tpl-show-price').checked = cfg.show_price !== false;
-  document.getElementById('tpl-show-limits').checked = cfg.show_limits !== false;
-  document.getElementById('tpl-duplex').checked = Boolean(cfg.duplex);
-  document.getElementById('tpl-w-mm').value = cfg.card_width_mm || 64;
-  document.getElementById('tpl-h-mm').value = cfg.card_height_mm || 40;
-
-  const fields = { ...DEFAULT_OVERLAY_FIELDS, ...(cfg.fields || {}) };
-  document.getElementById('tpl-fields-body').innerHTML = Object.keys(DEFAULT_OVERLAY_FIELDS).map((k) => {
-    const f = fields[k] || DEFAULT_OVERLAY_FIELDS[k];
-    return `
-      <tr data-field-key="${k}">
-        <td>${OVERLAY_LABELS[k]}</td>
-        <td><input type="checkbox" class="tf-show" ${f.show !== false ? 'checked' : ''}></td>
-        <td><input type="number" class="tf-x" min="0" max="100" value="${f.x}" style="width:58px;"></td>
-        <td><input type="number" class="tf-y" min="0" max="100" value="${f.y}" style="width:58px;"></td>
-        <td><input type="number" class="tf-sz" min="7" max="90" value="${f.size}" style="width:58px;"></td>
-        <td><input type="color" class="tf-col" value="${esc(f.color || '#0F1E2E')}" style="width:40px;height:28px;padding:1px;"></td>
-      </tr>
-    `;
-  }).join('');
-
-  toggleOverlaySection();
-  renderTemplateLivePreview();
-}
-
-function toggleOverlaySection() {
-  const isOverlay = document.getElementById('tpl-type').value === 'a4_image_overlay';
-  document.getElementById('tpl-overlay-controls').style.display = isOverlay ? 'block' : 'none';
-}
-
-function readTemplateEditorDraft() {
-  const id = Number(document.getElementById('tpl-id').value || 0);
-  const existing = state.templates.find((t) => t.id === id) || {};
-  const fields = {};
-  document.querySelectorAll('#tpl-fields-body tr').forEach((tr) => {
-    const k = tr.dataset.fieldKey;
-    fields[k] = {
-      show: tr.querySelector('.tf-show').checked,
-      x: Number(tr.querySelector('.tf-x').value || 50),
-      y: Number(tr.querySelector('.tf-y').value || 50),
-      size: Number(tr.querySelector('.tf-sz').value || 12),
-      color: tr.querySelector('.tf-col').value || '#0F1E2E',
-    };
-  });
-  return {
-    id,
-    name: document.getElementById('tpl-name').value.trim(),
-    template_type: document.getElementById('tpl-type').value,
-    front_image_path: existing.front_image_path || null,
-    back_image_path: existing.back_image_path || null,
-    config_json: {
-      columns: Number(document.getElementById('tpl-cols').value || 4),
-      brand_title: document.getElementById('tpl-brand').value.trim(),
-      accent_color: document.getElementById('tpl-accent').value,
-      qr_url_template: document.getElementById('tpl-qr-tpl').value.trim(),
-      show_qr: document.getElementById('tpl-show-qr').checked,
-      show_password: document.getElementById('tpl-show-pw').checked,
-      show_price: document.getElementById('tpl-show-price').checked,
-      show_limits: document.getElementById('tpl-show-limits').checked,
-      duplex: document.getElementById('tpl-duplex').checked,
-      card_width_mm: Number(document.getElementById('tpl-w-mm').value || 64),
-      card_height_mm: Number(document.getElementById('tpl-h-mm').value || 40),
-      fields,
-    },
-  };
-}
-
-function renderTemplateLivePreview() {
-  const draft = readTemplateEditorDraft();
-  const sampleCard = {
-    username: 'QN-8492K',
-    password: '7319',
-    profile_name: '4 ساعات',
-    mikrotik_group: 'hs-4h',
-    price: 500,
-    validity_sec: 86400,
-    uptime_limit_sec: 14400,
-    quota_limit_bytes: 2 * 1024 * 1024 * 1024,
-    batch_code: 'PREVIEW',
-    status: 'unused',
-  };
-  const cfg = draft.config_json;
-  const stage = document.getElementById('tpl-live-stage');
-  if (!stage) return;
-
-  if (draft.template_type === 'a4_image_overlay') {
-    let html = `<div style="font-size:12px;color:var(--ink-secondary);">الوجه الأمامي</div>${renderSingleOverlayFront(sampleCard, draft, cfg)}`;
-    if (cfg.duplex || draft.back_image_path) {
-      html += `<div style="font-size:12px;color:var(--ink-secondary);">الوجه الخلفي</div>${renderSingleOverlayBack(sampleCard, draft, cfg)}`;
-    }
-    stage.innerHTML = html;
-  } else {
-    const isThermal = draft.template_type.startsWith('thermal_');
-    const w = draft.template_type === 'thermal_58' ? '52mm' : draft.template_type === 'thermal_80' ? '74mm' : '260px';
-    stage.innerHTML = `<div style="width:${w};">${renderSingleGridCard(sampleCard, cfg, isThermal)}</div>`;
-  }
-}
-
-document.getElementById('tpl-select').addEventListener('change', (e) => {
-  const tpl = state.templates.find((t) => t.id === Number(e.target.value));
-  if (tpl) fillTemplateEditor(tpl);
-});
-
-document.getElementById('tpl-new-btn').addEventListener('click', () => {
-  fillTemplateEditor({
-    id: 0,
-    name: 'قالب مخصص جديد',
-    template_type: 'a4_grid',
-    config_json: { columns: 4, brand_title: 'شبكة القناص', show_qr: true, show_price: true, show_limits: true },
-  });
-});
-
-document.getElementById('tpl-type').addEventListener('change', () => {
-  toggleOverlaySection();
-  renderTemplateLivePreview();
-});
-
-document.getElementById('tpl-form').addEventListener('input', renderTemplateLivePreview);
-
-document.getElementById('tpl-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const draft = readTemplateEditorDraft();
-  try {
-    let saved;
-    if (draft.id > 0) {
-      saved = await api(`/api/templates/${draft.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          name: draft.name,
-          template_type: draft.template_type,
-          config_json: draft.config_json,
-        }),
-      });
-    } else {
-      saved = await api('/api/templates', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: draft.name,
-          template_type: draft.template_type,
-          config_json: draft.config_json,
-        }),
-      });
-    }
-    document.getElementById('tpl-id').value = saved.id;
-    toast('تم حفظ قالب الطباعة');
-    await loadTemplates();
-  } catch (err) {
-    toast(err.message, true);
-  }
-});
-
-document.getElementById('tpl-del-btn').addEventListener('click', async () => {
-  const id = Number(document.getElementById('tpl-id').value || 0);
-  if (!id || !confirm('حذف هذا القالب؟')) return;
-  try {
-    await api(`/api/templates/${id}`, { method: 'DELETE' });
-    document.getElementById('tpl-id').value = '';
-    toast('تم حذف القالب');
-    await loadTemplates();
-  } catch (err) {
-    toast(err.message, true);
-  }
-});
-
-async function uploadTemplateSideImage(side, file) {
-  const id = Number(document.getElementById('tpl-id').value || 0);
-  if (!id) {
-    toast('احفظ القالب أولاً قبل رفع صورة الخلفية', true);
-    return;
-  }
-  const res = await fetch(`/api/templates/${id}/image/${side}`, {
-    method: 'POST',
-    body: file,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    toast(data.error || 'فشل رفع الصورة', true);
-    return;
-  }
-  toast(side === 'front' ? 'تم رفع خلفية الوجه الأمامي' : 'تم رفع خلفية الوجه الخلفي');
-  await loadTemplates();
-}
-
-document.getElementById('tpl-front-file').addEventListener('change', (e) => {
-  if (e.target.files[0]) uploadTemplateSideImage('front', e.target.files[0]);
-});
-document.getElementById('tpl-back-file').addEventListener('change', (e) => {
-  if (e.target.files[0]) uploadTemplateSideImage('back', e.target.files[0]);
-});
-
-// ---- User Manager v6 & v7 Importer ----
-async function loadImporterView() {
-  if (!state.importScripts.v6_script) {
-    state.importScripts = await api('/api/import/scripts');
-  }
-  updateImporterModeUI();
-}
-
-function updateImporterModeUI() {
-  const isSqlite = state.importMode === 'um7-sqlite';
-  document.getElementById('imp-sqlite-box').style.display = isSqlite ? 'flex' : 'none';
-  document.getElementById('imp-text-box').style.display = isSqlite ? 'none' : 'block';
-  document.getElementById('imp-script-box').textContent =
-    state.importMode === 'um6-csv' ? state.importScripts.v6_script : state.importScripts.v7_script;
-}
-
-document.querySelectorAll('[data-imp-tab]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('[data-imp-tab]').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
-    state.importMode = btn.dataset.impTab;
-    state.importDryRunOk = false;
-    document.getElementById('imp-exec-btn').disabled = true;
-    document.getElementById('imp-preview-panel').style.display = 'none';
-    updateImporterModeUI();
-  });
-});
-
-document.getElementById('imp-file-csv').addEventListener('change', async (e) => {
-  const f = e.target.files[0];
-  if (f) {
-    document.getElementById('imp-text-area').value = await f.text();
-  }
-});
-
-document.getElementById('imp-copy-script').addEventListener('click', async () => {
-  await navigator.clipboard.writeText(document.getElementById('imp-script-box').textContent);
-  toast('تم نسخ سكربت التصدير');
-});
-
-function collectProfileMappings() {
-  const map = {};
-  document.querySelectorAll('.imp-prof-map').forEach((sel) => {
-    const val = Number(sel.value || 0);
-    if (val > 0) map[sel.dataset.srcProfile] = val;
-  });
-  return map;
-}
-
-async function runImportRequest(dryRun) {
-  const defaultProfile = document.getElementById('imp-default-prof').value.trim() || 'UM-Imported';
-  const duplicatePolicy = document.getElementById('imp-dup-policy').value;
-  const batchCode = document.getElementById('imp-batch-code').value.trim() || null;
-  const profileMap = dryRun ? {} : collectProfileMappings();
-
-  if (state.importMode === 'um7-sqlite') {
-    const file = document.getElementById('imp-sqlite-file').files[0];
-    if (!file) {
-      toast('اختر ملف um5.sqlite أولاً', true);
-      return;
-    }
-    const q = new URLSearchParams({
-      dry_run: String(dryRun),
-      duplicate_policy: duplicatePolicy,
-      default_profile: defaultProfile,
-    });
-    if (batchCode) q.set('batch_code', batchCode);
-    if (!dryRun && Object.keys(profileMap).length) q.set('profile_map_json', JSON.stringify(profileMap));
-    const res = await fetch('/api/import/v7/sqlite?' + q.toString(), {
-      method: 'POST',
-      body: file,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'فشل قراءة um5.sqlite');
-    return data;
-  }
-
-  const text = document.getElementById('imp-text-area').value;
-  const endpoint = state.importMode === 'um6-csv' ? '/api/import/v6' : '/api/import/v7/csv';
-  return api(endpoint, {
-    method: 'POST',
-    body: JSON.stringify({
-      text,
-      default_profile: defaultProfile,
-      dry_run: dryRun,
-      duplicate_policy: duplicatePolicy,
-      profile_map: profileMap,
-      batch_code: batchCode,
-    }),
-  });
-}
-
-document.getElementById('imp-dry-run-btn').addEventListener('click', async () => {
-  try {
-    const data = await runImportRequest(true);
-    const p = data.preview;
-    state.importLastPreview = p;
-    state.importDryRunOk = true;
-    document.getElementById('imp-exec-btn').disabled = p.total_found === 0;
-    document.getElementById('imp-preview-panel').style.display = 'block';
-
-    const profileRows = p.profiles_to_create.map((sp) => `
-      <tr>
-        <td><strong>${esc(sp.name)}</strong> (سيتم إنشاؤها تلقائياً ما لم تربطها بباقة حالية)</td>
-        <td>
-          <select class="imp-prof-map" data-src-profile="${esc(sp.name)}">
-            <option value="0">إنشاء باقة جديدة باسم: ${esc(sp.name)}</option>
-            ${state.profiles.map((ep) => `<option value="${ep.id}">ربط مع الباقة الحالية: ${esc(ep.name)}</option>`).join('')}
-          </select>
-        </td>
-      </tr>
-    `).join('');
-
-    const warningsHtml = p.warnings.length
-      ? `<div style="padding:10px;background:var(--warn-bg);color:var(--warn-text);border-radius:4px;margin-bottom:12px;">${p.warnings.map(esc).join('<br>')}</div>`
-      : '';
-
-    const sampleHtml = p.sample_rows.map((r) => `
-      <tr>
-        <td class="mono">${esc(r.username)}</td>
-        <td>${esc(r.profile_name)}</td>
-        <td>${statusBadge(r.status)}</td>
-        <td class="num">${fmtDuration(r.uptime_used_sec)}</td>
-        <td class="num">${fmtBytes(Number(r.bytes_in) + Number(r.bytes_out))}</td>
-      </tr>
-    `).join('');
-
-    document.getElementById('imp-preview-body').innerHTML = `
-      ${warningsHtml}
-      <div class="telemetry-strip" style="grid-template-columns:repeat(4,1fr);margin-bottom:14px;">
-        <div class="telemetry-cell"><div class="telemetry-label">الصيغة المكتشفة</div><div class="telemetry-val mono" style="font-size:15px;">${esc(p.detected_format)}</div></div>
-        <div class="telemetry-cell"><div class="telemetry-label">إجمالي السجلات</div><div class="telemetry-val">${p.total_found}</div></div>
-        <div class="telemetry-cell"><div class="telemetry-label">كروت جديدة</div><div class="telemetry-val" style="color:var(--ok-text);">${p.new_count}</div></div>
-        <div class="telemetry-cell"><div class="telemetry-label">أسماء مكررة</div><div class="telemetry-val" style="color:var(--warn-text);">${p.duplicate_count}</div></div>
-      </div>
-      ${profileRows ? `<h3 style="font-size:14px;margin:10px 0 6px;">ربط الباقات المكتشفة</h3><table style="margin-bottom:14px;"><tbody>${profileRows}</tbody></table>` : ''}
-      <h3 style="font-size:14px;margin:10px 0 6px;">عينة من الكروت (أول 25 كرت)</h3>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>الكرت</th><th>الباقة</th><th>الحالة المستنتجة</th><th>الوقت المستهلك</th><th>البيانات</th></tr></thead>
-          <tbody>${sampleHtml}</tbody>
-        </table>
-      </div>
-    `;
-  } catch (err) {
-    toast(err.message, true);
-  }
-});
-
-document.getElementById('imp-exec-btn').addEventListener('click', async () => {
-  try {
-    const data = await runImportRequest(false);
-    const r = data.result;
-    toast(`اكتمل الاستيراد: ${r.imported_count} جديد، ${r.updated_count} محدث، ${r.skipped_duplicates} متخطى`);
-    document.getElementById('imp-exec-btn').disabled = true;
-    await loadAllCore();
-  } catch (err) {
-    toast(err.message, true);
-  }
+  } catch (err) { toast(err.message, true); }
 });
 
 boot();

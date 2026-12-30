@@ -29,14 +29,16 @@
         <div id="login-error" class="field-hint" style="color:var(--err-text);display:none;"></div>
         <button type="submit" class="btn btn-primary" style="width:100%;">دخول إلى لوحة الإدارة</button>
       </form>
-      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);text-align:center;">
-        <a href="/check" style="color:var(--accent);text-decoration:none;font-size:13px;">صفحة استعلام الكروت للزبائن</a>
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+        <a href="/check" style="color:var(--accent);text-decoration:none;font-size:13px;">صفحة استعلام الزبائن</a>
+        <button id="login-theme-btn" type="button" class="btn btn-secondary btn-sm">تبديل المظهر</button>
       </div>
     </div>
   </section>
 
   <!-- واجهة العمليات الرئيسية -->
   <div id="app-shell" class="app-shell" style="display:none;">
+    <div id="rail-backdrop" class="rail-backdrop"></div>
     <aside id="command-rail" class="command-rail">
       <div class="rail-header">
         <div class="rail-logo">ق</div>
@@ -48,46 +50,85 @@
 
       <nav class="rail-nav">
         <button class="nav-item active" data-view="dashboard">
-          <span>لوحة العمليات</span>
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            <span>لوحة العمليات</span>
+          </span>
         </button>
         <button class="nav-item" data-view="batches">
-          <span>الدفعات وتوليد الكروت</span>
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><rect x="3" y="17" width="18" height="4" rx="1.5"/></svg>
+            <span>توليد الدفعات والطباعة</span>
+          </span>
         </button>
         <button class="nav-item" data-view="templates">
-          <span>مصمم القوالب</span>
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="M9 10v10"/></svg>
+            <span>استوديو القوالب</span>
+          </span>
         </button>
         <button class="nav-item" data-view="vouchers">
-          <span>دليل الكروت</span>
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M7 15h4"/></svg>
+            <span>إدارة الكروت</span>
+          </span>
         </button>
         <button class="nav-item" data-view="importer">
-          <span>مستورد User Manager</span>
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3-3 3 3"/></svg>
+            <span>المستورد الشامل</span>
+          </span>
         </button>
         <button class="nav-item" data-view="sessions">
-          <span>المتصلون الآن</span>
-          <span id="nav-active-count" class="nav-badge">0</span>
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1"/></svg>
+            <span>المتصلون الآن</span>
+          </span>
+          <span id="nav-active-count" class="nav-badge num">0</span>
         </button>
         <button class="nav-item" data-view="profiles">
-          <span>الباقات والبروفايلات</span>
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>
+            <span>الباقات والبروفايلات</span>
+          </span>
+        </button>
+        <button class="nav-item" data-view="pos">
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M3 9l2-4h14l2 4"/><path d="M3 9v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9"/><path d="M9 21V12h6v9"/></svg>
+            <span>نقاط البيع والموزعون</span>
+          </span>
         </button>
         <button class="nav-item" data-view="nas">
-          <span>الراوترات والقطاعات</span>
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 17h.01"/><path d="M10 17h.01"/><path d="M6 13V6"/><path d="M18 13V6"/><path d="M12 13V3"/></svg>
+            <span>الراوترات والقطاعات</span>
+          </span>
         </button>
         <button class="nav-item" data-view="logs">
-          <span>سجل المصادقة</span>
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>
+            <span>سجل المصادقة</span>
+          </span>
         </button>
         <button class="nav-item" data-view="mikrotik">
-          <span>ربط المايكروتيك</span>
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span>ربط المايكروتيك</span>
+          </span>
         </button>
         <button class="nav-item" data-view="settings">
-          <span>إعدادات المحرك</span>
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09c-.658.003-1.25.396-1.51 1z"/></svg>
+            <span>الإعدادات والصيانة</span>
+          </span>
         </button>
       </nav>
 
       <div class="rail-footer">
-        <div id="rail-admin-info">المدير: admin</div>
+        <div id="rail-admin-info">المشغل: admin</div>
         <div class="rail-links">
-          <a href="/check" target="_blank" class="rail-link">صفحة الاستعلام /check</a>
-          <button id="logout-btn" class="btn btn-secondary btn-sm" style="padding:3px 9px;">خروج</button>
+          <a href="/check" target="_blank" class="rail-link">استعلام الزبائن /check</a>
+          <button id="logout-btn" class="btn btn-secondary btn-sm">خروج</button>
         </div>
       </div>
     </aside>
@@ -95,15 +136,22 @@
     <div class="workspace">
       <header class="topbar">
         <div class="topbar-right">
-          <button id="mobile-menu-btn" class="mobile-menu-btn">القائمة</button>
+          <button id="mobile-menu-btn" type="button" class="mobile-menu-btn" aria-label="القائمة">
+            <svg class="icon" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
           <h1 id="page-title" class="page-title">لوحة العمليات</h1>
         </div>
         <div class="topbar-meta">
           <div class="clock-pill">
             <span id="time-guard-dot" class="dot"></span>
-            <span id="server-clock-text" class="num">جاري مزامنة الحالة...</span>
+            <span id="server-clock-text" class="num">مزامنة...</span>
           </div>
-          <button id="refresh-btn" class="btn btn-secondary btn-sm">تحديث</button>
+          <button id="theme-toggle-btn" type="button" class="icon-btn" title="تبديل الوضع الليلي/النهاري">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+          <button id="refresh-btn" type="button" class="icon-btn" title="تحديث البيانات">
+            <svg class="icon" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
         </div>
       </header>
 
@@ -113,27 +161,27 @@
           <div class="telemetry-strip">
             <div class="telemetry-cell">
               <div class="telemetry-label">المتصلون الآن (في الرام)</div>
-              <div id="kpi-online" class="telemetry-val">0</div>
+              <div id="kpi-online" class="telemetry-val num">0</div>
               <div class="telemetry-sub">استجابة مصادقة &lt; 1ms</div>
             </div>
             <div class="telemetry-cell">
               <div class="telemetry-label">تفعيلات اليوم</div>
-              <div id="kpi-today-act" class="telemetry-val">0</div>
+              <div id="kpi-today-act" class="telemetry-val num">0</div>
               <div class="telemetry-sub">كروت دخلت الخدمة اليوم</div>
             </div>
             <div class="telemetry-cell">
               <div class="telemetry-label">إيراد التفعيلات اليوم</div>
-              <div id="kpi-today-rev" class="telemetry-val">0</div>
+              <div id="kpi-today-rev" class="telemetry-val num">0</div>
               <div id="kpi-currency" class="telemetry-sub">YER</div>
             </div>
             <div class="telemetry-cell">
               <div class="telemetry-label">استهلاك البيانات اليوم</div>
-              <div id="kpi-today-bytes" class="telemetry-val">0 B</div>
+              <div id="kpi-today-bytes" class="telemetry-val num">0 B</div>
               <div class="telemetry-sub">إجمالي الرفع والتحميل</div>
             </div>
             <div class="telemetry-cell">
               <div class="telemetry-label">الراوترات / الباقات</div>
-              <div id="kpi-infra" class="telemetry-val">0 / 0</div>
+              <div id="kpi-infra" class="telemetry-val num">0 / 0</div>
               <div class="telemetry-sub">راوتر NAS / باقة نشطة</div>
             </div>
           </div>
@@ -141,27 +189,27 @@
           <div class="status-strip">
             <div class="status-box">
               <span>جديد (غير مستخدم)</span>
-              <strong id="st-unused" style="color:var(--accent);">0</strong>
+              <strong id="st-unused" class="num" style="color:var(--accent);">0</strong>
             </div>
             <div class="status-box">
               <span>نشط حالياً</span>
-              <strong id="st-active" style="color:var(--ok-text);">0</strong>
+              <strong id="st-active" class="num" style="color:var(--ok-text);">0</strong>
             </div>
             <div class="status-box">
               <span>موقوف / مجمد</span>
-              <strong id="st-disabled" style="color:var(--neutral-text);">0</strong>
+              <strong id="st-disabled" class="num" style="color:var(--neutral-text);">0</strong>
             </div>
             <div class="status-box">
               <span>منتهي الصلاحية</span>
-              <strong id="st-exp-val" style="color:var(--err-text);">0</strong>
+              <strong id="st-exp-val" class="num" style="color:var(--err-text);">0</strong>
             </div>
             <div class="status-box">
               <span>منتهي الوقت</span>
-              <strong id="st-exp-up" style="color:var(--err-text);">0</strong>
+              <strong id="st-exp-up" class="num" style="color:var(--err-text);">0</strong>
             </div>
             <div class="status-box">
               <span>منتهي الكوتا</span>
-              <strong id="st-exp-quota" style="color:var(--err-text);">0</strong>
+              <strong id="st-exp-quota" class="num" style="color:var(--err-text);">0</strong>
             </div>
           </div>
 
@@ -169,10 +217,10 @@
             <div class="panel">
               <div class="panel-header">
                 <h2 class="panel-title">أحدث الجلسات الحية</h2>
-                <button class="btn btn-secondary btn-sm" onclick="switchView('sessions')">عرض الكل</button>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="switchView('sessions')">عرض الكل</button>
               </div>
               <div class="table-wrap">
-                <table>
+                <table class="responsive-cards">
                   <thead>
                     <tr>
                       <th>الكرت</th>
@@ -190,10 +238,10 @@
             <div class="panel">
               <div class="panel-header">
                 <h2 class="panel-title">أحدث محاولات المصادقة</h2>
-                <button class="btn btn-secondary btn-sm" onclick="switchView('logs')">السجل الكامل</button>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="switchView('logs')">السجل الكامل</button>
               </div>
               <div class="table-wrap">
-                <table>
+                <table class="responsive-cards">
                   <thead>
                     <tr>
                       <th>الكرت</th>
@@ -209,142 +257,652 @@
           </div>
         </section>
 
-        <!-- 2. الدفعات وتوليد الكروت -->
+        <!-- 2. الدفعات وتوليد الكروت والعروض الترويجية -->
         <section id="view-batches" class="view-panel">
-          <div class="panel">
-            <div class="panel-header">
-              <h2 class="panel-title">توليد دفعة كروت جديدة (مع طباعة فورية بدون استعلام ثانٍ)</h2>
+          <div class="split-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">توليد دفعة كروت (طباعة فورية بدون استعلام ثانٍ)</h2>
+                <button id="b-manage-promos-btn" type="button" class="btn btn-secondary btn-sm">إدارة العروض الترويجية</button>
+              </div>
+              <div class="panel-body">
+                <form id="batch-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
+                  <div class="field">
+                    <label for="b-profile">الباقة</label>
+                    <div class="input-with-btn">
+                      <select id="b-profile" required></select>
+                      <button id="b-quick-prof-btn" type="button" class="btn btn-secondary btn-plus" title="إضافة باقة سريعة">+</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="b-pos">نقطة البيع / البقالة (اختياري)</label>
+                    <div class="input-with-btn">
+                      <select id="b-pos"></select>
+                      <button id="b-quick-pos-btn" type="button" class="btn btn-secondary btn-plus" title="إضافة نقطة بيع">+</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="b-qty">الكمية (1 — 50,000)</label>
+                    <input id="b-qty" type="number" min="1" max="50000" value="40" required>
+                  </div>
+                  <div class="field">
+                    <label for="b-append-mode">وضع التسجيل</label>
+                    <select id="b-append-mode">
+                      <option value="new">تسجيل كدفعة جديدة</option>
+                      <option value="append">الإلحاق بدفعة سابقة برقمها</option>
+                    </select>
+                  </div>
+                  <div id="b-new-code-wrap" class="field">
+                    <label for="b-code">كود الدفعة (اختياري)</label>
+                    <input id="b-code" type="text" placeholder="يُنشأ تلقائياً إذا تُرك فارغاً">
+                  </div>
+                  <div id="b-append-wrap" class="field" style="display:none;">
+                    <label for="b-append-id">الدفعة السابقة المستهدفة</label>
+                    <select id="b-append-id"></select>
+                  </div>
+                  <div class="field">
+                    <label for="b-prefix">بادئة الكرت (Prefix)</label>
+                    <input id="b-prefix" type="text" class="mono" placeholder="مثال: QN-">
+                  </div>
+                  <div class="field">
+                    <label for="b-suffix">نهاية الكرت (Suffix)</label>
+                    <input id="b-suffix" type="text" class="mono" placeholder="اختياري">
+                  </div>
+                  <div class="field">
+                    <label for="b-ulen">طول اسم المستخدم</label>
+                    <input id="b-ulen" type="number" min="4" max="24" value="8">
+                  </div>
+                  <div class="field">
+                    <label for="b-charset">نمط اسم المستخدم</label>
+                    <select id="b-charset">
+                      <option value="upper">حروف كبيرة وأرقام واضحة</option>
+                      <option value="digits">أرقام فقط (0-9)</option>
+                      <option value="lower">حروف صغيرة وأرقام واضحة</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="b-pwmode">صيغة كلمة المرور</label>
+                    <select id="b-pwmode">
+                      <option value="none">بدون كلمة مرور (دخول بالكرت فقط)</option>
+                      <option value="same">مطابقة لاسم المستخدم</option>
+                      <option value="random">كلمة مرور عشوائية مستقلة</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="b-pwlen">طول / نمط كلمة المرور</label>
+                    <div class="input-with-btn">
+                      <input id="b-pwlen" type="number" min="4" max="24" value="6" style="max-width:75px;">
+                      <select id="b-pwcharset">
+                        <option value="digits">أرقام فقط</option>
+                        <option value="upper">مختلط كبير</option>
+                        <option value="lower">مختلط صغير</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="b-promo">العرض الترويجي (اختياري)</label>
+                    <select id="b-promo"></select>
+                  </div>
+                  <div class="field">
+                    <label for="b-template">قالب الطباعة</label>
+                    <div class="input-with-btn">
+                      <select id="b-template"></select>
+                      <button type="button" class="btn btn-secondary btn-plus" title="فتح استوديو القوالب" onclick="switchView('templates')">+</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="b-print-mode">خيار الطباعة الفورية</label>
+                    <select id="b-print-mode">
+                      <option value="template">الطباعة الافتراضية (القالب المحدد)</option>
+                      <option value="sequential">طباعة متسلسلة واحد تلو الآخر</option>
+                      <option value="single">طباعة كرت واحد فقط للمعاينة</option>
+                      <option value="fast_chunk">طباعة سريعة مجزأة للدفعات الضخمة (&gt; 5,000)</option>
+                      <option value="none">توليد وحفظ فقط بدون فتح الطباعة</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="b-note">ملاحظة الدفعة (تظهر في الهامش/السجل)</label>
+                    <input id="b-note" type="text" placeholder="اختياري">
+                  </div>
+                  <div class="field" style="grid-column:1 / -1;">
+                    <button type="submit" class="btn btn-primary">توليد الدفعة والطباعة الآن</button>
+                  </div>
+                </form>
+              </div>
             </div>
-            <div class="panel-body">
-              <form id="batch-form" class="form-grid">
-                <div class="field">
-                  <label for="b-profile">الباقة</label>
-                  <select id="b-profile" required></select>
-                </div>
-                <div class="field">
-                  <label for="b-qty">الكمية (1 — 50,000)</label>
-                  <input id="b-qty" type="number" min="1" max="50000" value="40" required>
-                </div>
-                <div class="field">
-                  <label for="b-prefix">بادئة اختيارية (Prefix)</label>
-                  <input id="b-prefix" type="text" placeholder="مثال: QN-">
-                </div>
-                <div class="field">
-                  <label for="b-ulen">طول اسم المستخدم</label>
-                  <input id="b-ulen" type="number" min="4" max="20" value="8">
-                </div>
-                <div class="field">
-                  <label for="b-charset">نوع الأحرف</label>
-                  <select id="b-charset">
-                    <option value="upper">حروف وأرقام واضحة (بدون 0/O/1/I)</option>
-                    <option value="digits">أرقام فقط (0-9)</option>
-                    <option value="lower">حروف صغيرة وأرقام واضحة</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="b-pwmode">كلمة المرور</label>
-                  <select id="b-pwmode">
-                    <option value="none">بدون كلمة مرور (دخول بالكرت فقط)</option>
-                    <option value="same">مطابقة لاسم المستخدم</option>
-                    <option value="random">كلمة مرور عشوائية مستقلة</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="b-pwlen">طول كلمة المرور (عند العشوائي)</label>
-                  <input id="b-pwlen" type="number" min="4" max="20" value="6">
-                </div>
-                <div class="field">
-                  <label for="b-print-mode">نوع الطباعة الفورية بعد التوليد</label>
-                  <select id="b-print-mode">
-                    <option value="template">استخدام القالب المحدد أدناه</option>
-                    <option value="a4">ورق A4 قياسي</option>
-                    <option value="thermal">طابعة حرارية 80mm</option>
-                    <option value="none">توليد وحفظ فقط بدون فتح الطباعة</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="b-template">قالب الطباعة المحفوظ</label>
-                  <select id="b-template"></select>
-                </div>
-                <div class="field" style="justify-content:flex-end;">
-                  <button type="submit" class="btn btn-primary">توليد الدفعة الآن</button>
-                </div>
-              </form>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">معاينة فورية لقالب الطباعة المختار</h2>
+                <span id="batch-preview-metrics" class="field-hint"></span>
+              </div>
+              <div class="panel-body">
+                <div id="batch-tpl-preview" class="designer-stage" style="min-height:240px;"></div>
+              </div>
             </div>
           </div>
 
-          <div class="panel">
-            <div class="panel-header">
-              <h2 class="panel-title">سجل الدفعات المولّدة</h2>
+          <div class="split-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">سجل الدفعات المولّدة</h2>
+              </div>
+              <div class="table-wrap">
+                <table class="responsive-cards">
+                  <thead>
+                    <tr>
+                      <th>الدفعة</th>
+                      <th>الباقة / النقطة</th>
+                      <th>الكمية</th>
+                      <th>جديد / نشط / منتهي</th>
+                      <th>طبعات</th>
+                      <th>الحالة</th>
+                      <th>إجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody id="batches-body"></tbody>
+                </table>
+              </div>
             </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>كود الدفعة</th>
-                    <th>الباقة</th>
-                    <th>الكمية</th>
-                    <th>جديد / نشط / منتهي</th>
-                    <th>الحالة</th>
-                    <th>إجراءات</th>
-                  </tr>
-                </thead>
-                <tbody id="batches-body"></tbody>
-              </table>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">آخر عمليات الطباعة</h2>
+              </div>
+              <div class="table-wrap">
+                <table class="responsive-cards">
+                  <thead>
+                    <tr>
+                      <th>الدفعة</th>
+                      <th>الباقة</th>
+                      <th>العدد</th>
+                      <th>الوضع</th>
+                      <th>التاريخ</th>
+                    </tr>
+                  </thead>
+                  <tbody id="print-logs-body"></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
 
-        <!-- 3. دليل الكروت -->
+        <!-- 3. استوديو تصميم القوالب المتقدم (3 أنماط + حراري 58/80mm) -->
+        <section id="view-templates" class="view-panel">
+          <div class="split-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">استوديو قوالب الطباعة</h2>
+                <div class="toolbar-group">
+                  <select id="tpl-select" class="control-input" style="width:auto;min-width:190px;"></select>
+                  <button id="tpl-new-btn" type="button" class="btn btn-secondary btn-sm">قالب جديد</button>
+                  <button id="tpl-del-btn" type="button" class="btn btn-danger btn-sm">حذف</button>
+                </div>
+              </div>
+              <div class="panel-body">
+                <form id="tpl-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
+                  <input type="hidden" id="tpl-id">
+                  <div class="field">
+                    <label for="tpl-name">اسم القالب</label>
+                    <input id="tpl-name" type="text" required>
+                  </div>
+                  <div class="field">
+                    <label for="tpl-type">نمط القالب</label>
+                    <select id="tpl-type">
+                      <option value="a4_scratch">نمط 1: كروت خدش / تصميم حر (Drag &amp; Drop)</option>
+                      <option value="a4_table">نمط 2: قالب جداول بيانات منظّم</option>
+                      <option value="a4_image_overlay">A4 بخلفية مخصصة + وجهين (متوافق)</option>
+                      <option value="a4_grid">شبكة A4 كلاسيكية</option>
+                      <option value="thermal_80">نمط 3: طابعة حرارية 80mm + QR</option>
+                      <option value="thermal_58">نمط 3: طابعة حرارية 58mm + QR</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="tpl-qr-tpl">صيغة رابط QR الأوفلاين</label>
+                    <input id="tpl-qr-tpl" type="text" class="mono" value="http://hotspot.local/login?username={username}&password={password}">
+                  </div>
+                  <div class="field">
+                    <label for="tpl-unit-currency">وحدة العملة المعروضة</label>
+                    <input id="tpl-unit-currency" type="text" value="RY" placeholder="مثال: RY أو ر.ي">
+                  </div>
+
+                  <!-- نمط الخدش / التصميم الحر -->
+                  <div id="tpl-scratch-controls" style="grid-column:1 / -1;border-top:1px solid var(--border);padding-top:14px;">
+                    <div id="tpl-a4-metrics" class="studio-metrics-pill" style="margin-bottom:12px;"></div>
+                    <div class="form-grid" style="grid-template-columns:repeat(3, 1fr);margin-bottom:12px;">
+                      <div class="field"><label for="tpl-w-mm">عرض الكرت (mm)</label><input id="tpl-w-mm" type="number" step="0.5" min="30" max="195" value="64"></div>
+                      <div class="field"><label for="tpl-h-mm">طول الكرت (mm)</label><input id="tpl-h-mm" type="number" step="0.5" min="22" max="140" value="42"></div>
+                      <div class="field"><label for="tpl-border-w">سماكة الإطار (px)</label><input id="tpl-border-w" type="number" min="0" max="8" value="1"></div>
+                      <div class="field"><label for="tpl-gap-x">هامش أفقي بين الكروت (mm)</label><input id="tpl-gap-x" type="number" step="0.5" min="0" max="20" value="3"></div>
+                      <div class="field"><label for="tpl-gap-y">هامش رأسي بين الكروت (mm)</label><input id="tpl-gap-y" type="number" step="0.5" min="0" max="20" value="3"></div>
+                      <div class="field"><label for="tpl-border-color">لون الإطار</label><input id="tpl-border-color" type="color" value="#0EA5E9" style="padding:3px;"></div>
+                      <div class="field"><label for="tpl-margin-side">هامش ورقة A4 جانبي (mm)</label><input id="tpl-margin-side" type="number" step="0.5" min="2" max="25" value="7"></div>
+                      <div class="field"><label for="tpl-margin-top">هامش ورقة A4 علوي (mm)</label><input id="tpl-margin-top" type="number" step="0.5" min="2" max="25" value="8"></div>
+                      <div class="field" style="justify-content:center;">
+                        <label class="check-row"><input id="tpl-show-border" type="checkbox" checked><span>إطار الكرت</span></label>
+                        <label class="check-row"><input id="tpl-cut-marks" type="checkbox" checked><span>خطوط القص</span></label>
+                      </div>
+                    </div>
+
+                    <div class="sub-card" style="margin-bottom:12px;">
+                      <div class="toolbar-group" style="margin-bottom:10px;">
+                        <label class="check-row"><input id="tpl-enable-bg" type="checkbox" checked><span>تفعيل خلفية الكرت</span></label>
+                        <label class="check-row"><input id="tpl-duplex" type="checkbox"><span>طباعة وجهين A4 (عكس الأعمدة للظهر)</span></label>
+                        <label class="check-row"><input id="tpl-show-unit" type="checkbox" checked><span>عرض الوحدة (RY / ساعة / GB)</span></label>
+                      </div>
+                      <div class="form-grid" style="grid-template-columns:repeat(3, 1fr);">
+                        <div class="field">
+                          <label>صورة الوجه الأمامي</label>
+                          <input id="tpl-front-file" type="file" accept="image/png,image/jpeg,image/webp">
+                          <div id="tpl-front-asset" class="asset-thumb-row"></div>
+                        </div>
+                        <div class="field">
+                          <label>صورة الوجه الخلفي (Duplex)</label>
+                          <input id="tpl-back-file" type="file" accept="image/png,image/jpeg,image/webp">
+                          <div id="tpl-back-asset" class="asset-thumb-row"></div>
+                        </div>
+                        <div class="field">
+                          <label>صورة الشعار (Logo)</label>
+                          <input id="tpl-logo-file" type="file" accept="image/png,image/jpeg,image/webp">
+                          <div id="tpl-logo-asset" class="asset-thumb-row"></div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>العنصر</th>
+                            <th>إظهار</th>
+                            <th>النص/العنوان</th>
+                            <th>عرض العنوان</th>
+                            <th>X%</th>
+                            <th>Y%</th>
+                            <th>حجم/أبعاد mm</th>
+                            <th>لون</th>
+                            <th>الخط / نمط</th>
+                          </tr>
+                        </thead>
+                        <tbody id="tpl-fields-body"></tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <!-- نمط الجداول -->
+                  <div id="tpl-table-controls" style="grid-column:1 / -1;border-top:1px solid var(--border);padding-top:14px;display:none;">
+                    <div id="tpl-table-metrics" class="studio-metrics-pill" style="margin-bottom:12px;"></div>
+                    <div class="form-grid" style="grid-template-columns:repeat(3, 1fr);margin-bottom:12px;">
+                      <div class="field"><label for="tc-cols">عدد الأعمدة</label><input id="tc-cols" type="number" min="1" max="6" value="4"></div>
+                      <div class="field"><label for="tc-manual-w">عرض الكرت يدوي (mm — 0 تلقائي)</label><input id="tc-manual-w" type="number" min="0" max="195" value="0"></div>
+                      <div class="field"><label for="tc-font-size">حجم الخط العام (px)</label><input id="tc-font-size" type="number" min="7" max="20" value="10"></div>
+                      <div class="field"><label for="tc-line-w">سماكة تقسيمات الجدول (px)</label><input id="tc-line-w" type="number" min="1" max="5" value="1"></div>
+                      <div class="field"><label for="tc-cell-pad">التباعد داخل الخلية (px)</label><input id="tc-cell-pad" type="number" min="1" max="12" value="3"></div>
+                      <div class="field"><label for="tc-border-color">لون الإطار</label><input id="tc-border-color" type="color" value="#0EA5E9" style="padding:3px;"></div>
+                      <div class="field" style="grid-column:1 / -1;">
+                        <div class="toolbar-group">
+                          <label class="check-row"><input id="tc-show-border" type="checkbox" checked><span>إطار الكرت</span></label>
+                          <label class="check-row"><input id="tc-split-en" type="checkbox" checked><span>تقسيمات وسط الكرت</span></label>
+                          <label class="check-row"><input id="tc-col-lines" type="checkbox" checked><span>تسطير الأعمدة</span></label>
+                          <label class="check-row"><input id="tc-row-lines" type="checkbox" checked><span>تسطير السطور</span></label>
+                          <label class="check-row"><input id="tc-show-label" type="checkbox" checked><span>عرض العنوان</span></label>
+                          <label class="check-row"><input id="tc-show-unit" type="checkbox" checked><span>عرض الوحدة (RY)</span></label>
+                          <label class="check-row"><input id="tc-cut-marks" type="checkbox" checked><span>خطوط القص</span></label>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>تفعيل</th>
+                            <th>الصف</th>
+                            <th>تسمية الصف</th>
+                            <th>قيمة النص الحر</th>
+                            <th>ترتيب</th>
+                          </tr>
+                        </thead>
+                        <tbody id="tc-rows-body"></tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <!-- نمط الحراري -->
+                  <div id="tpl-thermal-controls" style="grid-column:1 / -1;border-top:1px solid var(--border);padding-top:14px;display:none;">
+                    <div class="form-grid" style="grid-template-columns:1fr 1fr;">
+                      <div class="field"><label for="th-brand">عنوان الشبكة</label><input id="th-brand" type="text" value="شبكة القناص"></div>
+                      <div class="field"><label for="th-footer">تذييل الفاتورة</label><input id="th-footer" type="text" value="شكراً لاستخدامكم شبكتنا"></div>
+                      <div class="field" style="grid-column:1 / -1;">
+                        <div class="toolbar-group">
+                          <label class="check-row"><input id="th-show-qr" type="checkbox" checked><span>QR Code</span></label>
+                          <label class="check-row"><input id="th-show-pw" type="checkbox" checked><span>كلمة المرور</span></label>
+                          <label class="check-row"><input id="th-show-price" type="checkbox" checked><span>السعر</span></label>
+                          <label class="check-row"><input id="th-show-limits" type="checkbox" checked><span>الوقت والبيانات</span></label>
+                          <label class="check-row"><input id="th-show-serial" type="checkbox" checked><span>التسلسل</span></label>
+                          <label class="check-row"><input id="th-show-pos" type="checkbox" checked><span>نقطة البيع</span></label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- ترقيم الصفحة وملاحظة الورقة A4 -->
+                  <div id="tpl-page-meta-controls" class="sub-card" style="grid-column:1 / -1;">
+                    <strong style="display:block;font-size:13px;margin-bottom:8px;">ترقيم الصفحة والملاحظة على مستوى ورقة A4</strong>
+                    <div class="form-grid" style="grid-template-columns:repeat(4, 1fr);">
+                      <div class="field"><label class="check-row"><input id="tpl-pnum-show" type="checkbox" checked><span>ترقيم الصفحة</span></label></div>
+                      <div class="field"><label for="tpl-pnum-x">X%</label><input id="tpl-pnum-x" type="number" min="0" max="100" value="50"></div>
+                      <div class="field"><label for="tpl-pnum-y">Y%</label><input id="tpl-pnum-y" type="number" min="0" max="100" value="97"></div>
+                      <div class="field"><label for="tpl-pnum-size">الخط px</label><input id="tpl-pnum-size" type="number" min="7" max="20" value="9"></div>
+                      <div class="field"><label class="check-row"><input id="tpl-pnote-show" type="checkbox" checked><span>ملاحظة الصفحة</span></label></div>
+                      <div class="field"><label for="tpl-pnote-mode">النوع</label><select id="tpl-pnote-mode"><option value="batch_pos_date">تلقائي: الدفعة + النقطة + التاريخ</option><option value="custom">نص مخصص</option></select></div>
+                      <div class="field"><label for="tpl-pnote-text">النص المخصص</label><input id="tpl-pnote-text" type="text" placeholder="ملاحظة أسفل/أعلى الورقة"></div>
+                      <div class="field"><label>X% / Y% / الخط</label><div class="input-with-btn"><input id="tpl-pnote-x" type="number" value="18"><input id="tpl-pnote-y" type="number" value="4"><input id="tpl-pnote-size" type="number" value="9"></div></div>
+                    </div>
+                  </div>
+
+                  <div class="field" style="grid-column:1 / -1;">
+                    <button type="submit" class="btn btn-primary">حفظ القالب</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">المعاينة التفاعلية الحية (اسحب العناصر بالماوس)</h2>
+                <button id="tpl-flip-side-btn" type="button" class="btn btn-secondary btn-sm">تبديل الوجه (أمام / خلف)</button>
+              </div>
+              <div class="panel-body">
+                <div id="tpl-live-stage" class="designer-stage"></div>
+                <p class="field-hint" style="margin-top:8px;">يمكنك سحب أي عنصر مباشرة داخل الكرت بالماوس أو اللمس لتحريك موقعه بدقة.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. إدارة الكروت (5 تبويبات + Pagination حقيقي + فرز + تفاصيل) -->
         <section id="view-vouchers" class="view-panel">
-          <div class="panel">
+          <div class="tab-strip">
+            <button type="button" class="tab-btn active" data-vtab="all">جميع الكروت</button>
+            <button type="button" class="tab-btn" data-vtab="archived">الأرشيف / المعلقة</button>
+            <button type="button" class="tab-btn" data-vtab="batches">دفعات الكروت</button>
+            <button type="button" class="tab-btn" data-vtab="expired">الكروت المنتهية</button>
+            <button type="button" class="tab-btn" data-vtab="sessions">الجلسات النشطة</button>
+          </div>
+
+          <!-- شاشة جدول الكروت (تُستخدم لتبويبات: جميع / أرشيف / منتهية) -->
+          <div id="vtab-table-wrap" class="panel">
             <div class="panel-header">
-              <h2 class="panel-title">البحث وإدارة الكروت</h2>
+              <h2 class="panel-title" id="vtab-heading">جميع الكروت</h2>
               <div class="toolbar-group">
-                <input id="v-search" type="text" placeholder="ابحث برمز الكرت..." style="padding:7px 10px;border:1px solid var(--border-strong);border-radius:4px;">
-                <select id="v-status" style="padding:7px 10px;border:1px solid var(--border-strong);border-radius:4px;">
+                <input id="v-search" type="text" class="control-input" placeholder="بحث (الاسم / التسلسل / المرور / الماك / الدفعة)..." style="width:240px;">
+                <select id="v-status" class="control-input" style="width:auto;">
                   <option value="all">كل الحالات</option>
-                  <option value="unused">جديد (unused)</option>
-                  <option value="active">نشط (active)</option>
-                  <option value="disabled">موقوف (disabled)</option>
+                  <option value="unused">جديد</option>
+                  <option value="active">نشط</option>
+                  <option value="disabled">موقوف</option>
                   <option value="expired_validity">منتهي الصلاحية</option>
                   <option value="expired_uptime">منتهي الوقت</option>
                   <option value="expired_quota">منتهي الكوتا</option>
                 </select>
-                <button id="v-search-btn" class="btn btn-primary btn-sm">بحث</button>
-                <button id="v-new-btn" class="btn btn-secondary btn-sm">+ كرت فردي</button>
-                <button id="v-cleanup-btn" class="btn btn-danger btn-sm">تنظيف ذكي مفلتر</button>
+                <select id="v-filter-profile" class="control-input" style="width:auto;"></select>
+                <select id="v-filter-batch" class="control-input" style="width:auto;"></select>
+                <select id="v-filter-pos" class="control-input" style="width:auto;"></select>
+                <select id="v-sort-by" class="control-input" style="width:auto;">
+                  <option value="id">الافتراضي</option>
+                  <option value="serial_no">الرقم التسلسلي</option>
+                  <option value="created_at">تاريخ الإنشاء</option>
+                  <option value="last_login_at">آخر دخول</option>
+                </select>
+                <select id="v-sort-dir" class="control-input" style="width:auto;">
+                  <option value="desc">تنازلي</option>
+                  <option value="asc">تصاعدي</option>
+                </select>
+                <button id="v-search-btn" type="button" class="btn btn-primary btn-sm">تطبيق</button>
+                <button id="v-new-btn" type="button" class="btn btn-secondary btn-sm">+ كرت فردي</button>
+                <button id="v-cleanup-btn" type="button" class="btn btn-danger btn-sm">الصيانة والتنظيف</button>
               </div>
             </div>
+
+            <div id="v-bulk-bar" class="bulk-action-bar">
+              <strong id="v-selected-count" class="num">0 محدد</strong>
+              <div class="toolbar-group">
+                <button id="v-bulk-arch" type="button" class="btn btn-secondary btn-sm">نقل للأرشيف</button>
+                <button id="v-bulk-unarch" type="button" class="btn btn-secondary btn-sm">استعادة من الأرشيف</button>
+                <button id="v-bulk-del" type="button" class="btn btn-danger btn-sm">حذف المحدد</button>
+              </div>
+            </div>
+
             <div class="table-wrap">
-              <table>
+              <table class="responsive-cards">
                 <thead>
                   <tr>
-                    <th>الكرت</th>
-                    <th>الباقة</th>
-                    <th>الدفعة</th>
+                    <th style="width:36px;"><input id="v-check-all" type="checkbox"></th>
                     <th>الحالة</th>
-                    <th>الوقت المستهلك</th>
-                    <th>البيانات المستهلكة</th>
-                    <th>الماك المقيد</th>
+                    <th>اسم المستخدم</th>
+                    <th>الباقة</th>
+                    <th>التسلسل</th>
+                    <th>كلمة المرور</th>
+                    <th>الوقت (مستخدم / متبقي)</th>
+                    <th>البيانات (مستخدم / متبقي)</th>
+                    <th>نقطة البيع</th>
+                    <th>MAC</th>
                     <th>إجراءات</th>
                   </tr>
                 </thead>
                 <tbody id="vouchers-body"></tbody>
               </table>
             </div>
+
+            <div class="pagination-bar">
+              <div class="toolbar-group">
+                <span style="font-size:12.5px;color:var(--ink-secondary);">عدد الصفوف:</span>
+                <select id="v-page-size" class="control-input" style="width:88px;min-height:34px;padding:4px 8px;">
+                  <option value="50">50</option>
+                  <option value="100" selected>100</option>
+                  <option value="500">500</option>
+                  <option value="1000">1000</option>
+                </select>
+                <span id="v-total-info" class="field-hint num">الإجمالي: 0</span>
+              </div>
+              <div class="toolbar-group">
+                <button id="v-pg-first" type="button" class="btn btn-secondary btn-sm">الأول</button>
+                <button id="v-pg-prev" type="button" class="btn btn-secondary btn-sm">السابق</button>
+                <span id="v-pg-label" class="num" style="font-size:12.5px;padding:0 6px;">1 / 1</span>
+                <button id="v-pg-next" type="button" class="btn btn-secondary btn-sm">التالي</button>
+                <button id="v-pg-last" type="button" class="btn btn-secondary btn-sm">الأخير</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- تبويب دفعات الكروت داخل إدارة الكروت -->
+          <div id="vtab-batches-wrap" class="panel" style="display:none;">
+            <div class="panel-header">
+              <h2 class="panel-title">إدارة دفعات الكروت والأرشفة</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="responsive-cards">
+                <thead>
+                  <tr>
+                    <th>الدفعة</th>
+                    <th>الباقة / النقطة</th>
+                    <th>الكمية</th>
+                    <th>جديد / نشط / منتهي</th>
+                    <th>طبعات</th>
+                    <th>الحالة</th>
+                    <th>إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody id="vtab-batches-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- تبويب الجلسات النشطة داخل إدارة الكروت -->
+          <div id="vtab-sessions-wrap" class="panel" style="display:none;">
+            <div class="panel-header">
+              <h2 class="panel-title">الجلسات النشطة الآن</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="responsive-cards">
+                <thead>
+                  <tr>
+                    <th>الكرت</th>
+                    <th>الراوتر</th>
+                    <th>IP العميل</th>
+                    <th>MAC</th>
+                    <th>المدة</th>
+                    <th>التحميل / الرفع</th>
+                    <th>إجراء</th>
+                  </tr>
+                </thead>
+                <tbody id="vtab-sessions-body"></tbody>
+              </table>
+            </div>
           </div>
         </section>
 
-        <!-- 4. المتصلون الآن -->
+        <!-- 5. المستورد الشامل (UM v6/v7 + Excel/CSV/TXT) -->
+        <section id="view-importer" class="view-panel">
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">استيراد الكروت (MikroTik User Manager + Excel / CSV / TXT)</h2>
+            </div>
+            <div class="panel-body">
+              <div class="tab-strip">
+                <button type="button" class="tab-btn active" data-imp-tab="um7-sqlite">RouterOS v7 (um5.sqlite)</button>
+                <button type="button" class="tab-btn" data-imp-tab="um7-csv">RouterOS v7 (سكربت/CSV)</button>
+                <button type="button" class="tab-btn" data-imp-tab="um6-csv">RouterOS v6 (print detail / CSV)</button>
+                <button type="button" class="tab-btn" data-imp-tab="flexible">ملف Excel / CSV / TXT مرن</button>
+              </div>
+
+              <div class="form-grid" style="margin-bottom:14px;">
+                <div class="field">
+                  <label for="imp-default-prof">الباقة الافتراضية</label>
+                  <input id="imp-default-prof" type="text" value="UM-Imported">
+                </div>
+                <div class="field">
+                  <label for="imp-dup-policy">عند التكرار</label>
+                  <select id="imp-dup-policy">
+                    <option value="skip">تخطي المكرر</option>
+                    <option value="update">تحديث البيانات والرصيد</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="imp-pos">نقطة البيع (اختياري)</label>
+                  <select id="imp-pos"></select>
+                </div>
+                <div class="field">
+                  <label for="imp-tpl">قالب الطباعة (اختياري)</label>
+                  <select id="imp-tpl"></select>
+                </div>
+                <div class="field">
+                  <label for="imp-append-batch">إلحاق بدفعة سابقة (أو جديد)</label>
+                  <select id="imp-append-batch"></select>
+                </div>
+                <div class="field">
+                  <label for="imp-batch-code">كود الدفعة الجديدة (إن وجد)</label>
+                  <input id="imp-batch-code" type="text" placeholder="تلقائي إذا تُرك فارغاً">
+                </div>
+                <div class="field">
+                  <label for="imp-shared">أجهزة مشتركة للباقات الجديدة</label>
+                  <input id="imp-shared" type="number" min="1" value="1">
+                </div>
+                <div class="field" style="justify-content:flex-end;">
+                  <label class="check-row"><input id="imp-lockmac" type="checkbox"><span>قفل الكروت المستوردة بأول MAC</span></label>
+                </div>
+              </div>
+
+              <div id="imp-sqlite-box" class="field" style="margin-bottom:14px;">
+                <label for="imp-sqlite-file">اختر ملف قاعدة بيانات User Manager v7 (`um5.sqlite`)</label>
+                <input id="imp-sqlite-file" type="file" accept=".sqlite,.db,.sqlite3">
+              </div>
+
+              <div id="imp-text-box" style="display:none;">
+                <div class="field" style="margin-bottom:10px;">
+                  <label for="imp-file-csv">رفع ملف (um6_users.txt / CSV / TXT) أو لصق المحتوى أدناه</label>
+                  <input id="imp-file-csv" type="file" accept=".csv,.txt">
+                </div>
+                <div class="field" style="margin-bottom:12px;">
+                  <label for="imp-text-area">محتوى التصدير (مخرجات print detail أو CSV أو دمج um6_limits + um6_profiles + um6_users)</label>
+                  <textarea id="imp-text-area" rows="6" class="mono"></textarea>
+                </div>
+                <div class="panel" style="margin-bottom:12px;">
+                  <div class="panel-header">
+                    <strong style="font-size:13px;">سكربت التصدير الآمن للتيرمنال في المايكروتيك</strong>
+                    <button id="imp-copy-script" type="button" class="btn btn-secondary btn-sm">نسخ السكربت</button>
+                  </div>
+                  <pre id="imp-script-box" class="code-box" style="max-height:200px;overflow:auto;"></pre>
+                </div>
+              </div>
+
+              <div id="imp-flex-box" style="display:none;">
+                <div class="form-grid" style="margin-bottom:12px;">
+                  <div class="field">
+                    <label for="flex-file">اختر ملف Excel (.xlsx/.xls/.ods) أو CSV/TXT</label>
+                    <input id="flex-file" type="file" accept=".xlsx,.xls,.xlsm,.ods,.csv,.txt,.tsv">
+                  </div>
+                  <div class="field">
+                    <label for="flex-sheet">ورقة العمل (Excel)</label>
+                    <select id="flex-sheet"></select>
+                  </div>
+                  <div class="field">
+                    <label for="flex-delim">الفاصل (CSV / TXT)</label>
+                    <select id="flex-delim">
+                      <option value="">كشف تلقائي</option>
+                      <option value=",">فاصلة (,)</option>
+                      <option value=";">فاصلة منقوطة (;)</option>
+                      <option value="tab">Tab (\t)</option>
+                      <option value="|">خط عمودي (|)</option>
+                      <option value="space">مسافة</option>
+                    </select>
+                  </div>
+                  <div class="field" style="justify-content:flex-end;">
+                    <label class="check-row"><input id="flex-header" type="checkbox" checked><span>السطر الأول عناوين أعمدة</span></label>
+                  </div>
+                </div>
+                <div id="flex-mapping-wrap" class="sub-card" style="display:none;margin-bottom:12px;">
+                  <strong style="display:block;font-size:13px;margin-bottom:10px;">تحديد ترتيب الأعمدة في الملف</strong>
+                  <div class="form-grid" style="grid-template-columns:repeat(auto-fit, minmax(170px, 1fr));">
+                    <div class="field"><label for="map-user">عمود اسم المستخدم *</label><select id="map-user"></select></div>
+                    <div class="field"><label for="map-pass">عمود كلمة المرور</label><select id="map-pass"></select></div>
+                    <div class="field"><label for="map-prof">عمود الباقة</label><select id="map-prof"></select></div>
+                    <div class="field"><label for="map-up">الوقت المستخدم</label><select id="map-up"></select></div>
+                    <div class="field"><label for="map-dl">التحميل المستخدم</label><select id="map-dl"></select></div>
+                    <div class="field"><label for="map-ul">الرفع المستخدم</label><select id="map-ul"></select></div>
+                    <div class="field"><label for="map-mac">MAC المقيد</label><select id="map-mac"></select></div>
+                    <div class="field"><label for="map-status">الحالة</label><select id="map-status"></select></div>
+                    <div class="field"><label for="map-cmt">ملاحظة</label><select id="map-cmt"></select></div>
+                  </div>
+                  <div id="flex-inspect-table" class="table-wrap" style="margin-top:10px;"></div>
+                </div>
+              </div>
+
+              <div class="toolbar-group">
+                <button id="imp-dry-run-btn" type="button" class="btn btn-secondary">معاينة قبل الحفظ (Dry-Run)</button>
+                <button id="imp-exec-btn" type="button" class="btn btn-primary" disabled>تنفيذ الاستيراد النهائي</button>
+                <button id="imp-print-after-btn" type="button" class="btn btn-secondary" style="display:none;">طباعة الكروت المستوردة الآن</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="imp-preview-panel" class="panel" style="display:none;">
+            <div class="panel-header">
+              <h2 class="panel-title">نتيجة المعاينة والتقرير (Dry-Run)</h2>
+            </div>
+            <div class="panel-body" id="imp-preview-body"></div>
+          </div>
+        </section>
+
+        <!-- 6. المتصلون الآن -->
         <section id="view-sessions" class="view-panel">
           <div class="panel">
             <div class="panel-header">
               <h2 class="panel-title">الجلسات النشطة في الذاكرة الحية</h2>
-              <span class="field-hint">الفصل اللحظي يرسل Disconnect-Request إلى المايكروتيك عبر المنفذ 3799</span>
+              <span class="field-hint">الفصل يرسل Disconnect-Request عبر المنفذ 3799</span>
             </div>
             <div class="table-wrap">
-              <table>
+              <table class="responsive-cards">
                 <thead>
                   <tr>
                     <th>الكرت</th>
@@ -362,70 +920,133 @@
           </div>
         </section>
 
-        <!-- 5. الباقات والبروفايلات -->
+        <!-- 7. الباقات والبروفايلات (الترقية الكاملة) -->
         <section id="view-profiles" class="view-panel">
           <div class="panel">
             <div class="panel-header">
-              <h2 class="panel-title">إنشاء أو تعديل باقة (Profile)</h2>
+              <h2 class="panel-title">إنشاء / تعديل باقة (Profile)</h2>
               <button id="p-reset-btn" type="button" class="btn btn-secondary btn-sm">تفريغ النموذج</button>
             </div>
             <div class="panel-body">
               <form id="profile-form" class="form-grid">
                 <input type="hidden" id="p-id">
                 <div class="field">
-                  <label for="p-name">اسم الباقة في النظام</label>
-                  <input id="p-name" type="text" required placeholder="مثال: باقة 1000 ريال - 4 ساعات">
+                  <label for="p-name">اسم الباقة في النظام *</label>
+                  <input id="p-name" type="text" required placeholder="مثال: باقة 100 ريال - ساعتين">
                 </div>
                 <div class="field">
-                  <label for="p-group">Mikrotik-Group (اسم البروفايل بالمايكروتيك)</label>
+                  <label for="p-group">Mikrotik-Group *</label>
                   <input id="p-group" type="text" required placeholder="مثال: hotspot-2m">
-                  <span class="field-hint">السرعات والـ Free Zone تُدار داخل المايكروتيك</span>
                 </div>
                 <div class="field">
-                  <label for="p-price">السعر</label>
-                  <input id="p-price" type="number" step="0.01" min="0" value="0">
+                  <label for="p-acct-price">السعر المحاسبي (للنظام والجرد)</label>
+                  <input id="p-acct-price" type="number" step="0.01" min="0" value="0">
                 </div>
                 <div class="field">
-                  <label for="p-val-hours">الصلاحية الزمنية (بالساعات — 0 غير محدود)</label>
+                  <label for="p-printed-price">السعر المطبوع على الكرت (للزبون)</label>
+                  <input id="p-printed-price" type="number" step="0.01" min="0" value="0">
+                </div>
+                <div class="field">
+                  <label for="p-comm-val">عمولة الباقة</label>
+                  <div class="input-with-btn">
+                    <input id="p-comm-val" type="number" step="0.01" min="0" value="0">
+                    <select id="p-comm-mode" style="max-width:110px;">
+                      <option value="percent">نسبة %</option>
+                      <option value="fixed">مبلغ ثابت</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="p-default-tpl">قالب الطباعة الافتراضي للباقة</label>
+                  <select id="p-default-tpl"></select>
+                </div>
+                <div class="field">
+                  <label for="p-val-hours">الصلاحية الزمنية (ساعات — 0 مفتوح)</label>
                   <input id="p-val-hours" type="number" min="0" value="24">
                 </div>
                 <div class="field">
-                  <label for="p-val-mode">بداية احتساب الصلاحية</label>
+                  <label for="p-val-mode">بداية الصلاحية</label>
                   <select id="p-val-mode">
-                    <option value="first_auth">من أول دخول (first_auth)</option>
-                    <option value="created">من وقت إنشاء الكرت (created)</option>
+                    <option value="first_auth">من أول دخول</option>
+                    <option value="created">من تاريخ الإنشاء</option>
                   </select>
                 </div>
                 <div class="field">
-                  <label for="p-up-mins">حد الاستخدام الفعلي (بالدقائق — 0 غير محدود)</label>
-                  <input id="p-up-mins" type="number" min="0" value="240">
+                  <label for="p-up-mins">الوقت المسموح (دقائق — 0 مفتوح)</label>
+                  <input id="p-up-mins" type="number" min="0" value="120">
                 </div>
                 <div class="field">
-                  <label for="p-quota-mb">حد البيانات (بالميجابايت MB — 0 غير محدود)</label>
+                  <label for="p-quota-mb">حد البيانات (MB — 0 مفتوح)</label>
                   <input id="p-quota-mb" type="number" min="0" value="0">
                 </div>
                 <div class="field">
-                  <label for="p-shared">عدد الأجهزة المسموحة (shared_users)</label>
-                  <input id="p-shared" type="number" min="0" value="1">
+                  <label for="p-shared">الأجهزة المتزامنة (shared_users)</label>
+                  <input id="p-shared" type="number" min="1" value="1">
                 </div>
                 <div class="field">
-                  <label for="p-rate">تجاوز سرعة اختياري (Mikrotik-Rate-Limit)</label>
-                  <input id="p-rate" type="text" placeholder="اتركه فارغاً لاستخدام سرعة المايكروتيك">
+                  <label>سرعة التنزيل الاختيارية (Download)</label>
+                  <div class="input-with-btn">
+                    <input id="p-down-val" type="number" min="0" value="0" placeholder="0 = افتراضي">
+                    <select id="p-down-unit" style="max-width:105px;">
+                      <option value="mbps">Mbps</option>
+                      <option value="kbps">Kbps</option>
+                    </select>
+                  </div>
                 </div>
                 <div class="field">
-                  <label for="p-addrlist">Address-List اختياري</label>
-                  <input id="p-addrlist" type="text" placeholder="اختياري">
+                  <label>سرعة الرفع الاختيارية (Upload)</label>
+                  <div class="input-with-btn">
+                    <input id="p-up-val" type="number" min="0" value="0" placeholder="0 = افتراضي">
+                    <select id="p-up-unit" style="max-width:105px;">
+                      <option value="mbps">Mbps</option>
+                      <option value="kbps">Kbps</option>
+                    </select>
+                  </div>
                 </div>
-                <div class="field" style="grid-column:span 2;">
-                  <label class="check-row">
-                    <input id="p-kick" type="checkbox">
-                    <span>طرد أقدم جلسة تلقائياً عند تجاوز عدد الأجهزة (kick_oldest_on_limit عبر PoD)</span>
-                  </label>
-                  <label class="check-row">
-                    <input id="p-lockmac" type="checkbox">
-                    <span>قفل الكرت على أول MAC عند تسجيل الدخول (معطّل افتراضياً)</span>
-                  </label>
+                <div class="field">
+                  <label for="p-rate">صيغة Mikrotik-Rate-Limit مخصصة (اختياري)</label>
+                  <input id="p-rate" type="text" class="mono" placeholder="مثال: 512k/2M">
                 </div>
+                <div class="field">
+                  <label for="p-addrlist">Address-List (اختياري)</label>
+                  <input id="p-addrlist" type="text" class="mono" placeholder="اختياري">
+                </div>
+
+                <!-- الفترة الزمنية للباقة -->
+                <div class="sub-card" style="grid-column:1 / -1;">
+                  <div class="toolbar-group" style="justify-content:space-between;margin-bottom:8px;">
+                    <label class="check-row"><input id="p-tw-enabled" type="checkbox"><span>تفعيل الفترة الزمنية المسموحة للباقة (حسب التوقيت المحلي)</span></label>
+                    <div class="toolbar-group">
+                      <label for="p-tw-start" style="font-size:12px;">من:</label>
+                      <input id="p-tw-start" type="time" value="08:00" class="control-input" style="width:120px;min-height:34px;">
+                      <label for="p-tw-end" style="font-size:12px;">إلى:</label>
+                      <input id="p-tw-end" type="time" value="23:00" class="control-input" style="width:120px;min-height:34px;">
+                    </div>
+                  </div>
+                  <div id="p-tw-days" class="day-chips">
+                    <span class="day-chip active" data-day="sat">السبت</span>
+                    <span class="day-chip active" data-day="sun">الأحد</span>
+                    <span class="day-chip active" data-day="mon">الاثنين</span>
+                    <span class="day-chip active" data-day="tue">الثلاثاء</span>
+                    <span class="day-chip active" data-day="wed">الأربعاء</span>
+                    <span class="day-chip active" data-day="thu">الخميس</span>
+                    <span class="day-chip active" data-day="fri">الجمعة</span>
+                  </div>
+                </div>
+
+                <!-- تنبيهات المخزون وقفل الماك -->
+                <div class="sub-card" style="grid-column:1 / -1;">
+                  <div class="form-grid" style="grid-template-columns:1fr 140px 140px;">
+                    <div>
+                      <label class="check-row"><input id="p-stock-en" type="checkbox"><span>تفعيل تنبيهات نفاد مخزون الباقة</span></label>
+                      <label class="check-row"><input id="p-kick" type="checkbox"><span>طرد أقدم جلسة عند تجاوز حد الأجهزة (PoD)</span></label>
+                      <label class="check-row"><input id="p-lockmac" type="checkbox"><span>قفل الكرت على أول MAC عند الدخول</span></label>
+                    </div>
+                    <div class="field"><label for="p-stock-warn">تنبيه الاقتراب (%)</label><input id="p-stock-warn" type="number" min="1" max="100" value="70"></div>
+                    <div class="field"><label for="p-stock-crit">تنبيه الانتهاء (%)</label><input id="p-stock-crit" type="number" min="1" max="100" value="95"></div>
+                  </div>
+                </div>
+
                 <div class="field" style="justify-content:flex-end;">
                   <button type="submit" class="btn btn-primary">حفظ الباقة</button>
                 </div>
@@ -438,14 +1059,15 @@
               <h2 class="panel-title">الباقات المعرّفة</h2>
             </div>
             <div class="table-wrap">
-              <table>
+              <table class="responsive-cards">
                 <thead>
                   <tr>
-                    <th>الاسم</th>
-                    <th>Mikrotik-Group</th>
-                    <th>السعر</th>
+                    <th>الباقة</th>
+                    <th>المجموعة / السرعة</th>
+                    <th>المحاسبي / المطبوع</th>
                     <th>الصلاحية / الوقت / الكوتا</th>
-                    <th>المشاركة / قفل MAC</th>
+                    <th>الكروت المرتبطة</th>
+                    <th>المزايا</th>
                     <th>إجراءات</th>
                   </tr>
                 </thead>
@@ -455,7 +1077,75 @@
           </div>
         </section>
 
-        <!-- 6. الراوترات والقطاعات -->
+        <!-- 8. نقاط البيع والموزعون (POS) -->
+        <section id="view-pos" class="view-panel">
+          <div class="split-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">إضافة / تعديل نقطة بيع أو موزع</h2>
+                <button id="pos-reset-btn" type="button" class="btn btn-secondary btn-sm">جديد</button>
+              </div>
+              <div class="panel-body">
+                <form id="pos-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
+                  <input type="hidden" id="pos-id">
+                  <div class="field"><label for="pos-name">اسم النقطة *</label><input id="pos-name" type="text" required placeholder="مثال: بقالة الأمل"></div>
+                  <div class="field"><label for="pos-code">رقم النقطة (Code)</label><input id="pos-code" type="text" class="mono" placeholder="POS-01"></div>
+                  <div class="field">
+                    <label for="pos-type">النوع</label>
+                    <select id="pos-type">
+                      <option value="pos">نقطة بيع / بقالة</option>
+                      <option value="reseller">موزع</option>
+                      <option value="main_cash">الصندوق الأساسي</option>
+                      <option value="wallet">محفظة إلكترونية (جيب/جوالي)</option>
+                    </select>
+                  </div>
+                  <div class="field"><label for="pos-phone">الهاتف</label><input id="pos-phone" type="text" class="mono"></div>
+                  <div class="field"><label for="pos-loc">العنوان / الموقع</label><input id="pos-loc" type="text"></div>
+                  <div class="field">
+                    <label for="pos-comm">العمولة</label>
+                    <div class="input-with-btn">
+                      <input id="pos-comm" type="number" step="0.01" min="0" value="0">
+                      <select id="pos-comm-mode" style="max-width:105px;"><option value="percent">%</option><option value="fixed">ثابت</option></select>
+                    </div>
+                  </div>
+                  <div class="field"><label for="pos-prefix">بادئة كروت النقطة (Prefix)</label><input id="pos-prefix" type="text" class="mono" placeholder="تُطبّق تلقائياً بالدفعة"></div>
+                  <div class="field"><label for="pos-suffix">نهاية كروت النقطة (Suffix)</label><input id="pos-suffix" type="text" class="mono"></div>
+                  <div class="field" style="grid-column:1 / -1;"><label for="pos-notes">ملاحظات</label><input id="pos-notes" type="text"></div>
+                  <div class="field" style="grid-column:1 / -1;">
+                    <div class="toolbar-group">
+                      <label class="check-row"><input id="pos-alerts" type="checkbox" checked><span>تفعيل التنبيهات لهذه النقطة</span></label>
+                      <label class="check-row"><input id="pos-active" type="checkbox" checked><span>النقطة نشطة</span></label>
+                    </div>
+                  </div>
+                  <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">حفظ نقطة البيع</button></div>
+                </form>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">نقاط البيع المسجلة</h2>
+              </div>
+              <div class="table-wrap">
+                <table class="responsive-cards">
+                  <thead>
+                    <tr>
+                      <th>الرقم</th>
+                      <th>الاسم / النوع</th>
+                      <th>العمولة</th>
+                      <th>بادئة / نهاية</th>
+                      <th>الحالة</th>
+                      <th>إجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pos-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 9. الراوترات والقطاعات -->
         <section id="view-nas" class="view-panel">
           <div class="split-grid">
             <div class="panel">
@@ -466,87 +1156,34 @@
               <div class="panel-body">
                 <form id="nas-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
                   <input type="hidden" id="n-id">
-                  <div class="field">
-                    <label for="n-name">اسم الراوتر</label>
-                    <input id="n-name" type="text" required placeholder="مثال: برج الشمال">
+                  <div class="field"><label for="n-name">اسم الراوتر</label><input id="n-name" type="text" required></div>
+                  <div class="field"><label for="n-ip">عنوان IP</label><input id="n-ip" type="text" class="mono" required></div>
+                  <div class="field"><label for="n-secret">المفتاح السري (Secret)</label><input id="n-secret" type="text" class="mono"></div>
+                  <div class="field"><label for="n-ros">RouterOS</label><select id="n-ros"><option value="v7">v7</option><option value="v6">v6</option></select></div>
+                  <div class="field"><label for="n-coa">منفذ CoA / PoD</label><input id="n-coa" type="number" value="3799"></div>
+                  <div class="field"><label for="n-ident">NAS-Identifier</label><input id="n-ident" type="text"></div>
+                  <div class="field" style="grid-column:1 / -1;">
+                    <label class="check-row"><input id="n-msgauth" type="checkbox"><span>إلزام Message-Authenticator (RouterOS v7.15+)</span></label>
+                    <label class="check-row"><input id="n-active" type="checkbox" checked><span>تفعيل الراوتر</span></label>
                   </div>
-                  <div class="field">
-                    <label for="n-ip">عنوان IP للراوتر</label>
-                    <input id="n-ip" type="text" class="mono" required placeholder="172.16.0.1">
-                  </div>
-                  <div class="field">
-                    <label for="n-secret">المفتاح السري (RADIUS Secret)</label>
-                    <input id="n-secret" type="text" class="mono" placeholder="اتركه فارغاً عند التعديل للإبقاء">
-                  </div>
-                  <div class="field">
-                    <label for="n-ros">إصدار RouterOS</label>
-                    <select id="n-ros">
-                      <option value="v7">RouterOS v7</option>
-                      <option value="v6">RouterOS v6</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="n-coa">منفذ CoA / PoD</label>
-                    <input id="n-coa" type="number" value="3799">
-                  </div>
-                  <div class="field">
-                    <label for="n-ident">NAS-Identifier (اختياري)</label>
-                    <input id="n-ident" type="text" placeholder="اختياري">
-                  </div>
-                  <div class="field" style="grid-column:span 2;">
-                    <label class="check-row">
-                      <input id="n-msgauth" type="checkbox">
-                      <span>إلزام Message-Authenticator (موصى به لـ RouterOS v7.15+؛ عطّله لـ v6)</span>
-                    </label>
-                    <label class="check-row">
-                      <input id="n-active" type="checkbox" checked>
-                      <span>تفعيل الراوتر لاستقبال المصادقة</span>
-                    </label>
-                  </div>
-                  <div class="field">
-                    <button type="submit" class="btn btn-primary">حفظ الراوتر</button>
-                  </div>
+                  <div class="field"><button type="submit" class="btn btn-primary">حفظ الراوتر</button></div>
                 </form>
               </div>
             </div>
 
             <div class="panel">
-              <div class="panel-header">
-                <h2 class="panel-title">خريطة القطاعات / الأكسسات (اختيارية من RADIUS)</h2>
-              </div>
+              <div class="panel-header"><h2 class="panel-title">القطاعات / الأكسسات</h2></div>
               <div class="panel-body">
                 <form id="sector-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
-                  <div class="field">
-                    <label for="sec-name">اسم القطاع</label>
-                    <input id="sec-name" type="text" required placeholder="مثال: قطاع الشرق">
-                  </div>
-                  <div class="field">
-                    <label for="sec-type">طريقة المطابقة</label>
-                    <select id="sec-type">
-                      <option value="called_station">Called-Station-Id (اسم الهوتسبوت)</option>
-                      <option value="nas_port">NAS-Port-Id (VLAN / المنفذ)</option>
-                      <option value="ip_cidr">نطاق IP (CIDR)</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="sec-val">قيمة المطابقة</label>
-                    <input id="sec-val" type="text" class="mono" required placeholder="hotspot-east أو 10.10.5.0/24">
-                  </div>
-                  <div class="field" style="justify-content:flex-end;">
-                    <button type="submit" class="btn btn-secondary">إضافة قطاع</button>
-                  </div>
+                  <div class="field"><label for="sec-name">اسم القطاع</label><input id="sec-name" type="text" required></div>
+                  <div class="field"><label for="sec-type">المطابقة</label><select id="sec-type"><option value="called_station">Called-Station-Id</option><option value="nas_port">NAS-Port-Id</option><option value="ip_cidr">IP CIDR</option></select></div>
+                  <div class="field"><label for="sec-val">القيمة</label><input id="sec-val" type="text" class="mono" required></div>
+                  <div class="field" style="justify-content:flex-end;"><button type="submit" class="btn btn-secondary">إضافة قطاع</button></div>
                 </form>
               </div>
               <div class="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>القطاع</th>
-                      <th>النوع</th>
-                      <th>القيمة</th>
-                      <th>حذف</th>
-                    </tr>
-                  </thead>
+                <table class="responsive-cards">
+                  <thead><tr><th>القطاع</th><th>النوع</th><th>القيمة</th><th>حذف</th></tr></thead>
                   <tbody id="sectors-body"></tbody>
                 </table>
               </div>
@@ -554,315 +1191,107 @@
           </div>
 
           <div class="panel">
-            <div class="panel-header">
-              <h2 class="panel-title">الراوترات المسجلة</h2>
-            </div>
+            <div class="panel-header"><h2 class="panel-title">الراوترات المسجلة</h2></div>
             <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>الاسم</th>
-                    <th>IP</th>
-                    <th>الإصدار</th>
-                    <th>CoA Port</th>
-                    <th>Msg-Auth</th>
-                    <th>الحالة</th>
-                    <th>إجراءات</th>
-                  </tr>
-                </thead>
+              <table class="responsive-cards">
+                <thead><tr><th>الاسم</th><th>IP</th><th>الإصدار</th><th>CoA</th><th>Msg-Auth</th><th>الحالة</th><th>إجراءات</th></tr></thead>
                 <tbody id="nas-body"></tbody>
               </table>
             </div>
           </div>
         </section>
 
-        <!-- 7. سجل المصادقة -->
+        <!-- 10. سجل المصادقة -->
         <section id="view-logs" class="view-panel">
           <div class="panel">
-            <div class="panel-header">
-              <h2 class="panel-title">سجل المصادقة والرفض (مجمّع تلقائياً لتقليل حجم القاعدة)</h2>
-            </div>
+            <div class="panel-header"><h2 class="panel-title">سجل المصادقة والرفض</h2></div>
             <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>الوقت</th>
-                    <th>الكرت</th>
-                    <th>الراوتر</th>
-                    <th>MAC الجهاز</th>
-                    <th>النتيجة</th>
-                    <th>السبب</th>
-                    <th>عدد المحاولات</th>
-                  </tr>
-                </thead>
+              <table class="responsive-cards">
+                <thead><tr><th>الوقت</th><th>الكرت</th><th>الراوتر</th><th>MAC</th><th>النتيجة</th><th>السبب</th><th>التكرار</th></tr></thead>
                 <tbody id="logs-body"></tbody>
               </table>
             </div>
           </div>
         </section>
 
-        <!-- 8. مولد سكربت المايكروتيك -->
+        <!-- 11. ربط المايكروتيك -->
         <section id="view-mikrotik" class="view-panel">
           <div class="panel">
-            <div class="panel-header">
-              <h2 class="panel-title">توليد سكربت ربط المايكروتيك (v6 / v7 + NTP السلكي لـ KT-9200)</h2>
-            </div>
+            <div class="panel-header"><h2 class="panel-title">توليد سكربت ربط المايكروتيك (v6 / v7 + NTP السلكي)</h2></div>
             <div class="panel-body">
-              <div class="form-grid" style="margin-bottom:16px;">
-                <div class="field">
-                  <label for="mk-nas">اختر الراوتر</label>
-                  <select id="mk-nas"></select>
-                </div>
-                <div class="field">
-                  <label for="mk-server-ip">IP سيرفر القناص RADIUS</label>
-                  <input id="mk-server-ip" type="text" class="mono" value="172.16.255.10">
-                </div>
-                <div class="field">
-                  <label for="mk-ver">إصدار المايكروتيك</label>
-                  <select id="mk-ver">
-                    <option value="v7">RouterOS v7</option>
-                    <option value="v6">RouterOS v6</option>
-                  </select>
-                </div>
-                <div class="field" style="justify-content:flex-end;">
-                  <button id="mk-gen-btn" type="button" class="btn btn-primary">تحديث السكربت</button>
-                </div>
+              <div class="form-grid" style="margin-bottom:14px;">
+                <div class="field"><label for="mk-nas">الراوتر</label><select id="mk-nas"></select></div>
+                <div class="field"><label for="mk-server-ip">IP السيرفر</label><input id="mk-server-ip" type="text" class="mono" value="172.16.255.10"></div>
+                <div class="field"><label for="mk-ver">RouterOS</label><select id="mk-ver"><option value="v7">v7</option><option value="v6">v6</option></select></div>
+                <div class="field" style="justify-content:flex-end;"><button id="mk-gen-btn" type="button" class="btn btn-primary">تحديث السكربت</button></div>
               </div>
               <pre id="mk-script-out" class="code-box">جاري التحميل...</pre>
-              <div style="margin-top:12px;">
-                <button id="mk-copy-btn" type="button" class="btn btn-secondary">نسخ السكربت</button>
-              </div>
+              <div style="margin-top:12px;"><button id="mk-copy-btn" type="button" class="btn btn-secondary">نسخ السكربت</button></div>
             </div>
           </div>
         </section>
 
-        <!-- 2b. مصمم القوالب المتقدم -->
-        <section id="view-templates" class="view-panel">
+        <!-- 12. الإعدادات والصيانة والنسخ الاحتياطي -->
+        <section id="view-settings" class="view-panel">
           <div class="split-grid">
             <div class="panel">
-              <div class="panel-header">
-                <h2 class="panel-title">إعدادات قالب الطباعة</h2>
-                <div class="toolbar-group">
-                  <select id="tpl-select" style="padding:6px 10px;border:1px solid var(--border-strong);border-radius:4px;"></select>
-                  <button id="tpl-new-btn" type="button" class="btn btn-secondary btn-sm">قالب جديد</button>
-                  <button id="tpl-del-btn" type="button" class="btn btn-danger btn-sm">حذف</button>
-                </div>
-              </div>
+              <div class="panel-header"><h2 class="panel-title">الإعدادات العامة والواجهة</h2></div>
               <div class="panel-body">
-                <form id="tpl-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
-                  <input type="hidden" id="tpl-id">
+                <form id="settings-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
+                  <div class="field"><label for="s-currency">العملة الافتراضية</label><input id="s-currency" type="text" value="YER"></div>
+                  <div class="field"><label for="s-tz">المنطقة الزمنية</label><input id="s-tz" type="text" class="mono" value="Asia/Aden"></div>
+                  <div class="field"><label for="s-stale">تنظيف الجلسات العالقة (دقائق)</label><input id="s-stale" type="number" min="1" value="15"></div>
+                  <div class="field"><label for="s-flush">فترة تفريغ الرام للقرص (ثانية)</label><input id="s-flush" type="number" min="5" value="30"></div>
+                  <div class="field"><label for="s-bf-max">الحد الأقصى للتخمين</label><input id="s-bf-max" type="number" min="1" value="10"></div>
+                  <div class="field"><label for="s-bf-block">مدة الحظر المؤقت (ثانية)</label><input id="s-bf-block" type="number" min="10" value="300"></div>
                   <div class="field">
-                    <label for="tpl-name">اسم القالب</label>
-                    <input id="tpl-name" type="text" required>
+                    <label for="s-theme">المظهر الافتراضي</label>
+                    <select id="s-theme"><option value="dark">داكن زجاجي (Dark Glass)</option><option value="light">فاتح (Light)</option></select>
                   </div>
                   <div class="field">
-                    <label for="tpl-type">نوع القالب</label>
-                    <select id="tpl-type">
-                      <option value="a4_grid">شبكة A4 قياسية</option>
-                      <option value="a4_image_overlay">A4 بخلفية مخصصة + وجهين</option>
-                      <option value="thermal_80">حراري 80mm</option>
-                      <option value="thermal_58">حراري 58mm</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="tpl-cols">عدد الأعمدة (A4)</label>
-                    <input id="tpl-cols" type="number" min="1" max="6" value="4">
-                  </div>
-                  <div class="field">
-                    <label for="tpl-brand">عنوان الشبكة</label>
-                    <input id="tpl-brand" type="text" value="شبكة القناص">
-                  </div>
-                  <div class="field">
-                    <label for="tpl-accent">لون التمييز</label>
-                    <input id="tpl-accent" type="color" value="#0B6E99" style="height:36px;padding:2px;">
-                  </div>
-                  <div class="field">
-                    <label for="tpl-qr-tpl">صيغة رابط QR الأوفلاين</label>
-                    <input id="tpl-qr-tpl" type="text" class="mono" value="http://hotspot.local/login?username={username}&password={password}">
+                    <label for="s-numerals">لغة الأرقام في الجداول</label>
+                    <select id="s-numerals"><option value="en">أرقام إنجليزية (0-9)</option><option value="ar">أرقام عربية (٠-٩)</option></select>
                   </div>
                   <div class="field" style="grid-column:1 / -1;">
-                    <div class="toolbar-group">
-                      <label class="check-row"><input id="tpl-show-qr" type="checkbox" checked><span>إظهار QR Code</span></label>
-                      <label class="check-row"><input id="tpl-show-pw" type="checkbox" checked><span>إظهار كلمة المرور</span></label>
-                      <label class="check-row"><input id="tpl-show-price" type="checkbox" checked><span>إظهار السعر</span></label>
-                      <label class="check-row"><input id="tpl-show-limits" type="checkbox" checked><span>إظهار الوقت والبيانات</span></label>
-                      <label class="check-row"><input id="tpl-duplex" type="checkbox"><span>طباعة وجهين A4 (عكس الأعمدة للظهر)</span></label>
-                    </div>
+                    <label class="check-row"><input id="s-bf-en" type="checkbox"><span>حماية التخمين (Brute-Force Protection)</span></label>
+                    <label class="check-row"><input id="s-trim" type="checkbox"><span>إزالة المسافات تلقائياً (trim_username)</span></label>
+                    <label class="check-row"><input id="s-ci" type="checkbox"><span>تجاهل حالة الأحرف (case_insensitive_username)</span></label>
+                    <label class="check-row"><input id="s-tguard" type="checkbox"><span>حارس منطقية الوقت (Time Sanity Guard)</span></label>
+                    <label class="check-row"><input id="s-sec" type="checkbox"><span>تتبع القطاعات عبر حزم RADIUS فقط</span></label>
+                    <label class="check-row"><input id="s-auto-archive" type="checkbox"><span>أرشفة الدفعات المستهلكة كلياً تلقائياً</span></label>
                   </div>
-
-                  <!-- خيارات الخلفية المخصصة وإحداثيات الحقول -->
-                  <div id="tpl-overlay-controls" style="grid-column:1 / -1;border-top:1px solid var(--border);padding-top:12px;display:none;">
-                    <div class="form-grid" style="grid-template-columns:1fr 1fr;margin-bottom:12px;">
-                      <div class="field">
-                        <label>صورة الوجه الأمامي (PNG / JPG / WEBP)</label>
-                        <input id="tpl-front-file" type="file" accept="image/png,image/jpeg,image/webp">
-                      </div>
-                      <div class="field">
-                        <label>صورة الوجه الخلفي (اختياري للوجهين)</label>
-                        <input id="tpl-back-file" type="file" accept="image/png,image/jpeg,image/webp">
-                      </div>
-                      <div class="field">
-                        <label for="tpl-w-mm">عرض الكرت (mm)</label>
-                        <input id="tpl-w-mm" type="number" min="35" max="120" value="64">
-                      </div>
-                      <div class="field">
-                        <label for="tpl-h-mm">ارتفاع الكرت (mm)</label>
-                        <input id="tpl-h-mm" type="number" min="25" max="90" value="40">
-                      </div>
-                    </div>
-                    <div class="table-wrap">
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>العنصر</th>
-                            <th>إظهار</th>
-                            <th>أفقي X%</th>
-                            <th>عمودي Y%</th>
-                            <th>الحجم px</th>
-                            <th>اللون</th>
-                          </tr>
-                        </thead>
-                        <tbody id="tpl-fields-body"></tbody>
-                      </table>
-                    </div>
-                  </div>
-
-                  <div class="field" style="grid-column:1 / -1;">
-                    <button type="submit" class="btn btn-primary">حفظ القالب</button>
-                  </div>
+                  <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">حفظ الإعدادات</button></div>
                 </form>
               </div>
             </div>
 
             <div class="panel">
-              <div class="panel-header">
-                <h2 class="panel-title">المعاينة الحية للكرت (مع QR أوفلاين)</h2>
-              </div>
+              <div class="panel-header"><h2 class="panel-title">لوحة الصيانة والنسخ الاحتياطي</h2></div>
               <div class="panel-body">
-                <div id="tpl-live-stage" class="designer-stage"></div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 3b. مستورد User Manager v6 و v7 -->
-        <section id="view-importer" class="view-panel">
-          <div class="panel">
-            <div class="panel-header">
-              <h2 class="panel-title">استيراد المشتركين والكروت من MikroTik User Manager</h2>
-            </div>
-            <div class="panel-body">
-              <div class="tab-strip">
-                <button type="button" class="tab-btn active" data-imp-tab="um7-sqlite">RouterOS v7 (ملف um5.sqlite)</button>
-                <button type="button" class="tab-btn" data-imp-tab="um7-csv">RouterOS v7 (تصدير CSV)</button>
-                <button type="button" class="tab-btn" data-imp-tab="um6-csv">RouterOS v6 (CSV / Terse)</button>
-              </div>
-
-              <div class="form-grid" style="margin-bottom:14px;">
-                <div class="field">
-                  <label for="imp-default-prof">الباقة الافتراضية عند عدم تطابق الاسم</label>
-                  <input id="imp-default-prof" type="text" value="UM-Imported">
-                </div>
-                <div class="field">
-                  <label for="imp-dup-policy">عند وجود اسم مستخدم مكرر</label>
-                  <select id="imp-dup-policy">
-                    <option value="skip">تخطي المكرر والإبقاء على الحالي (موصى به)</option>
-                    <option value="update">تحديث بيانات واستهلاك الكرت الحالي</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="imp-batch-code">اسم دفعة الاستيراد (اختياري)</label>
-                  <input id="imp-batch-code" type="text" placeholder="يُنشأ تلقائياً إذا تُرك فارغاً">
+                <div id="maint-status-box" class="sub-card" style="margin-bottom:14px;">جاري قراءة حالة القاعدة...</div>
+                <div class="toolbar-group">
+                  <button id="maint-backup-btn" type="button" class="btn btn-primary">تحميل نسخة احتياطية (.db)</button>
+                  <button id="maint-vacuum-btn" type="button" class="btn btn-secondary">تنظيف وضغط القاعدة (VACUUM)</button>
+                  <button id="maint-cleanup-open-btn" type="button" class="btn btn-danger">التنظيف المفلتر</button>
                 </div>
               </div>
-
-              <div id="imp-sqlite-box" class="field" style="margin-bottom:14px;">
-                <label for="imp-sqlite-file">اختر ملف قاعدة بيانات User Manager v7 (`um5.sqlite`)</label>
-                <input id="imp-sqlite-file" type="file" accept=".sqlite,.db,.sqlite3">
-                <span class="field-hint">ملاحظة: في إصدارات RouterOS 7 الحديثة التي تخزن الإعدادات داخل msg BLOB ثنائي، يُفضل استخدام تبويب RouterOS v7 (CSV) مع السكربت الجاهز أدناه لنقل الباقات وكامل العدادات بدقة 100%.</span>
-              </div>
-
-              <div id="imp-text-box" style="display:none;">
-                <div class="field" style="margin-bottom:10px;">
-                  <label for="imp-file-csv">رفع ملف CSV / نصي (اختياري) أو اللصق مباشرة أدناه</label>
-                  <input id="imp-file-csv" type="file" accept=".csv,.txt">
-                </div>
-                <div class="field" style="margin-bottom:12px;">
-                  <label for="imp-text-area">محتوى التصدير (CSV أو مخرجات print terse)</label>
-                  <textarea id="imp-text-area" rows="6" class="mono" placeholder="username,password,profile,uptime_used,download_used,upload_used,disabled,caller_id,comment"></textarea>
-                </div>
-                <div class="panel" style="margin-bottom:12px;">
-                  <div class="panel-header">
-                    <strong style="font-size:13px;">سكربت التصدير الجاهز للتيرمنال في المايكروتيك</strong>
-                    <button id="imp-copy-script" type="button" class="btn btn-secondary btn-sm">نسخ السكربت</button>
-                  </div>
-                  <pre id="imp-script-box" class="code-box" style="max-height:190px;overflow:auto;"></pre>
-                </div>
-              </div>
-
-              <div class="toolbar-group">
-                <button id="imp-dry-run-btn" type="button" class="btn btn-secondary">معاينة قبل الاستيراد (Dry-Run)</button>
-                <button id="imp-exec-btn" type="button" class="btn btn-primary" disabled>تنفيذ الاستيراد النهائي</button>
-              </div>
-            </div>
-          </div>
-
-          <div id="imp-preview-panel" class="panel" style="display:none;">
-            <div class="panel-header">
-              <h2 class="panel-title">نتيجة المعاينة (Dry-Run)</h2>
-            </div>
-            <div class="panel-body" id="imp-preview-body"></div>
-          </div>
-        </section>
-
-        <!-- 9. إعدادات المحرك -->
-        <section id="view-settings" class="view-panel">
-          <div class="panel">
-            <div class="panel-header">
-              <h2 class="panel-title">الإعدادات العامة وسلوك المحرك</h2>
-            </div>
-            <div class="panel-body">
-              <form id="settings-form" class="form-grid">
-                <div class="field">
-                  <label for="s-currency">العملة الافتراضية</label>
-                  <input id="s-currency" type="text" value="YER">
-                </div>
-                <div class="field">
-                  <label for="s-tz">المنطقة الزمنية</label>
-                  <input id="s-tz" type="text" class="mono" value="Asia/Aden">
-                </div>
-                <div class="field">
-                  <label for="s-stale">تنظيف الجلسات العالقة بعد (دقائق)</label>
-                  <input id="s-stale" type="number" min="1" value="15">
-                </div>
-                <div class="field">
-                  <label for="s-flush">فترة كتابة الرام إلى القرص (ثانية)</label>
-                  <input id="s-flush" type="number" min="5" value="30">
-                </div>
-                <div class="field">
-                  <label for="s-bf-max">الحد الأقصى لمحاولات التخمين</label>
-                  <input id="s-bf-max" type="number" min="1" value="10">
-                </div>
-                <div class="field">
-                  <label for="s-bf-block">مدة الحظر المؤقت (ثانية)</label>
-                  <input id="s-bf-block" type="number" min="10" value="300">
-                </div>
-                <div class="field" style="grid-column:1 / -1;">
-                  <label class="check-row"><input id="s-bf-en" type="checkbox"><span>تفعيل الحماية من التخمين (Brute-Force Protection)</span></label>
-                  <label class="check-row"><input id="s-trim" type="checkbox"><span>إزالة المسافات الزائدة من اسم المستخدم تلقائياً (trim_username)</span></label>
-                  <label class="check-row"><input id="s-ci" type="checkbox"><span>تجاهل حالة الأحرف عند الدخول (case_insensitive_username)</span></label>
-                  <label class="check-row"><input id="s-tguard" type="checkbox"><span>تفعيل حارس منطقية الوقت (Time Sanity Guard)</span></label>
-                  <label class="check-row"><input id="s-sec" type="checkbox"><span>تفعيل تتبع القطاعات عبر حزم RADIUS فقط</span></label>
-                </div>
-                <div class="field">
-                  <button type="submit" class="btn btn-primary">حفظ الإعدادات</button>
-                </div>
-              </form>
             </div>
           </div>
         </section>
       </main>
     </div>
+  </div>
+
+  <!-- قائمة الكليك يمين للكروت -->
+  <div id="ctx-menu" class="ctx-menu">
+    <button type="button" class="ctx-item" data-ctx="details">عرض تفاصيل وسجل الجلسات</button>
+    <button type="button" class="ctx-item" data-ctx="extend">تمديد الرصيد + تحديث CoA</button>
+    <button type="button" class="ctx-item" data-ctx="print1">طباعة كرت واحد</button>
+    <button type="button" class="ctx-item" data-ctx="toggle">تفعيل / إيقاف</button>
+    <button type="button" class="ctx-item" data-ctx="unlock">فك تقييد MAC</button>
+    <button type="button" class="ctx-item" data-ctx="copy">نسخ كود الكرت</button>
+    <button type="button" class="ctx-item" data-ctx="archive">نقل للأرشيف / استعادة</button>
+    <button type="button" class="ctx-item danger" data-ctx="delete">حذف الكرت</button>
   </div>
 
   <!-- نافذة معاينة الطباعة -->
@@ -874,12 +1303,32 @@
           <span id="pm-sub" class="field-hint" style="margin-right:8px;"></span>
         </div>
         <div class="toolbar-group">
-          <select id="pm-template-sel" style="padding:6px 10px;border:1px solid var(--border-strong);border-radius:4px;"></select>
-          <button id="pm-print-btn" class="btn btn-primary btn-sm">طباعة / PDF</button>
-          <button id="pm-close-btn" class="btn btn-secondary btn-sm">إغلاق</button>
+          <select id="pm-template-sel" class="control-input" style="width:auto;min-height:34px;"></select>
+          <select id="pm-mode-sel" class="control-input" style="width:auto;min-height:34px;">
+            <option value="template">القالب المحدد</option>
+            <option value="sequential">متسلسل 1×1</option>
+            <option value="single">كرت واحد</option>
+          </select>
+          <button id="pm-fast-chunk-btn" type="button" class="btn btn-secondary btn-sm">طباعة ضخمة مجزأة</button>
+          <button id="pm-print-btn" type="button" class="btn btn-primary btn-sm">طباعة / PDF</button>
+          <button id="pm-close-btn" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
         </div>
       </div>
       <div id="pm-preview-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- نافذة تفاصيل الكرت الكاملة -->
+  <div id="voucher-detail-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width:740px;">
+      <div class="modal-head">
+        <strong id="vd-title">تفاصيل الكرت</strong>
+        <div class="toolbar-group">
+          <button id="vd-print1-btn" type="button" class="btn btn-primary btn-sm">طباعة هذا الكرت</button>
+          <button id="vd-close-btn" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
+        </div>
+      </div>
+      <div id="vd-body" class="modal-body"></div>
     </div>
   </div>
 
@@ -893,35 +1342,19 @@
       <div class="modal-body">
         <form id="sv-form" class="form-grid" style="grid-template-columns:1fr;">
           <input type="hidden" id="sv-id">
-          <div class="field">
-            <label for="sv-username">رمز الدخول (اسم المستخدم)</label>
-            <input id="sv-username" type="text" class="mono" required>
-          </div>
-          <div class="field">
-            <label for="sv-password">كلمة المرور (اتركه فارغاً للدخول بدون كلمة مرور)</label>
-            <input id="sv-password" type="text" class="mono">
-          </div>
-          <div class="field">
-            <label for="sv-profile">الباقة</label>
-            <select id="sv-profile" required></select>
-          </div>
-          <div class="field">
-            <label for="sv-lockmac">قفل MAC الفردي</label>
-            <select id="sv-lockmac">
-              <option value="">حسب إعداد الباقة الافتراضي</option>
-              <option value="0">معطّل لهذا الكرت</option>
-              <option value="1">مفعّل لهذا الكرت</option>
-            </select>
-          </div>
+          <div class="field"><label for="sv-username">رمز الدخول</label><input id="sv-username" type="text" class="mono" required></div>
+          <div class="field"><label for="sv-password">كلمة المرور (فارغة بدون كلمة سر)</label><input id="sv-password" type="text" class="mono"></div>
+          <div class="field"><label for="sv-profile">الباقة</label><select id="sv-profile" required></select></div>
+          <div class="field"><label for="sv-lockmac">قفل MAC الفردي</label><select id="sv-lockmac"><option value="">حسب الباقة</option><option value="0">معطّل</option><option value="1">مفعّل</option></select></div>
           <button type="submit" class="btn btn-primary">حفظ الكرت</button>
         </form>
       </div>
     </div>
   </div>
 
-  <!-- نافذة التمديد الفردي المتقدم -->
+  <!-- نافذة التمديد الفردي + CoA -->
   <div id="extend-modal" class="modal-backdrop">
-    <div class="modal-dialog" style="max-width:480px;">
+    <div class="modal-dialog" style="max-width:520px;">
       <div class="modal-head">
         <strong id="ex-title">تمديد رصيد الكرت</strong>
         <button id="ex-close" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
@@ -929,79 +1362,129 @@
       <div class="modal-body">
         <form id="ex-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
           <input type="hidden" id="ex-id">
-          <div class="field">
-            <label for="ex-up-mins">إضافة وقت استخدام (دقائق)</label>
-            <input id="ex-up-mins" type="number" min="0" value="0">
-          </div>
-          <div class="field">
-            <label for="ex-quota-mb">إضافة بيانات (MB)</label>
-            <input id="ex-quota-mb" type="number" min="0" value="0">
-          </div>
-          <div class="field">
-            <label for="ex-val-hours">تمديد الصلاحية (ساعات)</label>
-            <input id="ex-val-hours" type="number" min="0" value="0">
-          </div>
-          <div class="field">
-            <label for="ex-exp-date">أو تحديد تاريخ انتهاء محدد</label>
-            <input id="ex-exp-date" type="datetime-local">
-          </div>
+          <div class="field"><label for="ex-up-mins">إضافة وقت (دقائق)</label><input id="ex-up-mins" type="number" min="0" value="0"></div>
+          <div class="field"><label for="ex-quota-mb">إضافة بيانات (MB)</label><input id="ex-quota-mb" type="number" min="0" value="0"></div>
+          <div class="field"><label for="ex-val-hours">تمديد الصلاحية (ساعات)</label><input id="ex-val-hours" type="number" min="0" value="0"></div>
+          <div class="field"><label for="ex-exp-date">تاريخ انتهاء محدد</label><input id="ex-exp-date" type="datetime-local"></div>
+          <div class="field" style="grid-column:1 / -1;"><label class="check-row"><input id="ex-reactivate" type="checkbox" checked><span>إعادة تفعيل الكرت تلقائياً إذا كان منتهياً</span></label></div>
+          <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">تطبيق التمديد وإرسال CoA للراوتر</button></div>
+        </form>
+        <div id="ex-coa-feedback" class="sub-card" style="display:none;margin-top:12px;"></div>
+        <div id="ex-disconnect-wrap" style="display:none;margin-top:10px;">
+          <button id="ex-disconnect-btn" type="button" class="btn btn-danger" style="width:100%;">فصل المشترك لإعادة الاتصال وتطبيق الرصيد</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- نافذة الصيانة والتنظيف الذكي -->
+  <div id="cleanup-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width:680px;">
+      <div class="modal-head">
+        <strong>الصيانة والنسخ الاحتياطي والتنظيف المفلتر</strong>
+        <button id="cl-close" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
+      </div>
+      <div class="modal-body">
+        <div id="cl-maint-box" class="sub-card" style="margin-bottom:14px;"></div>
+        <div class="toolbar-group" style="margin-bottom:16px;">
+          <button id="cl-backup-btn" type="button" class="btn btn-primary btn-sm">تحميل نسخة احتياطية الآن</button>
+          <button id="cl-vacuum-btn" type="button" class="btn btn-secondary btn-sm">ضغط وتصغير القاعدة (VACUUM)</button>
+        </div>
+
+        <hr style="margin:14px 0;border:0;border-top:1px solid var(--border);">
+        <strong style="display:block;margin-bottom:8px;">حذف الكروت المنتهية / المفلترة (مع الحفاظ على الإحصائيات daily_stats)</strong>
+        <div class="form-grid" style="grid-template-columns:1fr 1fr;">
           <div class="field" style="grid-column:1 / -1;">
-            <label class="check-row"><input id="ex-reactivate" type="checkbox" checked><span>إعادة تفعيل الكرت تلقائياً إذا كان منتهياً</span></label>
+            <div class="toolbar-group">
+              <label class="check-row"><input class="cl-status" type="checkbox" value="expired_validity" checked><span>منتهي الصلاحية</span></label>
+              <label class="check-row"><input class="cl-status" type="checkbox" value="expired_uptime" checked><span>منتهي الوقت</span></label>
+              <label class="check-row"><input class="cl-status" type="checkbox" value="expired_quota" checked><span>منتهي الكوتا</span></label>
+              <label class="check-row"><input class="cl-status" type="checkbox" value="disabled"><span>موقوف</span></label>
+              <label class="check-row"><input class="cl-status" type="checkbox" value="unused"><span>غير مستخدم</span></label>
+            </div>
           </div>
-          <div class="field" style="grid-column:1 / -1;">
-            <button type="submit" class="btn btn-primary">تطبيق التمديد فوراً</button>
-          </div>
+          <div class="field"><label for="cl-days">أقدم من (أيام)</label><input id="cl-days" type="number" min="0" value="7"></div>
+          <div class="field"><label for="cl-profile">الباقة (اختياري)</label><select id="cl-profile"></select></div>
+        </div>
+        <div class="toolbar-group" style="margin-top:12px;">
+          <button id="cl-preview-btn" type="button" class="btn btn-secondary btn-sm">معاينة العدد (Dry-Run)</button>
+          <button id="cl-exec-btn" type="button" class="btn btn-danger btn-sm" disabled>تنفيذ حذف الكروت</button>
+        </div>
+        <div id="cl-preview-result" style="margin-top:10px;font-size:13px;"></div>
+
+        <hr style="margin:14px 0;border:0;border-top:1px solid var(--border);">
+        <div class="form-grid" style="grid-template-columns:1fr 1fr auto;align-items:end;">
+          <div class="field"><label for="cl-hist-days">حذف أرشيف الجلسات الأقدم من (أيام)</label><input id="cl-hist-days" type="number" min="0" value="90"></div>
+          <div class="field"><label for="cl-auth-days">حذف سجل المصادقة الأقدم من (أيام)</label><input id="cl-auth-days" type="number" min="0" value="30"></div>
+          <button id="cl-logs-btn" type="button" class="btn btn-secondary btn-sm">تنظيف السجلات</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- نافذة إضافة باقة سريعة (+) -->
+  <div id="quick-profile-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width:460px;">
+      <div class="modal-head"><strong>إضافة باقة سريعة</strong><button id="qp-close" type="button" class="btn btn-secondary btn-sm">إغلاق</button></div>
+      <div class="modal-body">
+        <form id="qp-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
+          <div class="field" style="grid-column:1 / -1;"><label for="qp-name">اسم الباقة *</label><input id="qp-name" type="text" required></div>
+          <div class="field" style="grid-column:1 / -1;"><label for="qp-group">Mikrotik-Group *</label><input id="qp-group" type="text" required></div>
+          <div class="field"><label for="qp-price">السعر</label><input id="qp-price" type="number" min="0" value="0"></div>
+          <div class="field"><label for="qp-val">الصلاحية (ساعات)</label><input id="qp-val" type="number" min="0" value="24"></div>
+          <div class="field"><label for="qp-up">الوقت (دقائق)</label><input id="qp-up" type="number" min="0" value="120"></div>
+          <div class="field"><label for="qp-quota">الكوتا (MB)</label><input id="qp-quota" type="number" min="0" value="0"></div>
+          <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">حفظ واختيار الباقة</button></div>
         </form>
       </div>
     </div>
   </div>
 
-  <!-- نافذة التنظيف الذكي المفلتر -->
-  <div id="cleanup-modal" class="modal-backdrop">
-    <div class="modal-dialog" style="max-width:620px;">
-      <div class="modal-head">
-        <strong>التنظيف الذكي المفلتر (مع الحفاظ على daily_stats)</strong>
-        <button id="cl-close" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
-      </div>
+  <!-- نافذة إضافة نقطة بيع سريعة (+) -->
+  <div id="quick-pos-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width:440px;">
+      <div class="modal-head"><strong>إضافة نقطة بيع سريعة</strong><button id="qpos-close" type="button" class="btn btn-secondary btn-sm">إغلاق</button></div>
       <div class="modal-body">
-        <div class="form-grid" style="grid-template-columns:1fr 1fr;">
-          <div class="field" style="grid-column:1 / -1;">
-            <label>حالات الكروت المشمولة بالتنظيف:</label>
-            <div class="toolbar-group">
-              <label class="check-row"><input class="cl-status" type="checkbox" value="expired_validity" checked><span>منتهي الصلاحية</span></label>
-              <label class="check-row"><input class="cl-status" type="checkbox" value="expired_uptime" checked><span>منتهي الوقت</span></label>
-              <label class="check-row"><input class="cl-status" type="checkbox" value="expired_quota" checked><span>منتهي الكوتا</span></label>
-              <label class="check-row"><input class="cl-status" type="checkbox" value="disabled"><span>موقوف يدوياً</span></label>
-              <label class="check-row"><input class="cl-status" type="checkbox" value="unused"><span>غير مستخدم</span></label>
-            </div>
-          </div>
-          <div class="field">
-            <label for="cl-days">مرّ على انتهائه/إنشائه أكثر من (أيام)</label>
-            <input id="cl-days" type="number" min="0" value="7">
-          </div>
-          <div class="field">
-            <label for="cl-profile">تصفية حسب الباقة (اختياري)</label>
-            <select id="cl-profile"></select>
-          </div>
-        </div>
-        <div class="toolbar-group" style="margin-top:14px;">
-          <button id="cl-preview-btn" type="button" class="btn btn-secondary">معاينة العدد (Dry-Run)</button>
-          <button id="cl-exec-btn" type="button" class="btn btn-danger" disabled>تنفيذ حذف الكروت</button>
-        </div>
-        <div id="cl-preview-result" style="margin-top:12px;font-size:13px;"></div>
+        <form id="qpos-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
+          <div class="field" style="grid-column:1 / -1;"><label for="qpos-name">اسم النقطة *</label><input id="qpos-name" type="text" required></div>
+          <div class="field"><label for="qpos-prefix">بادئة الكروت</label><input id="qpos-prefix" type="text" class="mono"></div>
+          <div class="field"><label for="qpos-suffix">نهاية الكروت</label><input id="qpos-suffix" type="text" class="mono"></div>
+          <div class="field"><label for="qpos-comm">العمولة %</label><input id="qpos-comm" type="number" step="0.1" min="0" value="0"></div>
+          <div class="field"><label for="qpos-phone">الهاتف</label><input id="qpos-phone" type="text" class="mono"></div>
+          <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">حفظ واختيار النقطة</button></div>
+        </form>
+      </div>
+    </div>
+  </div>
 
-        <hr style="margin:18px 0;border:0;border-top:1px solid var(--border);">
-        <strong style="display:block;margin-bottom:8px;">تنظيف أرشيف الجلسات وسجل المصادقة القديم</strong>
-        <div class="form-grid" style="grid-template-columns:1fr 1fr auto;align-items:end;">
+  <!-- نافذة إدارة العروض الترويجية -->
+  <div id="promos-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width:740px;">
+      <div class="modal-head"><strong>إدارة العروض الترويجية</strong><button id="prm-close" type="button" class="btn btn-secondary btn-sm">إغلاق</button></div>
+      <div class="modal-body">
+        <form id="prm-form" class="form-grid" style="grid-template-columns:1fr 1fr;margin-bottom:16px;">
+          <input type="hidden" id="prm-id">
+          <div class="field"><label for="prm-name">اسم العرض *</label><input id="prm-name" type="text" required placeholder="مثال: كرت مجاني كل 10 كروت"></div>
           <div class="field">
-            <label for="cl-hist-days">حذف أرشيف الجلسات الأقدم من (أيام)</label>
-            <input id="cl-hist-days" type="number" min="0" value="90">
+            <label for="prm-type">نوع العرض</label>
+            <select id="prm-type">
+              <option value="free_every_n">مجاني كل N كرت</option>
+              <option value="random_free">عشوائي مجاني داخل الدفعة</option>
+              <option value="bonus_code">كود مكافأة مرفق</option>
+            </select>
           </div>
-          <div class="field">
-            <label for="cl-auth-days">حذف سجل المصادقة الأقدم من (أيام)</label>
-            <input id="cl-auth-days" type="number" min="0" value="30">
-          </div>
-          <button id="cl-logs-btn" type="button" class="btn btn-secondary">تنظيف السجلات</button>
+          <div class="field"><label for="prm-every">كل N كرت (أو 1 للكل)</label><input id="prm-every" type="number" min="0" value="10"></div>
+          <div class="field"><label for="prm-free">عدد الكروت المجانية</label><input id="prm-free" type="number" min="0" value="1"></div>
+          <div class="field"><label for="prm-prefix">بادئة كود المكافأة</label><input id="prm-prefix" type="text" class="mono" value="FREE-"></div>
+          <div class="field"><label for="prm-note">نص مميز على الكرت</label><input id="prm-note" type="text" value="كرت مجاني"></div>
+          <div class="field"><label class="check-row"><input id="prm-active" type="checkbox" checked><span>العرض مفعّل</span></label></div>
+          <div class="field" style="justify-content:flex-end;"><button type="submit" class="btn btn-primary">حفظ العرض</button></div>
+        </form>
+        <div class="table-wrap">
+          <table class="responsive-cards">
+            <thead><tr><th>الاسم</th><th>النوع</th><th>كل N / المجاني</th><th>الحالة</th><th>إجراء</th></tr></thead>
+            <tbody id="prm-body"></tbody>
+          </table>
         </div>
       </div>
     </div>
@@ -1011,6 +1494,11 @@
   <div id="print-sheet-root"></div>
 
   <div id="toast-stack" class="toast-stack"></div>
+
+  <footer class="app-fixed-footer">
+    تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل 772432226
+  </footer>
+
   <script src="/qrcode.js"></script>
   <script src="/app.js"></script>
 </body>

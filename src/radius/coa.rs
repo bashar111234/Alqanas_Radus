@@ -1,8 +1,10 @@
 use crate::models::NasClient;
 use crate::radius::packet::{
     RadiusAttr, RadiusPacket, ATTR_ACCT_SESSION_ID, ATTR_CALLING_STATION_ID,
-    ATTR_FRAMED_IP_ADDRESS, ATTR_NAS_IP_ADDRESS, ATTR_REPLY_MESSAGE, ATTR_USER_NAME,
-    CODE_DISCONNECT_ACK, CODE_DISCONNECT_NAK, CODE_DISCONNECT_REQUEST,
+    ATTR_FRAMED_IP_ADDRESS, ATTR_NAS_IP_ADDRESS, ATTR_REPLY_MESSAGE, ATTR_SESSION_TIMEOUT,
+    ATTR_USER_NAME, CODE_COA_ACK, CODE_COA_NAK, CODE_COA_REQUEST, CODE_DISCONNECT_ACK,
+    CODE_DISCONNECT_NAK, CODE_DISCONNECT_REQUEST, MIKROTIK_TOTAL_LIMIT,
+    MIKROTIK_TOTAL_LIMIT_GIGAWORDS, VENDOR_MIKROTIK,
 };
 use anyhow::{Context, Result};
 use rand::Rng;
@@ -25,6 +27,67 @@ pub async fn send_disconnect(
     framed_ip: Option<&str>,
     calling_station_id: Option<&str>,
 ) -> Result<CoaOutcome> {
+    let mut attrs = vec![
+        RadiusAttr::string(ATTR_USER_NAME, username),
+        RadiusAttr::string(ATTR_ACCT_SESSION_ID, acct_session_id),
+    ];
+    if let Some(fip) = framed_ip.and_then(|s| s.parse::<Ipv4Addr>().ok()) {
+        attrs.push(RadiusAttr::ipv4(ATTR_FRAMED_IP_ADDRESS, fip));
+    }
+    if let Some(mac) = calling_station_id.filter(|s| !s.trim().is_empty()) {
+        attrs.push(RadiusAttr::string(ATTR_CALLING_STATION_ID, mac));
+    }
+
+    send_coa_packet(
+        nas,
+        CODE_DISCONNECT_REQUEST,
+        CODE_DISCONNECT_ACK,
+        CODE_DISCONNECT_NAK,
+        attrs,
+    )
+    .await
+}
+
+/// Send a RADIUS CoA-Request (Code 43) to update live `Session-Timeout` and `Mikrotik-Total-Limit` on MikroTik.
+pub async fn send_coa_update(
+    nas: &NasClient,
+    username: &str,
+    acct_session_id: &str,
+    framed_ip: Option<&str>,
+    session_timeout: Option<u32>,
+    total_limit_bytes: Option<u64>,
+) -> Result<CoaOutcome> {
+    let mut attrs = vec![
+        RadiusAttr::string(ATTR_USER_NAME, username),
+        RadiusAttr::string(ATTR_ACCT_SESSION_ID, acct_session_id),
+    ];
+    if let Some(fip) = framed_ip.and_then(|s| s.parse::<Ipv4Addr>().ok()) {
+        attrs.push(RadiusAttr::ipv4(ATTR_FRAMED_IP_ADDRESS, fip));
+    }
+    if let Some(timeout) = session_timeout {
+        attrs.push(RadiusAttr::u32_val(ATTR_SESSION_TIMEOUT, timeout));
+    }
+    if let Some(limit) = total_limit_bytes {
+        let low = (limit & 0xFFFF_FFFF) as u32;
+        let high = (limit >> 32) as u32;
+        attrs.push(RadiusAttr::vsa_u32(VENDOR_MIKROTIK, MIKROTIK_TOTAL_LIMIT, low));
+        attrs.push(RadiusAttr::vsa_u32(
+            VENDOR_MIKROTIK,
+            MIKROTIK_TOTAL_LIMIT_GIGAWORDS,
+            high,
+        ));
+    }
+
+    send_coa_packet(nas, CODE_COA_REQUEST, CODE_COA_ACK, CODE_COA_NAK, attrs).await
+}
+
+async fn send_coa_packet(
+    nas: &NasClient,
+    req_code: u8,
+    ack_code: u8,
+    nak_code: u8,
+    mut attrs: Vec<RadiusAttr>,
+) -> Result<CoaOutcome> {
     let target_ip: IpAddr = nas
         .ip_address
         .parse()
@@ -39,23 +102,13 @@ pub async fn send_disconnect(
     let sock = UdpSocket::bind(bind_addr).await?;
     sock.connect(target).await?;
 
-    let mut attrs = vec![
-        RadiusAttr::string(ATTR_USER_NAME, username),
-        RadiusAttr::string(ATTR_ACCT_SESSION_ID, acct_session_id),
-    ];
     if let IpAddr::V4(nas_v4) = target_ip {
         attrs.push(RadiusAttr::ipv4(ATTR_NAS_IP_ADDRESS, nas_v4));
-    }
-    if let Some(fip) = framed_ip.and_then(|s| s.parse::<Ipv4Addr>().ok()) {
-        attrs.push(RadiusAttr::ipv4(ATTR_FRAMED_IP_ADDRESS, fip));
-    }
-    if let Some(mac) = calling_station_id.filter(|s| !s.trim().is_empty()) {
-        attrs.push(RadiusAttr::string(ATTR_CALLING_STATION_ID, mac));
     }
 
     let ident: u8 = rand::thread_rng().gen();
     let (pkt_bytes, req_auth) =
-        RadiusPacket::encode_coa_request(CODE_DISCONNECT_REQUEST, ident, &attrs, &nas.secret);
+        RadiusPacket::encode_coa_request(req_code, ident, &attrs, &nas.secret);
 
     let mut recv_buf = [0u8; 4096];
     for _attempt in 0..2 {
@@ -69,10 +122,10 @@ pub async fn send_disconnect(
                     if !resp.verify_response_authenticator(&recv_buf[..n], &req_auth, &nas.secret) {
                         continue;
                     }
-                    if resp.code == CODE_DISCONNECT_ACK {
+                    if resp.code == ack_code {
                         return Ok(CoaOutcome::Ack);
                     }
-                    if resp.code == CODE_DISCONNECT_NAK {
+                    if resp.code == nak_code {
                         let msg = resp.get_string(ATTR_REPLY_MESSAGE);
                         return Ok(CoaOutcome::Nak(msg));
                     }

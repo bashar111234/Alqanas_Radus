@@ -11,6 +11,7 @@ pub async fn run_watchdog(state: Arc<AppState>, mut shutdown_rx: tokio::sync::wa
     let mut last_flush = chrono::Utc::now().timestamp();
     let mut last_stale_check = last_flush;
     let mut last_auto_cleanup = last_flush;
+    let mut last_auto_archive = last_flush;
 
     loop {
         let interval = Duration::from_secs(5);
@@ -54,6 +55,14 @@ pub async fn run_watchdog(state: Arc<AppState>, mut shutdown_rx: tokio::sync::wa
                     now,
                     reply,
                 })
+                .await;
+        }
+
+        if cfg.auto_archive_consumed_batches && now - last_auto_archive >= 300 {
+            last_auto_archive = now;
+            let _ = state
+                .db
+                .send_write(|reply| DbWriteCmd::AutoArchiveConsumedBatches { reply })
                 .await;
         }
     }

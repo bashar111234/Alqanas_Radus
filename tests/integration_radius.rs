@@ -354,6 +354,7 @@ async fn end_to_end_radius_protocols_and_scale() {
                 custom_rate_limit: None,
                 address_list: None,
                 allowed_hours_json: None,
+                ..Default::default()
             },
             now,
             reply,
@@ -378,6 +379,7 @@ async fn end_to_end_radius_protocols_and_scale() {
                 custom_rate_limit: None,
                 address_list: None,
                 allowed_hours_json: None,
+                ..Default::default()
             },
             now,
             reply,
@@ -391,13 +393,19 @@ async fn end_to_end_radius_protocols_and_scale() {
         profile_id: prof_10g.id,
         reseller_id: None,
         prefix: None,
+        suffix: None,
+        note: None,
+        promo_id: None,
+        append_batch_id: None,
         unit_price: prof_10g.price,
         template_id: None,
+        printed_by: None,
         vouchers: vec![NewVoucherInsert {
             username: "K10G".to_string(),
             username_norm: "k10g".to_string(),
             password: Some("pass10g".to_string()),
             expires_at: None,
+            ..Default::default()
         }],
         now,
         reply,
@@ -410,13 +418,19 @@ async fn end_to_end_radius_protocols_and_scale() {
         profile_id: prof_mac.id,
         reseller_id: None,
         prefix: None,
+        suffix: None,
+        note: None,
+        promo_id: None,
+        append_batch_id: None,
         unit_price: prof_mac.price,
         template_id: None,
+        printed_by: None,
         vouchers: vec![NewVoucherInsert {
             username: "NOPASS1".to_string(),
             username_norm: "nopass1".to_string(),
             password: None, // NULL password -> HTTP CHAP uses ""
             expires_at: None,
+            ..Default::default()
         }],
         now,
         reply,
@@ -627,6 +641,7 @@ async fn end_to_end_radius_protocols_and_scale() {
             username: u,
             password: None,
             expires_at: None,
+            ..Default::default()
         });
     }
     let print_res = state
@@ -636,8 +651,13 @@ async fn end_to_end_radius_protocols_and_scale() {
             profile_id: prof_10g.id,
             reseller_id: None,
             prefix: Some("L".to_string()),
+            suffix: None,
+            note: None,
+            promo_id: None,
+            append_batch_id: None,
             unit_price: prof_10g.price,
             template_id: None,
+            printed_by: None,
             vouchers: batch_vouchers.clone(),
             now,
             reply,
