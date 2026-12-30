@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>القناص RADIUS — وحدة التحكم</title>
-  <link rel="stylesheet" href="/styles.css?v=2.2">
+  <link rel="stylesheet" href="/styles.css?v=3.0">
 </head>
 <body>
   <!-- شاشة تسجيل الدخول -->
@@ -49,77 +49,89 @@
       </div>
 
       <nav class="rail-nav">
-        <button class="nav-item active" data-view="dashboard">
+        <button class="nav-item active" data-view="dashboard" data-roles="owner,accountant,technician,reseller">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
             <span>لوحة العمليات</span>
           </span>
         </button>
-        <button class="nav-item" data-view="batches">
+        <button class="nav-item" data-view="reports" data-roles="owner,accountant,technician,reseller">
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            <span>التقارير الشاملة</span>
+          </span>
+        </button>
+        <button class="nav-item" data-view="batches" data-roles="owner,accountant,technician,reseller">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><rect x="3" y="17" width="18" height="4" rx="1.5"/></svg>
             <span>توليد الدفعات والطباعة</span>
           </span>
         </button>
-        <button class="nav-item" data-view="templates">
+        <button class="nav-item" data-view="templates" data-roles="owner,technician">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="M9 10v10"/></svg>
             <span>استوديو القوالب</span>
           </span>
         </button>
-        <button class="nav-item" data-view="vouchers">
+        <button class="nav-item" data-view="vouchers" data-roles="owner,accountant,technician,reseller">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M7 15h4"/></svg>
             <span>إدارة الكروت</span>
           </span>
         </button>
-        <button class="nav-item" data-view="importer">
+        <button class="nav-item" data-view="importer" data-roles="owner,technician">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3-3 3 3"/></svg>
             <span>المستورد الشامل</span>
           </span>
         </button>
-        <button class="nav-item" data-view="sessions">
+        <button class="nav-item" data-view="sessions" data-roles="owner,technician">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1"/></svg>
             <span>المتصلون الآن</span>
           </span>
           <span id="nav-active-count" class="nav-badge num">0</span>
         </button>
-        <button class="nav-item" data-view="profiles">
+        <button class="nav-item" data-view="profiles" data-roles="owner,accountant,technician">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>
             <span>الباقات والبروفايلات</span>
           </span>
         </button>
-        <button class="nav-item" data-view="pos">
+        <button class="nav-item" data-view="pos" data-roles="owner,accountant,reseller">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><path d="M3 9l2-4h14l2 4"/><path d="M3 9v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9"/><path d="M9 21V12h6v9"/></svg>
-            <span>نقاط البيع والموزعون</span>
+            <span>نقاط البيع والمالية</span>
           </span>
         </button>
-        <button class="nav-item" data-view="nas">
+        <button class="nav-item" data-view="nas" data-roles="owner,technician">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 17h.01"/><path d="M10 17h.01"/><path d="M6 13V6"/><path d="M18 13V6"/><path d="M12 13V3"/></svg>
             <span>الراوترات والقطاعات</span>
           </span>
         </button>
-        <button class="nav-item" data-view="logs">
+        <button class="nav-item" data-view="logs" data-roles="owner,technician">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>
             <span>سجل المصادقة</span>
           </span>
         </button>
-        <button class="nav-item" data-view="mikrotik">
+        <button class="nav-item" data-view="mikrotik" data-roles="owner,technician">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
             <span>ربط المايكروتيك</span>
           </span>
         </button>
-        <button class="nav-item" data-view="settings">
+        <button class="nav-item" data-view="settings" data-roles="owner,technician">
           <span class="nav-item-main">
             <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09c-.658.003-1.25.396-1.51 1z"/></svg>
             <span>الإعدادات والصيانة</span>
+          </span>
+        </button>
+        <button class="nav-item" data-view="users" data-roles="owner,accountant">
+          <span class="nav-item-main">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>المستخدمون والتدقيق</span>
           </span>
         </button>
       </nav>
@@ -146,6 +158,10 @@
             <span id="time-guard-dot" class="dot"></span>
             <span id="server-clock-text" class="num">مزامنة...</span>
           </div>
+          <button id="alerts-bell-btn" type="button" class="icon-btn topbar-bell" title="مركز التنبيهات الذكية">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span id="alerts-unread-badge" class="bell-badge num" style="display:none;">0</span>
+          </button>
           <button id="theme-toggle-btn" type="button" class="icon-btn" title="تبديل الوضع الليلي/النهاري">
             <svg class="icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           </button>
@@ -254,6 +270,135 @@
                 </table>
               </div>
             </div>
+          </div>
+
+          <!-- لوحة التحليلات والمراقبة الذكية والرسوم البيانية الأوفلاين -->
+          <div class="panel" style="margin-top:14px;">
+            <div class="panel-header">
+              <div class="toolbar-group">
+                <h2 class="panel-title">لوحة المعلومات التحليلية والمالية</h2>
+                <div class="studio-seg">
+                  <button type="button" class="seg-btn an-period-btn" data-period="today">اليوم</button>
+                  <button type="button" class="seg-btn an-period-btn" data-period="7d">آخر 7 أيام</button>
+                  <button type="button" class="seg-btn an-period-btn active" data-period="30d">آخر 30 يوم</button>
+                  <button type="button" class="seg-btn an-period-btn" data-period="custom">مخصص</button>
+                </div>
+                <div id="an-custom-dates" class="toolbar-group" style="display:none;">
+                  <input id="an-from" type="date" class="control-input" style="width:auto;min-height:34px;">
+                  <input id="an-to" type="date" class="control-input" style="width:auto;min-height:34px;">
+                  <button id="an-apply-btn" type="button" class="btn btn-primary btn-sm">تطبيق</button>
+                </div>
+              </div>
+              <div class="toolbar-group">
+                <span class="field-hint">صافي مبيعات الفترة: <strong id="an-net-rev" class="num">0</strong></span>
+                <span class="field-hint">رصيد الصندوق: <strong id="an-cash-bal" class="num">0</strong></span>
+                <span class="field-hint">مستحقات النقاط: <strong id="an-recv" class="num">0</strong></span>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="charts-grid">
+                <div class="sub-card">
+                  <div class="panel-header" style="padding:0 0 10px;border:0;">
+                    <strong style="font-size:13.5px;">الباقات بحسب أكبر مبيعات (Donut)</strong>
+                    <span id="an-prof-total" class="field-hint num">0</span>
+                  </div>
+                  <div id="dash-donut-wrap" class="donut-wrap"></div>
+                </div>
+                <div class="sub-card">
+                  <div class="panel-header" style="padding:0 0 10px;border:0;">
+                    <strong style="font-size:13.5px;">الأجهزة / القطاعات / VLANs بحسب المبيعات (Bar)</strong>
+                    <span id="an-dev-total" class="field-hint num">0</span>
+                  </div>
+                  <div id="dash-bars-wrap" class="bar-chart"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="smart-alerts-panel" class="panel" style="margin-top:14px;">
+            <div class="panel-header">
+              <div class="toolbar-group">
+                <h2 class="panel-title">محرك المراقبة والتنبيهات الذكية</h2>
+                <span id="smart-alerts-count" class="badge badge-warn">0 تنبيه</span>
+              </div>
+              <div class="toolbar-group">
+                <button id="smart-cfg-toggle-btn" type="button" class="btn btn-secondary btn-sm">ضبط قواعد المراقبة والتنبيه</button>
+                <button id="smart-scan-btn" type="button" class="btn btn-primary btn-sm">فحص الآن</button>
+              </div>
+            </div>
+            <div id="smart-cfg-box" class="panel-body" style="display:none;border-bottom:1px solid var(--border);background:var(--bg-subtle);">
+              <form id="smart-cfg-form" class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;">
+                <div class="field"><label for="sc-drop">نسبة هبوط المبيعات (%)</label><input id="sc-drop" type="number" min="5" max="100" value="50"></div>
+                <div class="field"><label for="sc-growth">نسبة نمو المبيعات (%)</label><input id="sc-growth" type="number" min="5" max="100" value="50"></div>
+                <div class="field"><label for="sc-limit">عدد الأجهزة الأعلى للتنبيه</label><input id="sc-limit" type="number" min="1" max="100" value="10"></div>
+                <div class="field"><label for="sc-days">أيام التحليل والمقارنة</label><input id="sc-days" type="number" min="7" max="365" value="30"></div>
+                <div class="field">
+                  <label for="sc-type">نوع الإشعارات</label>
+                  <select id="sc-type"><option value="both">هبوط ونمو</option><option value="drop">هبوط فقط</option><option value="growth">نمو فقط</option></select>
+                </div>
+                <div class="field"><label for="sc-snooze">مدة التجاهل Snooze (دقيقة)</label><input id="sc-snooze" type="number" min="5" max="10080" value="60"></div>
+                <div class="field"><label for="sc-toast-max">حد عناصر التوست</label><input id="sc-toast-max" type="number" min="1" max="12" value="4"></div>
+                <div class="field" style="justify-content:flex-end;">
+                  <div class="toolbar-group">
+                    <label class="check-row"><input id="sc-enabled" type="checkbox" checked><span>تفعيل</span></label>
+                    <label class="check-row"><input id="sc-persistent" type="checkbox" checked><span>دائم</span></label>
+                  </div>
+                </div>
+                <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary btn-sm">حفظ قواعد المراقبة وتشغيل الفحص</button></div>
+              </form>
+            </div>
+            <div id="smart-alerts-list" class="panel-body"></div>
+          </div>
+        </section>
+
+        <!-- التقارير الشاملة (6 تبويبات + تفصيلي/يومي/شهري + طباعة A4 و CSV) -->
+        <section id="view-reports" class="view-panel">
+          <div class="panel">
+            <div class="panel-header">
+              <div class="toolbar-group">
+                <h2 class="panel-title">التقارير الشاملة</h2>
+                <div class="studio-seg">
+                  <button type="button" class="seg-btn rep-tab-btn active" data-rtab="sales">المبيعات</button>
+                  <button type="button" class="seg-btn rep-tab-btn" data-rtab="usage">الاستهلاك والوقت</button>
+                  <button type="button" class="seg-btn rep-tab-btn" data-rtab="batches">دفعات الكروت</button>
+                  <button type="button" class="seg-btn rep-tab-btn" data-rtab="printing">الطباعة</button>
+                  <button type="button" class="seg-btn rep-tab-btn" data-rtab="ports">المنافذ والأجهزة</button>
+                  <button type="button" class="seg-btn rep-tab-btn" data-rtab="clients">أجهزة العملاء (MAC)</button>
+                </div>
+              </div>
+              <div class="toolbar-group">
+                <button id="rep-csv-btn" type="button" class="btn btn-secondary btn-sm">تصدير CSV</button>
+                <button id="rep-print-btn" type="button" class="btn btn-primary btn-sm">طباعة A4</button>
+              </div>
+            </div>
+            <div class="panel-body" style="border-bottom:1px solid var(--border);background:var(--bg-subtle);">
+              <div class="toolbar-group" style="gap:8px;flex-wrap:wrap;">
+                <div class="field"><label for="rep-from">من تاريخ</label><input id="rep-from" type="date" style="min-height:36px;"></div>
+                <div class="field"><label for="rep-to">إلى تاريخ</label><input id="rep-to" type="date" style="min-height:36px;"></div>
+                <div class="field">
+                  <label for="rep-group">التجميع</label>
+                  <select id="rep-group" style="min-height:36px;">
+                    <option value="detail">تفصيلي</option>
+                    <option value="daily">يومي</option>
+                    <option value="monthly">شهري</option>
+                  </select>
+                </div>
+                <div class="field"><label for="rep-profile">الباقة</label><select id="rep-profile" style="min-height:36px;"><option value="">كل الباقات</option></select></div>
+                <div class="field"><label for="rep-pos">نقطة البيع</label><select id="rep-pos" style="min-height:36px;"><option value="">كل نقاط البيع</option></select></div>
+                <div id="rep-sales-opts" class="toolbar-group" style="align-self:flex-end;padding-bottom:6px;">
+                  <label class="check-row"><input id="rep-inc-usage" type="checkbox" checked><span>عرض الاستهلاك</span></label>
+                  <label class="check-row"><input id="rep-deduct-comm" type="checkbox" checked><span>خصم العمولات</span></label>
+                </div>
+                <div style="align-self:flex-end;"><button id="rep-refresh-btn" type="button" class="btn btn-primary btn-sm">عرض التقرير</button></div>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="responsive-cards">
+                <thead id="rep-table-head"></thead>
+                <tbody id="rep-table-body"></tbody>
+              </table>
+            </div>
+            <div id="rep-totals-strip" class="totals-bar" style="display:none;"></div>
           </div>
         </section>
 
@@ -1175,67 +1320,212 @@
 
         <!-- 8. نقاط البيع والموزعون (POS) -->
         <section id="view-pos" class="view-panel">
-          <div class="split-grid">
-            <div class="panel">
-              <div class="panel-header">
-                <h2 class="panel-title">إضافة / تعديل نقطة بيع أو موزع</h2>
-                <button id="pos-reset-btn" type="button" class="btn btn-secondary btn-sm">جديد</button>
+          <div class="panel" style="margin-bottom:14px;">
+            <div class="panel-header">
+              <div class="toolbar-group">
+                <h2 class="panel-title">نقاط البيع، الجرد، والدفتر المالي</h2>
+                <div class="studio-seg">
+                  <button type="button" class="seg-btn pos-tab-btn active" data-postab="inventory">جرد نقاط البيع والتسوية</button>
+                  <button type="button" class="seg-btn pos-tab-btn" data-postab="ledger">الدفتر المالي</button>
+                  <button type="button" class="seg-btn pos-tab-btn" data-postab="manage">تعريف وإدارة النقاط</button>
+                </div>
               </div>
-              <div class="panel-body">
-                <form id="pos-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
-                  <input type="hidden" id="pos-id">
-                  <div class="field"><label for="pos-name">اسم النقطة *</label><input id="pos-name" type="text" required placeholder="مثال: بقالة الأمل"></div>
-                  <div class="field"><label for="pos-code">رقم النقطة (Code)</label><input id="pos-code" type="text" class="mono" placeholder="POS-01"></div>
-                  <div class="field">
-                    <label for="pos-type">النوع</label>
-                    <select id="pos-type">
-                      <option value="pos">نقطة بيع / بقالة</option>
-                      <option value="reseller">موزع</option>
-                      <option value="main_cash">الصندوق الأساسي</option>
-                      <option value="wallet">محفظة إلكترونية (جيب/جوالي)</option>
-                    </select>
-                  </div>
-                  <div class="field"><label for="pos-phone">الهاتف</label><input id="pos-phone" type="text" class="mono"></div>
-                  <div class="field"><label for="pos-loc">العنوان / الموقع</label><input id="pos-loc" type="text"></div>
-                  <div class="field">
-                    <label for="pos-comm">العمولة</label>
-                    <div class="input-with-btn">
-                      <input id="pos-comm" type="number" step="0.01" min="0" value="0">
-                      <select id="pos-comm-mode" style="max-width:105px;"><option value="percent">%</option><option value="fixed">ثابت</option></select>
-                    </div>
-                  </div>
-                  <div class="field"><label for="pos-prefix">بادئة كروت النقطة (Prefix)</label><input id="pos-prefix" type="text" class="mono" placeholder="تُطبّق تلقائياً بالدفعة"></div>
-                  <div class="field"><label for="pos-suffix">نهاية كروت النقطة (Suffix)</label><input id="pos-suffix" type="text" class="mono"></div>
-                  <div class="field" style="grid-column:1 / -1;"><label for="pos-notes">ملاحظات</label><input id="pos-notes" type="text"></div>
-                  <div class="field" style="grid-column:1 / -1;">
-                    <div class="toolbar-group">
-                      <label class="check-row"><input id="pos-alerts" type="checkbox" checked><span>تفعيل التنبيهات لهذه النقطة</span></label>
-                      <label class="check-row"><input id="pos-active" type="checkbox" checked><span>النقطة نشطة</span></label>
-                    </div>
-                  </div>
-                  <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">حفظ نقطة البيع</button></div>
-                </form>
+              <div class="toolbar-group">
+                <label class="check-row"><input id="pos-ignore-arch" type="checkbox"><span>تجاهل الطبعات المؤرشفة</span></label>
+                <button id="pos-refresh-inv-btn" type="button" class="btn btn-secondary btn-sm">تحديث الجرد</button>
               </div>
             </div>
+          </div>
 
-            <div class="panel">
+          <!-- POS Tab 1: Inventory Top Table + Bottom Breakdown -->
+          <div id="pos-pane-inventory" class="pos-subpane active">
+            <div class="panel" style="margin-bottom:14px;">
               <div class="panel-header">
-                <h2 class="panel-title">نقاط البيع المسجلة</h2>
+                <h2 class="panel-title">ملخص جرد نقاط البيع والمستحقات</h2>
+                <span class="field-hint">اضغط على أي نقطة لعرض تفاصيل الدفعات والطبعات بالأسفل</span>
               </div>
               <div class="table-wrap">
                 <table class="responsive-cards">
                   <thead>
                     <tr>
-                      <th>الرقم</th>
-                      <th>الاسم / النوع</th>
-                      <th>العمولة</th>
-                      <th>بادئة / نهاية</th>
-                      <th>الحالة</th>
+                      <th>النقطة</th>
+                      <th>الإجمالي</th>
+                      <th>المباع</th>
+                      <th>المتبقي</th>
+                      <th>غير المصفّى</th>
+                      <th>الدفعات / الطبعات</th>
+                      <th>المدفوع</th>
+                      <th>الرصيد المستحق</th>
                       <th>إجراءات</th>
                     </tr>
                   </thead>
-                  <tbody id="pos-body"></tbody>
+                  <tbody id="pos-inv-body"></tbody>
                 </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div class="toolbar-group">
+                  <h2 id="pos-bd-title" class="panel-title">تفصيل الدفعات والطبعات للنقطة المختارة</h2>
+                  <div class="studio-seg">
+                    <button id="pos-bd-group-batch" type="button" class="seg-btn active">حسب الدفعة</button>
+                    <button id="pos-bd-group-prof" type="button" class="seg-btn">حسب الباقة</button>
+                  </div>
+                </div>
+                <div class="toolbar-group">
+                  <input id="pos-bd-from" type="date" class="control-input" style="width:auto;min-height:34px;">
+                  <input id="pos-bd-to" type="date" class="control-input" style="width:auto;min-height:34px;">
+                  <button id="pos-bd-apply-btn" type="button" class="btn btn-secondary btn-sm">تصفية</button>
+                  <button id="pos-settle-selected-btn" type="button" class="btn btn-primary btn-sm" style="display:none;">تسوية الجرد</button>
+                  <button id="pos-stmt-selected-btn" type="button" class="btn btn-secondary btn-sm" style="display:none;">كشف حساب A4</button>
+                </div>
+              </div>
+              <div id="pos-bd-avg" class="studio-metrics-pill" style="margin:10px 14px;display:none;"></div>
+              <div class="table-wrap">
+                <table class="responsive-cards">
+                  <thead>
+                    <tr>
+                      <th>المرجع</th>
+                      <th>الباقة</th>
+                      <th>طبعات/دفعات</th>
+                      <th>الإجمالي</th>
+                      <th>المباع</th>
+                      <th>المتبقي</th>
+                      <th>الإيراد</th>
+                      <th>العمولة</th>
+                      <th>الصافي</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pos-bd-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- POS Tab 2: Immutable Financial Ledger -->
+          <div id="pos-pane-ledger" class="pos-subpane" style="display:none;">
+            <div class="telemetry-strip" style="margin-bottom:14px;">
+              <div class="telemetry-cell"><div class="telemetry-label">المصفّى إجمالاً</div><div id="fin-settled-gross" class="telemetry-val num">0</div></div>
+              <div class="telemetry-cell"><div class="telemetry-label">العمولات المخصومة</div><div id="fin-commissions" class="telemetry-val num">0</div></div>
+              <div class="telemetry-cell"><div class="telemetry-label">إجمالي التحصيل النقدي</div><div id="fin-payments" class="telemetry-val num" style="color:var(--ok-text);">0</div></div>
+              <div class="telemetry-cell"><div class="telemetry-label">إجمالي المصروفات</div><div id="fin-expenses" class="telemetry-val num" style="color:var(--err-text);">0</div></div>
+              <div class="telemetry-cell"><div class="telemetry-label">رصيد الصندوق</div><div id="fin-cash-balance" class="telemetry-val num" style="color:var(--accent);">0</div></div>
+              <div class="telemetry-cell"><div class="telemetry-label">مستحقات لدى النقاط</div><div id="fin-receivables" class="telemetry-val num" style="color:var(--warn-text);">0</div></div>
+            </div>
+
+            <div class="split-grid">
+              <div class="panel">
+                <div class="panel-header"><h2 class="panel-title">تسجيل قيد مالي (تحصيل / مصروف / تسوية)</h2></div>
+                <div class="panel-body">
+                  <form id="ledger-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
+                    <div class="field">
+                      <label for="ld-type">نوع القيد</label>
+                      <select id="ld-type">
+                        <option value="reseller_payment">تحصيل نقدي من نقطة بيع</option>
+                        <option value="expense">مصروف تشغيلي</option>
+                        <option value="adjustment">قيد تعديل / تسوية</option>
+                      </select>
+                    </div>
+                    <div class="field"><label for="ld-pos">نقطة البيع (للتحصيل)</label><select id="ld-pos"><option value="">-- صندوق عام / مصروف --</option></select></div>
+                    <div class="field"><label for="ld-amount">المبلغ *</label><input id="ld-amount" type="number" step="0.01" required></div>
+                    <div class="field"><label for="ld-cat">التصنيف / السند</label><input id="ld-cat" type="text" placeholder="مثال: سند قبض #12 / وقود"></div>
+                    <div class="field" style="grid-column:1 / -1;"><label for="ld-note">البيان / الملاحظة</label><input id="ld-note" type="text" placeholder="تفاصيل العملية المالية"></div>
+                    <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">ترحيل القيد للدفتر</button></div>
+                  </form>
+                  <div class="field-hint" style="margin-top:8px;">الدفتر المالي غير قابل للحذف أو التعديل لحماية الحسابات؛ التصحيح يتم عبر قيد عكسي فقط.</div>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">سجل الدفتر المالي</h2>
+                  <div class="toolbar-group">
+                    <select id="ld-filter-type" class="control-input" style="width:auto;min-height:34px;">
+                      <option value="">كل القيود</option>
+                      <option value="reseller_settlement">تسويات الجرد</option>
+                      <option value="reseller_payment">تحصيل نقدي</option>
+                      <option value="expense">مصروفات</option>
+                      <option value="adjustment">تعديلات</option>
+                      <option value="reversal">قيود عكسية</option>
+                    </select>
+                    <select id="ld-filter-pos" class="control-input" style="width:auto;min-height:34px;"><option value="">كل النقاط</option></select>
+                  </div>
+                </div>
+                <div class="table-wrap" style="max-height:420px;overflow:auto;">
+                  <table class="responsive-cards">
+                    <thead><tr><th>#</th><th>التاريخ</th><th>النوع</th><th>النقطة</th><th>المبلغ</th><th>البيان</th><th>الحالة</th><th>إجراء</th></tr></thead>
+                    <tbody id="ledger-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- POS Tab 3: Manage POS Points (existing form & table) -->
+          <div id="pos-pane-manage" class="pos-subpane" style="display:none;">
+            <div class="split-grid">
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">إضافة / تعديل نقطة بيع أو موزع</h2>
+                  <button id="pos-reset-btn" type="button" class="btn btn-secondary btn-sm">جديد</button>
+                </div>
+                <div class="panel-body">
+                  <form id="pos-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
+                    <input type="hidden" id="pos-id">
+                    <div class="field"><label for="pos-name">اسم النقطة *</label><input id="pos-name" type="text" required placeholder="مثال: بقالة الأمل"></div>
+                    <div class="field"><label for="pos-code">رقم النقطة (Code)</label><input id="pos-code" type="text" class="mono" placeholder="POS-01"></div>
+                    <div class="field">
+                      <label for="pos-type">النوع</label>
+                      <select id="pos-type">
+                        <option value="pos">نقطة بيع / بقالة</option>
+                        <option value="reseller">موزع</option>
+                        <option value="main_cash">الصندوق الأساسي</option>
+                        <option value="wallet">محفظة إلكترونية (جيب/جوالي)</option>
+                      </select>
+                    </div>
+                    <div class="field"><label for="pos-phone">الهاتف</label><input id="pos-phone" type="text" class="mono"></div>
+                    <div class="field"><label for="pos-loc">العنوان / الموقع</label><input id="pos-loc" type="text"></div>
+                    <div class="field">
+                      <label for="pos-comm">العمولة</label>
+                      <div class="input-with-btn">
+                        <input id="pos-comm" type="number" step="0.01" min="0" value="0">
+                        <select id="pos-comm-mode" style="max-width:105px;"><option value="percent">%</option><option value="fixed">ثابت</option></select>
+                      </div>
+                    </div>
+                    <div class="field"><label for="pos-prefix">بادئة كروت النقطة (Prefix)</label><input id="pos-prefix" type="text" class="mono" placeholder="تُطبّق تلقائياً بالدفعة"></div>
+                    <div class="field"><label for="pos-suffix">نهاية كروت النقطة (Suffix)</label><input id="pos-suffix" type="text" class="mono"></div>
+                    <div class="field" style="grid-column:1 / -1;"><label for="pos-notes">ملاحظات</label><input id="pos-notes" type="text"></div>
+                    <div class="field" style="grid-column:1 / -1;">
+                      <div class="toolbar-group">
+                        <label class="check-row"><input id="pos-alerts" type="checkbox" checked><span>تفعيل التنبيهات لهذه النقطة</span></label>
+                        <label class="check-row"><input id="pos-active" type="checkbox" checked><span>النقطة نشطة</span></label>
+                      </div>
+                    </div>
+                    <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">حفظ نقطة البيع</button></div>
+                  </form>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">نقاط البيع المسجلة</h2>
+                </div>
+                <div class="table-wrap">
+                  <table class="responsive-cards">
+                    <thead>
+                      <tr>
+                        <th>الرقم</th>
+                        <th>الاسم / النوع</th>
+                        <th>العمولة</th>
+                        <th>بادئة / نهاية</th>
+                        <th>الحالة</th>
+                        <th>إجراءات</th>
+                      </tr>
+                    </thead>
+                    <tbody id="pos-body"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </div>
@@ -1365,16 +1655,122 @@
               <div class="panel-header"><h2 class="panel-title">لوحة الصيانة والنسخ الاحتياطي</h2></div>
               <div class="panel-body">
                 <div id="maint-status-box" class="sub-card" style="margin-bottom:14px;">جاري قراءة حالة القاعدة...</div>
-                <div class="toolbar-group">
+                <div class="toolbar-group" style="margin-bottom:18px;">
                   <button id="maint-backup-btn" type="button" class="btn btn-primary">تحميل نسخة احتياطية (.db)</button>
                   <button id="maint-vacuum-btn" type="button" class="btn btn-secondary">تنظيف وضغط القاعدة (VACUUM)</button>
                   <button id="maint-cleanup-open-btn" type="button" class="btn btn-danger">التنظيف المفلتر</button>
+                </div>
+
+                <div class="sub-card">
+                  <div class="panel-header" style="padding:0 0 10px;border:0;">
+                    <strong style="font-size:14px;">بوت Telegram (نسخ يومي + تنبيهات ذكية)</strong>
+                    <span id="s-tg-last-backup" class="field-hint">لم يرسل بعد</span>
+                  </div>
+                  <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;">
+                    <div class="field" style="grid-column:1 / -1;">
+                      <label for="s-tg-token">Bot Token</label>
+                      <div class="input-with-btn">
+                        <input id="s-tg-token" type="password" class="mono" placeholder="123456:ABC-DEF...">
+                        <button id="tg-clear-token-btn" type="button" class="btn btn-secondary btn-sm">مسح</button>
+                      </div>
+                      <span id="s-tg-token-hint" class="field-hint"></span>
+                    </div>
+                    <div class="field"><label for="s-tg-chat-id">Chat ID</label><input id="s-tg-chat-id" type="text" class="mono" placeholder="-100123456789"></div>
+                    <div class="field"><label for="s-mass-outage">عتبة السقوط الجماعي (متصلين)</label><input id="s-mass-outage" type="number" min="2" max="500" value="5"></div>
+                    <div class="field" style="grid-column:1 / -1;">
+                      <div class="toolbar-group">
+                        <label class="check-row"><input id="s-tg-enabled" type="checkbox"><span>تفعيل Telegram</span></label>
+                        <label class="check-row"><input id="s-tg-backup-daily" type="checkbox"><span>نسخ يومي مضغوط (.db.gz)</span></label>
+                        <label class="check-row"><input id="s-tg-outage" type="checkbox"><span>تنبيه السقوط الجماعي</span></label>
+                        <label class="check-row"><input id="s-tg-smart" type="checkbox"><span>إرسال التنبيهات الذكية</span></label>
+                      </div>
+                    </div>
+                    <div class="field" style="grid-column:1 / -1;">
+                      <div class="toolbar-group">
+                        <button id="tg-save-btn" type="button" class="btn btn-primary btn-sm">حفظ إعدادات Telegram</button>
+                        <button id="tg-test-btn" type="button" class="btn btn-secondary btn-sm">إرسال رسالة اختبار</button>
+                        <button id="tg-backup-btn" type="button" class="btn btn-secondary btn-sm">إرسال نسخة .db.gz الآن</button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
         </section>
+
+        <!-- 13. المستخدمون والصلاحيات وسجل التدقيق -->
+        <section id="view-users" class="view-panel">
+          <div class="split-grid">
+            <div id="users-manage-panel" class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">إدارة المستخدمين وصلاحيات RBAC</h2>
+                <button id="u-reset-btn" type="button" class="btn btn-secondary btn-sm">مستخدم جديد</button>
+              </div>
+              <div class="panel-body">
+                <form id="user-form" class="form-grid" style="grid-template-columns:1fr 1fr;margin-bottom:14px;">
+                  <input type="hidden" id="u-id">
+                  <div class="field"><label for="u-username">اسم المستخدم *</label><input id="u-username" type="text" required></div>
+                  <div class="field"><label for="u-password">كلمة المرور</label><input id="u-password" type="password" placeholder="6+ أحرف (أو اتركه عند التعديل)"></div>
+                  <div class="field">
+                    <label for="u-role">الدور / الصلاحية</label>
+                    <select id="u-role">
+                      <option value="owner">مالك النظام (Owner)</option>
+                      <option value="accountant">محاسب (Accountant)</option>
+                      <option value="technician">فني شبكات (Technician)</option>
+                      <option value="reseller">بقالة / موزع (Reseller)</option>
+                    </select>
+                  </div>
+                  <div id="u-pos-wrap" class="field" style="display:none;"><label for="u-reseller">نقطة البيع المربوطة</label><select id="u-reseller"></select></div>
+                  <div class="field"><label class="check-row" style="margin-top:24px;"><input id="u-active" type="checkbox" checked><span>الحساب نشط</span></label></div>
+                  <div class="field" style="justify-content:flex-end;"><button type="submit" class="btn btn-primary">حفظ المستخدم</button></div>
+                </form>
+                <div class="table-wrap">
+                  <table class="responsive-cards">
+                    <thead><tr><th>المستخدم</th><th>الدور</th><th>النقطة</th><th>الحالة</th><th>تعديل</th></tr></thead>
+                    <tbody id="users-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">سجل التدقيق (Audit Logs)</h2>
+                <div class="toolbar-group">
+                  <input id="audit-action-filter" type="text" class="control-input" placeholder="تصفية حسب الإجراء..." style="width:auto;min-height:34px;">
+                  <button id="audit-refresh-btn" type="button" class="btn btn-secondary btn-sm">تحديث</button>
+                </div>
+              </div>
+              <div class="table-wrap" style="max-height:540px;overflow:auto;">
+                <table class="responsive-cards">
+                  <thead><tr><th>الوقت</th><th>المنفذ</th><th>الإجراء</th><th>الهدف</th><th>التفاصيل</th></tr></thead>
+                  <tbody id="audit-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
+    </div>
+  </div>
+
+  <!-- نافذة تسوية الجرد لنقطة بيع -->
+  <div id="settlement-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width:520px;">
+      <div class="modal-head">
+        <strong>معاينة تسوية الجرد (<span id="settle-pos-name"></span>)</strong>
+        <button id="settle-close-btn" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="settle-pos-id">
+        <div id="settle-preview-summary" class="sub-card" style="margin-bottom:12px;"></div>
+        <div class="field" style="margin-bottom:12px;">
+          <label for="settle-note">ملاحظة التسوية (تُسجّل في الدفتر المالي)</label>
+          <input id="settle-note" type="text" placeholder="اختياري — مثال: تسوية مبيعات شهر ديسمبر">
+        </div>
+        <button id="settle-confirm-btn" type="button" class="btn btn-primary" style="width:100%;">تأكيد التسوية وإغلاق الكروت المصفّاة</button>
+      </div>
     </div>
   </div>
 
@@ -1606,7 +2002,7 @@
     تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل 772432226
   </footer>
 
-  <script src="/qrcode.js?v=2.2"></script>
-  <script src="/app.js?v=2.2"></script>
+  <script src="/qrcode.js?v=3.0"></script>
+  <script src="/app.js?v=3.0"></script>
 </body>
 </html>

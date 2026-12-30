@@ -161,7 +161,13 @@ pub struct SessionClaims {
     pub admin_id: i64,
     pub username: String,
     pub role: String,
+    pub reseller_id: Option<i64>,
     pub exp: i64,
+}
+
+/// Check if a role string is permitted within an allowed roles slice.
+pub fn role_allowed(role: &str, allowed: &[&str]) -> bool {
+    allowed.iter().any(|&r| r == role)
 }
 
 /// Sign an admin session token (`payload_hex.sig_hex`) valid for `ttl_sec`.
@@ -170,11 +176,13 @@ pub fn sign_session_token(
     admin_id: i64,
     username: &str,
     role: &str,
+    reseller_id: Option<i64>,
     now: i64,
     ttl_sec: i64,
 ) -> String {
     let exp = now + ttl_sec;
-    let payload = format!("{admin_id}|{username}|{role}|{exp}");
+    let res_val = reseller_id.unwrap_or(0);
+    let payload = format!("{admin_id}|{username}|{role}|{exp}|{res_val}");
     let payload_hex = hex_encode(payload.as_bytes());
     let mut mac = <HmacSha256 as Mac>::new_from_slice(secret).expect("HMAC key");
     mac.update(payload_hex.as_bytes());
@@ -196,13 +204,19 @@ pub fn verify_session_token(secret: &[u8; 32], token: &str, now: i64) -> Option<
     let payload_bytes = hex_decode(payload_hex).ok()?;
     let payload = String::from_utf8(payload_bytes).ok()?;
     let parts: Vec<&str> = payload.split('|').collect();
-    if parts.len() != 4 {
+    if parts.len() != 4 && parts.len() != 5 {
         return None;
     }
     let admin_id = parts[0].parse::<i64>().ok()?;
     let username = parts[1].to_string();
     let role = parts[2].to_string();
     let exp = parts[3].parse::<i64>().ok()?;
+    let reseller_id = if parts.len() == 5 {
+        let v = parts[4].parse::<i64>().ok()?;
+        if v > 0 { Some(v) } else { None }
+    } else {
+        None
+    };
     if now >= exp {
         return None;
     }
@@ -210,6 +224,7 @@ pub fn verify_session_token(secret: &[u8; 32], token: &str, now: i64) -> Option<
         admin_id,
         username,
         role,
+        reseller_id,
         exp,
     })
 }

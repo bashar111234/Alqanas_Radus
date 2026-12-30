@@ -421,6 +421,8 @@ pub async fn handle_access_request(
                             sector_id: old.sector_id,
                             framed_ip: old.framed_ip,
                             calling_station_id: old.calling_station_id,
+                            called_station_id: old.called_station_id,
+                            nas_port_id: old.nas_port_id,
                             started_at: old.started_at,
                             stopped_at: now,
                             duration_sec: old.session_time_sec,

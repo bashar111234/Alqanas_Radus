@@ -6,12 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
-/// Run periodic Batch Flusher, Stale Session Watchdog, and optional auto-cleanup.
+/// Run periodic Batch Flusher, Stale Session Watchdog, Smart Analytics, Mass Outage & Telegram Backup.
 pub async fn run_watchdog(state: Arc<AppState>, mut shutdown_rx: tokio::sync::watch::Receiver<bool>) {
     let mut last_flush = chrono::Utc::now().timestamp();
     let mut last_stale_check = last_flush;
     let mut last_auto_cleanup = last_flush;
     let mut last_auto_archive = last_flush;
+    let mut last_smart_scan = last_flush - 3570; // first scan ~30s after boot, then hourly
+    let mut last_tg_backup_check = last_flush - 270;
 
     loop {
         let interval = Duration::from_secs(5);
@@ -42,6 +44,28 @@ pub async fn run_watchdog(state: Arc<AppState>, mut shutdown_rx: tokio::sync::wa
             last_stale_check = now;
             if let Err(e) = cleanup_stale_sessions(&state, now).await {
                 warn!(error = %e, "Stale session cleanup error");
+            }
+            crate::finance::analytics::check_mass_outage_and_notify(&state, now).await;
+        }
+
+        if now - last_smart_scan >= 3600 && is_time_sane(now, cfg.last_known_time, cfg.time_guard_enabled) {
+            last_smart_scan = now;
+            if let Err(e) = crate::finance::analytics::scan_smart_alerts(&state, now, true).await {
+                warn!(error = %e, "Periodic smart analytics scan error");
+            }
+        }
+
+        if cfg.telegram_enabled
+            && cfg.telegram_backup_daily
+            && now - last_tg_backup_check >= 300
+            && is_time_sane(now, cfg.last_known_time, cfg.time_guard_enabled)
+        {
+            last_tg_backup_check = now;
+            let today = date_str_in_tz(now, &cfg.timezone);
+            if cfg.telegram_last_backup_date != today {
+                if let Err(e) = crate::finance::telegram::send_compressed_backup(&state, "نسخة احتياطية يومية آلية").await {
+                    warn!(error = %e, "Daily Telegram backup error");
+                }
             }
         }
 

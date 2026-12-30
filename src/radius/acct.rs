@@ -270,6 +270,8 @@ pub async fn handle_accounting_request(
                         .map(|ip| ip.to_string())
                         .or(s.framed_ip),
                     calling_station_id: pkt.get_string(ATTR_CALLING_STATION_ID).or(s.calling_station_id),
+                    called_station_id: pkt.get_string(ATTR_CALLED_STATION_ID).or(s.called_station_id),
+                    nas_port_id: pkt.get_string(ATTR_NAS_PORT_ID).or(s.nas_port_id),
                     started_at: s.started_at,
                     stopped_at: now,
                     duration_sec: pkt_time.max(s.session_time_sec),
@@ -308,6 +310,8 @@ pub async fn handle_accounting_request(
                         sector_id,
                         framed_ip,
                         calling_station_id: pkt.get_string(ATTR_CALLING_STATION_ID),
+                        called_station_id,
+                        nas_port_id,
                         started_at: now.saturating_sub(pkt_time),
                         stopped_at: now,
                         duration_sec: pkt_time,

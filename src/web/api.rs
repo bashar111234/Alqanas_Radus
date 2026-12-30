@@ -89,6 +89,24 @@ impl FromRequestParts<Arc<AppState>> for AuthAdmin {
     }
 }
 
+pub fn require_roles(admin: &AuthAdmin, allowed: &[&str]) -> Result<(), ApiError> {
+    if !security::role_allowed(&admin.0.role, allowed) {
+        return Err(ApiError::unauthorized("صلاحياتك لا تسمح بهذه العملية"));
+    }
+    Ok(())
+}
+
+pub fn reseller_scope(admin: &AuthAdmin) -> Result<Option<i64>, ApiError> {
+    if admin.0.role == "reseller" {
+        match admin.0.reseller_id {
+            Some(rid) if rid > 0 => Ok(Some(rid)),
+            _ => Err(ApiError::unauthorized("حساب الموزع غير مربوط بنقطة بيع")),
+        }
+    } else {
+        Ok(None)
+    }
+}
+
 fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     let cookie_hdr = headers.get(COOKIE)?.to_str().ok()?;
     for part in cookie_hdr.split(';') {
@@ -131,6 +149,7 @@ pub async fn login(
         admin.id,
         &admin.username,
         &admin.role,
+        admin.reseller_id,
         now,
         SESSION_TTL_SEC,
     );
@@ -141,7 +160,8 @@ pub async fn login(
     let mut resp = Json(serde_json::json!({
         "ok": true,
         "username": admin.username,
-        "role": admin.role
+        "role": admin.role,
+        "reseller_id": admin.reseller_id
     }))
     .into_response();
     resp.headers_mut()
@@ -168,7 +188,8 @@ pub async fn me(
                 "authenticated": true,
                 "admin_id": claims.admin_id,
                 "username": claims.username,
-                "role": claims.role
+                "role": claims.role,
+                "reseller_id": claims.reseller_id
             }));
         }
     }
@@ -330,6 +351,7 @@ pub async fn create_nas(
     State(state): State<Arc<AppState>>,
     Json(req): Json<NasReq>,
 ) -> Result<Json<NasClientView>, ApiError> {
+    require_roles(&admin, &["owner", "technician"])?;
     let name = req.name.trim().to_string();
     let ip = req.ip_address.trim().to_string();
     let secret = req.secret.unwrap_or_default();
@@ -434,6 +456,7 @@ pub async fn delete_nas(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["owner", "technician"])?;
     let deleted = state
         .db
         .send_write(|reply| DbWriteCmd::DeleteNas { id, reply })
@@ -530,6 +553,7 @@ pub async fn create_profile(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ProfileReq>,
 ) -> Result<Json<crate::models::Profile>, ApiError> {
+    require_roles(&admin, &["owner", "technician"])?;
     let name = req.name.trim().to_string();
     let mikrotik_group = req.mikrotik_group.trim().to_string();
     if name.is_empty() || mikrotik_group.is_empty() {
@@ -567,6 +591,7 @@ pub async fn update_profile(
     Path(id): Path<i64>,
     Json(req): Json<ProfileReq>,
 ) -> Result<Json<crate::models::Profile>, ApiError> {
+    require_roles(&admin, &["owner", "technician"])?;
     let name = req.name.trim().to_string();
     let mikrotik_group = req.mikrotik_group.trim().to_string();
     if name.is_empty() || mikrotik_group.is_empty() {
@@ -602,6 +627,7 @@ pub async fn delete_profile(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["owner", "technician"])?;
     let deleted = state
         .db
         .send_write(|reply| DbWriteCmd::DeleteProfile { id, reply })
@@ -711,10 +737,15 @@ pub struct CreateBatchReq {
 }
 
 pub async fn list_batches(
-    _admin: AuthAdmin,
+    admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<crate::models::BatchSummary>>, ApiError> {
-    Ok(Json(state.db.list_batches().await?))
+    let scope = reseller_scope(&admin)?;
+    let mut items = state.db.list_batches().await?;
+    if let Some(rid) = scope {
+        items.retain(|b| b.reseller_id == Some(rid));
+    }
+    Ok(Json(items))
 }
 
 pub async fn create_batch(
@@ -722,6 +753,7 @@ pub async fn create_batch(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateBatchReq>,
 ) -> Result<Json<crate::models::BatchPrintResponse>, ApiError> {
+    require_roles(&admin, &["owner", "accountant", "technician"])?;
     if req.quantity == 0 || req.quantity > 50_000 {
         return Err(ApiError::bad_request("الكمية يجب أن تكون بين 1 و 50,000 كرت"));
     }
@@ -1035,10 +1067,17 @@ pub async fn archive_batch(
 }
 
 pub async fn print_batch(
-    _admin: AuthAdmin,
+    admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<crate::models::BatchPrintResponse>, ApiError> {
+    if let Some(rid) = reseller_scope(&admin)? {
+        let batches = state.db.list_batches().await?;
+        let owns = batches.iter().any(|b| b.id == id && b.reseller_id == Some(rid));
+        if !owns {
+            return Err(ApiError::unauthorized("صلاحياتك لا تسمح بطباعة هذه الدفعة"));
+        }
+    }
     let res = state
         .db
         .get_batch_for_print(id)
@@ -1065,16 +1104,17 @@ pub struct VoucherQuery {
 }
 
 pub async fn list_vouchers(
-    _admin: AuthAdmin,
+    admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
     Query(q): Query<VoucherQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let scope = reseller_scope(&admin)?;
     let filter = VoucherFilterParams {
         search: q.search,
         status: q.status,
         profile_id: q.profile_id.filter(|&v| v > 0),
         batch_id: q.batch_id.filter(|&v| v > 0),
-        reseller_id: q.reseller_id.filter(|&v| v > 0),
+        reseller_id: scope.or_else(|| q.reseller_id.filter(|&v| v > 0)),
         is_archived: q.is_archived,
         expired_only: q.expired_only.unwrap_or(false),
         sort_by: q.sort_by,
@@ -1225,6 +1265,8 @@ pub async fn set_voucher_status(
                         sector_id: s.sector_id,
                         framed_ip: s.framed_ip,
                         calling_station_id: s.calling_station_id,
+                        called_station_id: s.called_station_id,
+                        nas_port_id: s.nas_port_id,
                         started_at: s.started_at,
                         stopped_at: now,
                         duration_sec: s.session_time_sec,
@@ -1281,16 +1323,18 @@ pub async fn unlock_voucher_mac(
 // ---- Live Sessions & CoA/PoD ----
 
 pub async fn list_active_sessions(
-    _admin: AuthAdmin,
+    admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
-) -> Json<Vec<ActiveSession>> {
+) -> Result<Json<Vec<ActiveSession>>, ApiError> {
+    let scope = reseller_scope(&admin)?;
     let mut sessions: Vec<ActiveSession> = state
         .active_sessions
         .iter()
+        .filter(|e| scope.is_none() || e.value().reseller_id == scope)
         .map(|e| e.value().clone())
         .collect();
     sessions.sort_by(|a, b| b.started_at.cmp(&a.started_at));
-    Json(sessions)
+    Ok(Json(sessions))
 }
 
 #[derive(Deserialize)]
@@ -1356,6 +1400,8 @@ pub async fn disconnect_session(
                 sector_id: sess.sector_id,
                 framed_ip: sess.framed_ip,
                 calling_station_id: sess.calling_station_id,
+                called_station_id: sess.called_station_id,
+                nas_port_id: sess.nas_port_id,
                 started_at: sess.started_at,
                 stopped_at: now,
                 duration_sec: sess.session_time_sec,
@@ -1403,8 +1449,22 @@ pub async fn list_auth_logs(
 pub async fn get_settings(
     _admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
-) -> Json<crate::models::SystemSettings> {
-    Json(state.settings_snapshot())
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let s = state.settings_snapshot();
+    let mut val = serde_json::to_value(&s).map_err(|e| ApiError::internal(e.to_string()))?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("telegram_has_token".to_string(), serde_json::json!(!s.telegram_bot_token.is_empty()));
+        let masked = if s.telegram_bot_token.chars().count() > 8 {
+            let tail: String = s.telegram_bot_token.chars().rev().take(4).collect::<String>().chars().rev().collect();
+            format!("****{tail}")
+        } else if !s.telegram_bot_token.is_empty() {
+            "****".to_string()
+        } else {
+            String::new()
+        };
+        obj.insert("telegram_bot_token_masked".to_string(), serde_json::json!(masked));
+    }
+    Ok(Json(val))
 }
 
 pub async fn update_settings(
@@ -1412,6 +1472,9 @@ pub async fn update_settings(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<HashMap<String, serde_json::Value>>,
 ) -> Result<Json<crate::models::SystemSettings>, ApiError> {
+    if !security::role_allowed(&admin.0.role, &["owner", "accountant", "technician"]) {
+        return Err(ApiError::unauthorized("صلاحياتك لا تسمح بتعديل إعدادات النظام"));
+    }
     let allowed_keys = [
         "brute_force_enabled",
         "brute_force_max_attempts",
@@ -1429,11 +1492,39 @@ pub async fn update_settings(
         "ui_theme",
         "ui_numerals",
         "auto_archive_consumed_batches",
+        "smart_alerts_enabled",
+        "smart_drop_percent",
+        "smart_growth_percent",
+        "smart_top_devices_limit",
+        "smart_compare_days",
+        "smart_notify_type",
+        "smart_alert_persistent",
+        "smart_snooze_minutes",
+        "toast_max_items",
+        "telegram_enabled",
+        "telegram_bot_token",
+        "telegram_chat_id",
+        "telegram_backup_daily",
+        "telegram_outage_alert",
+        "telegram_smart_alert",
+        "telegram_api_base",
+        "mass_outage_min_sessions",
     ];
 
     let mut pairs = Vec::new();
     for (k, v) in payload {
         if !allowed_keys.contains(&k.as_str()) {
+            continue;
+        }
+        if k == "telegram_bot_token" {
+            if let serde_json::Value::String(s) = v {
+                let trimmed = s.trim();
+                if trimmed == "__CLEAR__" {
+                    pairs.push((k, String::new()));
+                } else if !trimmed.is_empty() && !trimmed.starts_with("****") {
+                    pairs.push((k, trimmed.to_string()));
+                }
+            }
             continue;
         }
         let val_str = match v {
@@ -1882,6 +1973,8 @@ pub async fn disconnect_voucher_sessions(
                     sector_id: sess.sector_id,
                     framed_ip: sess.framed_ip.clone(),
                     calling_station_id: sess.calling_station_id.clone(),
+                    called_station_id: sess.called_station_id.clone(),
+                    nas_port_id: sess.nas_port_id.clone(),
                     started_at: sess.started_at,
                     stopped_at: now,
                     duration_sec: sess.session_time_sec,
@@ -2676,10 +2769,15 @@ pub struct PosReq {
 }
 
 pub async fn list_pos(
-    _admin: AuthAdmin,
+    admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<PosPoint>>, ApiError> {
-    Ok(Json(state.db.list_pos().await?))
+    let scope = reseller_scope(&admin)?;
+    let mut items = state.db.list_pos().await?;
+    if let Some(rid) = scope {
+        items.retain(|p| p.id == rid);
+    }
+    Ok(Json(items))
 }
 
 fn build_pos_input(name: String, req: PosReq) -> PosInput {
@@ -2704,6 +2802,7 @@ pub async fn create_pos(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PosReq>,
 ) -> Result<Json<PosPoint>, ApiError> {
+    require_roles(&admin, &["owner", "accountant"])?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(ApiError::bad_request("اسم نقطة البيع مطلوب"));
@@ -2870,6 +2969,7 @@ pub async fn run_vacuum(
     admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["owner"])?;
     let now = chrono::Utc::now().timestamp();
     state
         .db
@@ -2930,4 +3030,549 @@ pub async fn download_backup(
             .insert(axum::http::header::CONTENT_DISPOSITION, disp);
     }
     Ok(resp)
+}
+
+// ---- Stage 3: POS Inventory & Settlement, Finance Ledger, 6 Reports, Analytics, RBAC Users, Audit Logs & Telegram ----
+
+#[derive(Deserialize)]
+pub struct PosSummaryQuery {
+    pub ignore_archived: Option<bool>,
+}
+
+pub async fn pos_inventory_summary(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<PosSummaryQuery>,
+) -> Result<Json<Vec<crate::models::PosInventorySummary>>, ApiError> {
+    let scope = reseller_scope(&admin)?;
+    let list = crate::finance::get_pos_inventory_summary(
+        state.db.read_pool(),
+        scope,
+        q.ignore_archived.unwrap_or(false),
+    )
+    .await?;
+    Ok(Json(list))
+}
+
+#[derive(Deserialize)]
+pub struct PosBreakdownQuery {
+    pub group_by: Option<String>,
+    pub ignore_archived: Option<bool>,
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+}
+
+pub async fn pos_detail_breakdown(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Query(q): Query<PosBreakdownQuery>,
+) -> Result<Json<crate::models::PosDetailBreakdown>, ApiError> {
+    if let Some(rid) = reseller_scope(&admin)? {
+        if rid != id {
+            return Err(ApiError::unauthorized("صلاحياتك لا تسمح بعرض تفاصيل نقطة أخرى"));
+        }
+    }
+    let cfg = state.settings_snapshot();
+    let now = chrono::Utc::now().timestamp();
+    let (from_ts, to_ts) = if q.from_date.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false)
+        || q.to_date.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false)
+    {
+        let (f, t) = crate::finance::parse_date_bounds(
+            q.from_date.as_deref(),
+            q.to_date.as_deref(),
+            &cfg.timezone,
+            now,
+            30,
+        );
+        (Some(f), Some(t))
+    } else {
+        (None, None)
+    };
+    let out = crate::finance::get_pos_breakdown(
+        state.db.read_pool(),
+        id,
+        q.group_by.as_deref().unwrap_or("batch"),
+        q.ignore_archived.unwrap_or(false),
+        from_ts,
+        to_ts,
+    )
+    .await?
+    .ok_or_else(|| ApiError::not_found("نقطة البيع غير موجودة"))?;
+    Ok(Json(out))
+}
+
+pub async fn pos_settlement_preview(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<crate::models::SettlementPreview>, ApiError> {
+    if let Some(rid) = reseller_scope(&admin)? {
+        if rid != id {
+            return Err(ApiError::unauthorized("صلاحياتك لا تسمح بعرض تسوية نقطة أخرى"));
+        }
+    }
+    let prev = crate::finance::preview_pos_settlement(state.db.read_pool(), id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("نقطة البيع غير موجودة"))?;
+    Ok(Json(prev))
+}
+
+#[derive(Deserialize)]
+pub struct SettleReq {
+    pub note: Option<String>,
+}
+
+pub async fn pos_execute_settlement(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<SettleReq>,
+) -> Result<Json<crate::models::SettlementResult>, ApiError> {
+    require_roles(&admin, &["owner", "accountant"])?;
+    let now = chrono::Utc::now().timestamp();
+    let res = state
+        .db
+        .send_write(|reply| DbWriteCmd::ExecuteSettlement {
+            pos_id: id,
+            admin_id: admin.0.admin_id,
+            note: req.note,
+            now,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "pos_settlement",
+            Some(&id.to_string()),
+            Some(serde_json::to_string(&res).unwrap_or_default()),
+        )
+        .await;
+    Ok(Json(res))
+}
+
+pub async fn pos_statement(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<crate::models::PosStatementResponse>, ApiError> {
+    if let Some(rid) = reseller_scope(&admin)? {
+        if rid != id {
+            return Err(ApiError::unauthorized("صلاحياتك لا تسمح بطباعة كشف نقطة أخرى"));
+        }
+    }
+    let cfg = state.settings_snapshot();
+    let now = chrono::Utc::now().timestamp();
+    let stmt = crate::finance::build_pos_statement(state.db.read_pool(), id, cfg.default_currency, now)
+        .await?
+        .ok_or_else(|| ApiError::not_found("نقطة البيع غير موجودة"))?;
+    Ok(Json(stmt))
+}
+
+#[derive(Deserialize)]
+pub struct LedgerQuery {
+    pub reseller_id: Option<i64>,
+    pub entry_type: Option<String>,
+    pub limit: Option<i64>,
+}
+
+pub async fn list_finance_ledger(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<LedgerQuery>,
+) -> Result<Json<Vec<crate::models::FinancialLedgerEntry>>, ApiError> {
+    require_roles(&admin, &["owner", "accountant", "reseller"])?;
+    let scope = reseller_scope(&admin)?;
+    let eff_reseller = scope.or_else(|| q.reseller_id.filter(|&v| v > 0));
+    let list = crate::finance::list_ledger_entries(
+        state.db.read_pool(),
+        eff_reseller,
+        q.entry_type,
+        q.limit.unwrap_or(150),
+    )
+    .await?;
+    Ok(Json(list))
+}
+
+#[derive(Deserialize)]
+pub struct CreateLedgerReq {
+    pub entry_type: String,
+    pub reseller_id: Option<i64>,
+    pub batch_id: Option<i64>,
+    pub amount: f64,
+    pub category: Option<String>,
+    pub note: Option<String>,
+}
+
+pub async fn create_finance_ledger(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateLedgerReq>,
+) -> Result<Json<crate::models::FinancialLedgerEntry>, ApiError> {
+    require_roles(&admin, &["owner", "accountant"])?;
+    let now = chrono::Utc::now().timestamp();
+    let entry = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateLedgerEntry {
+            entry_type: req.entry_type.trim().to_string(),
+            reseller_id: req.reseller_id.filter(|&v| v > 0),
+            batch_id: req.batch_id.filter(|&v| v > 0),
+            amount: req.amount,
+            category: req.category.filter(|s| !s.trim().is_empty()),
+            note: req.note.filter(|s| !s.trim().is_empty()),
+            admin_id: admin.0.admin_id,
+            now,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "create_ledger_entry",
+            Some(&entry.id.to_string()),
+            Some(serde_json::to_string(&entry).unwrap_or_default()),
+        )
+        .await;
+    Ok(Json(entry))
+}
+
+#[derive(Deserialize)]
+pub struct ReverseLedgerReq {
+    pub note: Option<String>,
+}
+
+pub async fn reverse_finance_ledger(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<ReverseLedgerReq>,
+) -> Result<Json<crate::models::FinancialLedgerEntry>, ApiError> {
+    require_roles(&admin, &["owner", "accountant"])?;
+    let now = chrono::Utc::now().timestamp();
+    let rev = state
+        .db
+        .send_write(|reply| DbWriteCmd::ReverseLedgerEntry {
+            entry_id: id,
+            note: req.note,
+            admin_id: admin.0.admin_id,
+            now,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "reverse_ledger_entry",
+            Some(&id.to_string()),
+            Some(serde_json::to_string(&rev).unwrap_or_default()),
+        )
+        .await;
+    Ok(Json(rev))
+}
+
+pub async fn finance_summary(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<crate::models::FinanceSummary>, ApiError> {
+    require_roles(&admin, &["owner", "accountant", "reseller"])?;
+    let scope = reseller_scope(&admin)?;
+    Ok(Json(crate::finance::get_finance_summary(state.db.read_pool(), scope).await?))
+}
+
+pub async fn get_report_tab(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(tab): Path<String>,
+    Query(mut filter): Query<crate::models::ReportFilter>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["owner", "accountant", "technician", "reseller"])?;
+    if let Some(rid) = reseller_scope(&admin)? {
+        filter.reseller_id = Some(rid);
+    } else {
+        filter.reseller_id = filter.reseller_id.filter(|&v| v > 0);
+    }
+    filter.profile_id = filter.profile_id.filter(|&v| v > 0);
+
+    let cfg = state.settings_snapshot();
+    let now = chrono::Utc::now().timestamp();
+    let pool = state.db.read_pool();
+    match tab.as_str() {
+        "sales" => {
+            let res = crate::finance::reports::sales_report(pool, &filter, &cfg.timezone, cfg.default_currency, now).await?;
+            Ok(Json(serde_json::json!(res)))
+        }
+        "usage" => {
+            let res = crate::finance::reports::usage_report(pool, &filter, &cfg.timezone, now).await?;
+            Ok(Json(serde_json::json!({ "rows": res })))
+        }
+        "batches" => {
+            let res = crate::finance::reports::batches_report(pool, &filter, &cfg.timezone, now).await?;
+            Ok(Json(serde_json::json!({ "rows": res, "currency": cfg.default_currency })))
+        }
+        "printing" => {
+            let res = crate::finance::reports::printing_report(pool, &filter, &cfg.timezone, now).await?;
+            Ok(Json(serde_json::json!({ "rows": res })))
+        }
+        "ports" => {
+            let active_list: Vec<ActiveSession> = state.active_sessions.iter().map(|e| e.value().clone()).collect();
+            let res = crate::finance::reports::ports_report(pool, &filter, &cfg.timezone, now, &active_list).await?;
+            Ok(Json(serde_json::json!({ "rows": res, "currency": cfg.default_currency })))
+        }
+        "clients" => {
+            let res = crate::finance::reports::clients_report(pool, &filter, &cfg.timezone, now).await?;
+            Ok(Json(serde_json::json!({ "rows": res })))
+        }
+        _ => Err(ApiError::bad_request("تبويب التقرير غير معروف")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AnalyticsDashQuery {
+    pub period: Option<String>,
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+}
+
+pub async fn analytics_dashboard(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AnalyticsDashQuery>,
+) -> Result<Json<crate::models::AnalyticsDashboard>, ApiError> {
+    let scope = reseller_scope(&admin)?;
+    let now = chrono::Utc::now().timestamp();
+    let dash = crate::finance::analytics::build_analytics_dashboard(
+        &state,
+        q.period.as_deref().unwrap_or("30d"),
+        q.from_date.as_deref(),
+        q.to_date.as_deref(),
+        scope,
+        now,
+    )
+    .await?;
+    Ok(Json(dash))
+}
+
+pub async fn list_analytics_alerts(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<crate::models::SmartAlertItem>>, ApiError> {
+    Ok(Json(crate::finance::analytics::list_smart_alerts(state.db.read_pool(), false).await?))
+}
+
+pub async fn scan_analytics_now(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<crate::models::SmartAlertItem>>, ApiError> {
+    require_roles(&admin, &["owner", "accountant", "technician"])?;
+    let now = chrono::Utc::now().timestamp();
+    let alerts = crate::finance::analytics::scan_smart_alerts(&state, now, true).await?;
+    state.db.audit(Some(admin.0.admin_id), "scan_smart_alerts", None, None).await;
+    Ok(Json(alerts))
+}
+
+pub async fn ack_analytics_alert(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["owner", "accountant", "technician"])?;
+    let ok = state
+        .db
+        .send_write(|reply| DbWriteCmd::AckSmartAlert { id, is_read: true, reply })
+        .await?;
+    Ok(Json(serde_json::json!({ "ok": ok })))
+}
+
+#[derive(Deserialize)]
+pub struct SnoozeAlertReq {
+    pub minutes: Option<i64>,
+}
+
+pub async fn snooze_analytics_alert(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<SnoozeAlertReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["owner", "accountant", "technician"])?;
+    let cfg = state.settings_snapshot();
+    let mins = req.minutes.unwrap_or(cfg.smart_snooze_minutes).clamp(5, 10080);
+    let until = chrono::Utc::now().timestamp() + mins * 60;
+    let ok = state
+        .db
+        .send_write(|reply| DbWriteCmd::SnoozeSmartAlert {
+            id,
+            snoozed_until: until,
+            reply,
+        })
+        .await?;
+    Ok(Json(serde_json::json!({ "ok": ok, "snoozed_until": until })))
+}
+
+// ---- RBAC Users & Audit Logs ----
+
+pub async fn list_users(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<crate::models::AdminUserView>>, ApiError> {
+    require_roles(&admin, &["owner"])?;
+    Ok(Json(state.db.list_admin_users().await?))
+}
+
+#[derive(Deserialize)]
+pub struct CreateUserReq {
+    pub username: String,
+    pub password: String,
+    pub role: String,
+    pub reseller_id: Option<i64>,
+    pub is_active: Option<bool>,
+}
+
+pub async fn create_user(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateUserReq>,
+) -> Result<Json<crate::models::AdminUserView>, ApiError> {
+    require_roles(&admin, &["owner"])?;
+    let username = req.username.trim().to_string();
+    if username.len() < 3 || req.password.len() < 6 {
+        return Err(ApiError::bad_request("اسم المستخدم (3+ أحرف) وكلمة المرور (6+ أحرف) مطلوبة"));
+    }
+    if !matches!(req.role.as_str(), "owner" | "accountant" | "technician" | "reseller") {
+        return Err(ApiError::bad_request("الدور غير صالح"));
+    }
+    let reseller_id = req.reseller_id.filter(|&v| v > 0);
+    if req.role == "reseller" && reseller_id.is_none() {
+        return Err(ApiError::bad_request("حساب البقالة/الموزع يجب ربطه بنقطة بيع"));
+    }
+    let hash = security::hash_password(&req.password).map_err(|e| ApiError::internal(e.to_string()))?;
+    let now = chrono::Utc::now().timestamp();
+    let created = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateAdminUser {
+            username,
+            password_hash: hash,
+            role: req.role,
+            reseller_id,
+            is_active: req.is_active.unwrap_or(true),
+            now,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(format!("تعذر إنشاء المستخدم: {e}")))?;
+
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "create_user", Some(&created.username), None)
+        .await;
+    Ok(Json(created))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateUserReq {
+    pub role: String,
+    pub reseller_id: Option<i64>,
+    pub is_active: Option<bool>,
+    pub password: Option<String>,
+}
+
+pub async fn update_user(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<UpdateUserReq>,
+) -> Result<Json<crate::models::AdminUserView>, ApiError> {
+    require_roles(&admin, &["owner"])?;
+    if !matches!(req.role.as_str(), "owner" | "accountant" | "technician" | "reseller") {
+        return Err(ApiError::bad_request("الدور غير صالح"));
+    }
+    if id == admin.0.admin_id && req.is_active == Some(false) {
+        return Err(ApiError::bad_request("لا يمكنك تعطيل حسابك الحالي"));
+    }
+    let reseller_id = req.reseller_id.filter(|&v| v > 0);
+    if req.role == "reseller" && reseller_id.is_none() {
+        return Err(ApiError::bad_request("حساب البقالة/الموزع يجب ربطه بنقطة بيع"));
+    }
+    let new_hash = match req.password {
+        Some(ref pw) if !pw.trim().is_empty() => {
+            if pw.len() < 6 {
+                return Err(ApiError::bad_request("كلمة المرور يجب أن تكون 6 أحرف على الأقل"));
+            }
+            Some(security::hash_password(pw).map_err(|e| ApiError::internal(e.to_string()))?)
+        }
+        _ => None,
+    };
+    let updated = state
+        .db
+        .send_write(|reply| DbWriteCmd::UpdateAdminUser {
+            id,
+            role: req.role,
+            reseller_id,
+            is_active: req.is_active.unwrap_or(true),
+            new_password_hash: new_hash,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "update_user", Some(&updated.username), None)
+        .await;
+    Ok(Json(updated))
+}
+
+#[derive(Deserialize)]
+pub struct AuditQuery {
+    pub limit: Option<i64>,
+    pub action: Option<String>,
+}
+
+pub async fn list_audit_logs_api(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AuditQuery>,
+) -> Result<Json<Vec<crate::models::AuditLogItem>>, ApiError> {
+    require_roles(&admin, &["owner", "accountant"])?;
+    Ok(Json(state.db.list_audit_logs(q.limit.unwrap_or(150), q.action).await?))
+}
+
+// ---- Telegram Endpoints ----
+
+pub async fn telegram_test_message(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["owner", "technician"])?;
+    let cfg = state.settings_snapshot();
+    crate::finance::telegram::send_message(
+        &cfg,
+        "✅ رسالة اختبار من نظام القناص RADIUS: البوت متصل ويعمل بنجاح.",
+    )
+    .await
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    state.db.audit(Some(admin.0.admin_id), "telegram_test", None, None).await;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn telegram_send_backup_now(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["owner"])?;
+    let msg = crate::finance::telegram::send_compressed_backup(&state, "نسخة احتياطية فورية من القناص RADIUS")
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    state.db.audit(Some(admin.0.admin_id), "telegram_backup", None, None).await;
+    Ok(Json(serde_json::json!({ "ok": true, "message": msg })))
 }

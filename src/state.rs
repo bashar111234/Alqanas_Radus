@@ -58,6 +58,9 @@ pub struct AppState {
 
     /// Short-lived in-memory cache of recently stopped sessions `(acct_session_id, nas_id) -> stopped_at`.
     pub recently_stopped: DashMap<(String, i64), i64>,
+
+    /// Previous active-session counts per NAS router for mass-outage transition detection.
+    pub prev_nas_sessions: DashMap<i64, usize>,
 }
 
 impl AppState {
@@ -77,6 +80,7 @@ impl AppState {
             brute_force: DashMap::new(),
             auth_log_dedup: DashMap::new(),
             recently_stopped: DashMap::new(),
+            prev_nas_sessions: DashMap::new(),
         });
 
         for nas in boot.nas_clients {

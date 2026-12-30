@@ -899,6 +899,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "dashmap",
+ "flate2",
  "hmac",
  "ipnet",
  "md-5",

@@ -50,10 +50,32 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/batches/{id}/print", get(api::print_batch))
         .route("/api/batches/{id}/print-log", post(api::record_batch_print))
         .route("/api/pos", get(api::list_pos).post(api::create_pos))
+        .route("/api/pos/summary", get(api::pos_inventory_summary))
+        .route("/api/pos/{id}/breakdown", get(api::pos_detail_breakdown))
+        .route("/api/pos/{id}/settlement/preview", get(api::pos_settlement_preview))
+        .route("/api/pos/{id}/settle", post(api::pos_execute_settlement))
+        .route("/api/pos/{id}/statement", get(api::pos_statement))
         .route(
             "/api/pos/{id}",
             put(api::update_pos).delete(api::delete_pos),
         )
+        .route("/api/finance/summary", get(api::finance_summary))
+        .route(
+            "/api/finance/ledger",
+            get(api::list_finance_ledger).post(api::create_finance_ledger),
+        )
+        .route("/api/finance/ledger/{id}/reverse", post(api::reverse_finance_ledger))
+        .route("/api/reports/{tab}", get(api::get_report_tab))
+        .route("/api/analytics/dashboard", get(api::analytics_dashboard))
+        .route("/api/analytics/alerts", get(api::list_analytics_alerts))
+        .route("/api/analytics/scan-now", post(api::scan_analytics_now))
+        .route("/api/analytics/alerts/{id}/ack", post(api::ack_analytics_alert))
+        .route("/api/analytics/alerts/{id}/snooze", post(api::snooze_analytics_alert))
+        .route("/api/users", get(api::list_users).post(api::create_user))
+        .route("/api/users/{id}", put(api::update_user))
+        .route("/api/audit-logs", get(api::list_audit_logs_api))
+        .route("/api/telegram/test", post(api::telegram_test_message))
+        .route("/api/telegram/send-backup", post(api::telegram_send_backup_now))
         .route("/api/promotions", get(api::list_promotions).post(api::create_promotion))
         .route(
             "/api/promotions/{id}",

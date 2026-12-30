@@ -5,12 +5,12 @@ use crate::importer::{
     ImportExecuteResponse, ImportPreviewResponse, ImportStatusCounts, ImportedProfileSpec,
 };
 use crate::models::{
-    ActiveSession, AdminUser, AuthLogFlushItem, AuthLogView, BatchPrintLogItem,
-    BatchPrintResponse, BatchSummary, CardTemplate, CleanupFilter, CleanupPreviewResponse,
-    DashboardStats, ExtendedVoucherInfo, ImportOptions, MaintenanceStatus, NasClient,
-    NewVoucherInsert, PosPoint, PrintVoucherCard, Profile, ProfileView, Promotion, Sector,
-    SystemSettings, VoucherDetailResponse, VoucherListItem, VoucherLookupRow,
-    VoucherSessionHistoryItem,
+    ActiveSession, AdminUser, AdminUserView, AuditLogItem, AuthLogFlushItem, AuthLogView,
+    BatchPrintLogItem, BatchPrintResponse, BatchSummary, CardTemplate, CleanupFilter,
+    CleanupPreviewResponse, DashboardStats, ExtendedVoucherInfo, FinancialLedgerEntry,
+    ImportOptions, MaintenanceStatus, NasClient, NewVoucherInsert, PosPoint, PrintVoucherCard,
+    Profile, ProfileView, Promotion, Sector, SettlementResult, SmartAlertItem, SystemSettings,
+    VoucherDetailResponse, VoucherListItem, VoucherLookupRow, VoucherSessionHistoryItem,
 };
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -194,6 +194,8 @@ pub struct StopSessionCmd {
     pub sector_id: Option<i64>,
     pub framed_ip: Option<String>,
     pub calling_station_id: Option<String>,
+    pub called_station_id: Option<String>,
+    pub nas_port_id: Option<String>,
     pub started_at: i64,
     pub stopped_at: i64,
     pub duration_sec: i64,
@@ -477,6 +479,64 @@ pub enum DbWriteCmd {
         target: Option<String>,
         details_json: Option<String>,
         now: i64,
+    },
+    CreateAdminUser {
+        username: String,
+        password_hash: String,
+        role: String,
+        reseller_id: Option<i64>,
+        is_active: bool,
+        now: i64,
+        reply: oneshot::Sender<Result<AdminUserView>>,
+    },
+    UpdateAdminUser {
+        id: i64,
+        role: String,
+        reseller_id: Option<i64>,
+        is_active: bool,
+        new_password_hash: Option<String>,
+        reply: oneshot::Sender<Result<AdminUserView>>,
+    },
+    ExecuteSettlement {
+        pos_id: i64,
+        admin_id: i64,
+        note: Option<String>,
+        now: i64,
+        reply: oneshot::Sender<Result<SettlementResult>>,
+    },
+    CreateLedgerEntry {
+        entry_type: String,
+        reseller_id: Option<i64>,
+        batch_id: Option<i64>,
+        amount: f64,
+        category: Option<String>,
+        note: Option<String>,
+        admin_id: i64,
+        now: i64,
+        reply: oneshot::Sender<Result<FinancialLedgerEntry>>,
+    },
+    ReverseLedgerEntry {
+        entry_id: i64,
+        note: Option<String>,
+        admin_id: i64,
+        now: i64,
+        reply: oneshot::Sender<Result<FinancialLedgerEntry>>,
+    },
+    UpsertSmartAlerts {
+        alerts: Vec<SmartAlertItem>,
+        clear_missing_stock: bool,
+        active_stock_keys: Vec<String>,
+        reply: oneshot::Sender<Result<Vec<SmartAlertItem>>>,
+    },
+    AckSmartAlert {
+        id: i64,
+        is_read: bool,
+        reply: oneshot::Sender<Result<bool>>,
+    },
+    SnoozeSmartAlert {
+        id: i64,
+        snoozed_until: i64,
+        reply: oneshot::Sender<Result<bool>>,
     },
     Shutdown(oneshot::Sender<()>),
 }
@@ -1496,6 +1556,89 @@ impl DbHandle {
             })
             .await
     }
+
+    pub async fn list_admin_users(&self) -> Result<Vec<AdminUserView>> {
+        self.read_pool
+            .run(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT u.id, u.username, u.role, u.reseller_id, r.name, u.is_active, u.created_at
+                     FROM admin_users u
+                     LEFT JOIN resellers r ON r.id = u.reseller_id
+                     ORDER BY u.id ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok(AdminUserView {
+                            id: row.get(0)?,
+                            username: row.get(1)?,
+                            role: row.get(2)?,
+                            reseller_id: row.get(3)?,
+                            pos_name: row.get(4)?,
+                            is_active: row.get::<_, i64>(5)? != 0,
+                            created_at: row.get(6)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .await
+    }
+
+    pub async fn list_audit_logs(&self, limit: i64, action_filter: Option<String>) -> Result<Vec<AuditLogItem>> {
+        let lim = limit.clamp(10, 500);
+        self.read_pool
+            .run(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT a.id, a.admin_id, u.username, a.action, a.target, a.details_json, a.created_at
+                     FROM audit_logs a
+                     LEFT JOIN admin_users u ON u.id = a.admin_id
+                     WHERE (?1 IS NULL OR TRIM(?1) = '' OR a.action = ?1)
+                     ORDER BY a.id DESC
+                     LIMIT ?2",
+                )?;
+                let rows = stmt
+                    .query_map(params![action_filter, lim], |row| {
+                        Ok(AuditLogItem {
+                            id: row.get(0)?,
+                            admin_id: row.get(1)?,
+                            admin_username: row.get(2)?,
+                            action: row.get(3)?,
+                            target: row.get(4)?,
+                            details_json: row.get(5)?,
+                            created_at: row.get(6)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .await
+    }
+}
+
+/// Shared formula to calculate single-card commission respecting POS or Profile overrides.
+pub fn compute_card_commission(
+    unit_price: f64,
+    pos_comm_val: f64,
+    pos_comm_mode: &str,
+    prof_comm_val: f64,
+    prof_comm_mode: &str,
+) -> f64 {
+    if unit_price <= 0.0 {
+        return 0.0;
+    }
+    let (val, mode) = if pos_comm_val > 0.0 {
+        (pos_comm_val, pos_comm_mode)
+    } else if prof_comm_val > 0.0 {
+        (prof_comm_val, prof_comm_mode)
+    } else {
+        return 0.0;
+    };
+    let raw = if mode == "fixed" {
+        val
+    } else {
+        unit_price * (val / 100.0)
+    };
+    raw.clamp(0.0, unit_price)
 }
 
 fn open_writer_connection(db_path: &Path) -> Result<Connection> {
@@ -3208,9 +3351,9 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                 tx.execute(
                     "INSERT INTO session_history (
                         acct_session_id, nas_id, username, voucher_id, nas_ip, sector_id,
-                        framed_ip, calling_station_id, started_at, stopped_at, duration_sec,
-                        bytes_in, bytes_out, terminate_cause
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                        framed_ip, calling_station_id, called_station_id, nas_port_id,
+                        started_at, stopped_at, duration_sec, bytes_in, bytes_out, terminate_cause
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                     params![
                         cmd.acct_session_id,
                         cmd.nas_id,
@@ -3220,6 +3363,8 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                         cmd.sector_id,
                         cmd.framed_ip,
                         cmd.calling_station_id,
+                        cmd.called_station_id,
+                        cmd.nas_port_id,
                         cmd.started_at,
                         cmd.stopped_at,
                         cmd.duration_sec.max(0),
@@ -3373,6 +3518,369 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                 warn!(error = %e, "Failed to insert audit log");
             }
         }
+        DbWriteCmd::CreateAdminUser {
+            username,
+            password_hash,
+            role,
+            reseller_id,
+            is_active,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<AdminUserView> {
+                conn.execute(
+                    "INSERT INTO admin_users (username, password_hash, role, reseller_id, is_active, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![username, password_hash, role, reseller_id, if is_active { 1 } else { 0 }, now],
+                )?;
+                let id = conn.last_insert_rowid();
+                let pos_name = reseller_id.and_then(|rid| {
+                    conn.query_row("SELECT name FROM resellers WHERE id = ?1", params![rid], |r| r.get::<_, String>(0)).ok()
+                });
+                Ok(AdminUserView {
+                    id,
+                    username,
+                    role,
+                    reseller_id,
+                    pos_name,
+                    is_active,
+                    created_at: now,
+                })
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::UpdateAdminUser {
+            id,
+            role,
+            reseller_id,
+            is_active,
+            new_password_hash,
+            reply,
+        } => {
+            let res = (|| -> Result<AdminUserView> {
+                if let Some(hash) = new_password_hash {
+                    conn.execute(
+                        "UPDATE admin_users SET role = ?2, reseller_id = ?3, is_active = ?4, password_hash = ?5 WHERE id = ?1",
+                        params![id, role, reseller_id, if is_active { 1 } else { 0 }, hash],
+                    )?;
+                } else {
+                    conn.execute(
+                        "UPDATE admin_users SET role = ?2, reseller_id = ?3, is_active = ?4 WHERE id = ?1",
+                        params![id, role, reseller_id, if is_active { 1 } else { 0 }],
+                    )?;
+                }
+                conn.query_row(
+                    "SELECT u.id, u.username, u.role, u.reseller_id, r.name, u.is_active, u.created_at
+                     FROM admin_users u
+                     LEFT JOIN resellers r ON r.id = u.reseller_id
+                     WHERE u.id = ?1",
+                    params![id],
+                    |row| {
+                        Ok(AdminUserView {
+                            id: row.get(0)?,
+                            username: row.get(1)?,
+                            role: row.get(2)?,
+                            reseller_id: row.get(3)?,
+                            pos_name: row.get(4)?,
+                            is_active: row.get::<_, i64>(5)? != 0,
+                            created_at: row.get(6)?,
+                        })
+                    },
+                )
+                .map_err(Into::into)
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::ExecuteSettlement {
+            pos_id,
+            admin_id,
+            note,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<SettlementResult> {
+                let tx = conn.transaction()?;
+                let (pos_name, pos_comm_val, pos_comm_mode): (String, f64, String) = tx
+                    .query_row(
+                        "SELECT name, commission_percent, commission_mode FROM resellers WHERE id = ?1",
+                        params![pos_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?
+                    .ok_or_else(|| anyhow!("نقطة البيع غير موجودة"))?;
+
+                let mut voucher_ids = Vec::new();
+                let mut gross_amount = 0.0;
+                let mut commission_amount = 0.0;
+                {
+                    let mut stmt = tx.prepare(
+                        "SELECT v.id,
+                                CASE WHEN p.accounting_price > 0 THEN p.accounting_price ELSE p.price END,
+                                p.commission_value,
+                                p.commission_mode
+                         FROM vouchers v
+                         JOIN profiles p ON p.id = v.profile_id
+                         WHERE v.reseller_id = ?1
+                           AND v.settlement_id IS NULL
+                           AND v.first_login_at IS NOT NULL
+                           AND v.is_free_promo = 0",
+                    )?;
+                    let rows = stmt.query_map(params![pos_id], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, f64>(1)?,
+                            r.get::<_, f64>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    })?;
+                    for row in rows {
+                        let (vid, price, p_cv, p_cm) = row?;
+                        let comm = compute_card_commission(price, pos_comm_val, &pos_comm_mode, p_cv, &p_cm);
+                        voucher_ids.push(vid);
+                        gross_amount += price;
+                        commission_amount += comm;
+                    }
+                }
+
+                if voucher_ids.is_empty() {
+                    return Err(anyhow!("لا توجد كروت مفعّلة غير مصفّاة لنقطة البيع ({pos_name})"));
+                }
+                let net_amount = (gross_amount - commission_amount).max(0.0);
+                let summary_cat = format!("gross={gross_amount:.2}|comm={commission_amount:.2}|cards={}", voucher_ids.len());
+                let full_note = note
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("تسوية جرد {pos_name}: {} كرت (صافي {net_amount:.2})", voucher_ids.len()));
+
+                tx.execute(
+                    "INSERT INTO financial_ledger (entry_type, reseller_id, batch_id, amount, category, note, created_by, created_at)
+                     VALUES ('reseller_settlement', ?1, NULL, ?2, ?3, ?4, ?5, ?6)",
+                    params![pos_id, net_amount, summary_cat, full_note, admin_id, now],
+                )?;
+                let ledger_id = tx.last_insert_rowid();
+
+                {
+                    let mut upd = tx.prepare_cached(
+                        "UPDATE vouchers SET settlement_id = ?1, settled_at = ?2 WHERE id = ?3",
+                    )?;
+                    for vid in &voucher_ids {
+                        upd.execute(params![ledger_id, now, vid])?;
+                    }
+                }
+                tx.commit()?;
+                Ok(SettlementResult {
+                    ledger_id,
+                    pos_id,
+                    settled_vouchers: voucher_ids.len(),
+                    gross_amount,
+                    commission_amount,
+                    net_amount,
+                    settled_at: now,
+                })
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::CreateLedgerEntry {
+            entry_type,
+            reseller_id,
+            batch_id,
+            amount,
+            category,
+            note,
+            admin_id,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<FinancialLedgerEntry> {
+                if !matches!(entry_type.as_str(), "reseller_payment" | "reseller_issue" | "expense" | "adjustment") {
+                    return Err(anyhow!("نوع القيد المالي غير صالح"));
+                }
+                if amount.abs() < 0.001 {
+                    return Err(anyhow!("المبلغ يجب أن لا يساوي صفراً"));
+                }
+                let stored_amt = match entry_type.as_str() {
+                    "reseller_payment" | "expense" | "reseller_issue" => amount.abs(),
+                    _ => amount,
+                };
+                conn.execute(
+                    "INSERT INTO financial_ledger (entry_type, reseller_id, batch_id, amount, category, note, created_by, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![entry_type, reseller_id, batch_id, stored_amt, category, note, admin_id, now],
+                )?;
+                let id = conn.last_insert_rowid();
+                query_ledger_entry_by_id(conn, id)
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::ReverseLedgerEntry {
+            entry_id,
+            note,
+            admin_id,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<FinancialLedgerEntry> {
+                let tx = conn.transaction()?;
+                let orig = tx
+                    .query_row(
+                        "SELECT id, entry_type, reseller_id, batch_id, amount, category
+                         FROM financial_ledger WHERE id = ?1",
+                        params![entry_id],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, Option<i64>>(2)?,
+                                r.get::<_, Option<i64>>(3)?,
+                                r.get::<_, f64>(4)?,
+                                r.get::<_, Option<String>>(5)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                    .ok_or_else(|| anyhow!("القيد المالي غير موجود"))?;
+
+                if orig.1 == "reversal" {
+                    return Err(anyhow!("لا يمكن عكس قيد عكسي"));
+                }
+                let already_reversed: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM financial_ledger WHERE reversed_entry_id = ?1)",
+                    params![entry_id],
+                    |r| r.get(0),
+                )?;
+                if already_reversed {
+                    return Err(anyhow!("تم عكس هذا القيد مسبقاً ولا يمكن تكرار العكس"));
+                }
+
+                let rev_note = note
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("قيد عكسي للقيد #{entry_id}"));
+                tx.execute(
+                    "INSERT INTO financial_ledger (entry_type, reseller_id, batch_id, amount, category, note, reversed_entry_id, created_by, created_at)
+                     VALUES ('reversal', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![orig.2, orig.3, -orig.4, Some(orig.1.clone()), rev_note, entry_id, admin_id, now],
+                )?;
+                let rev_id = tx.last_insert_rowid();
+
+                // If reversing a POS settlement, unmark those vouchers so they can be accurately re-settled later.
+                if orig.1 == "reseller_settlement" {
+                    tx.execute(
+                        "UPDATE vouchers SET settlement_id = NULL, settled_at = NULL WHERE settlement_id = ?1",
+                        params![entry_id],
+                    )?;
+                }
+
+                let out = query_ledger_entry_by_id(&tx, rev_id)?;
+                tx.commit()?;
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::UpsertSmartAlerts {
+            alerts,
+            clear_missing_stock,
+            active_stock_keys,
+            reply,
+        } => {
+            let res = (|| -> Result<Vec<SmartAlertItem>> {
+                let tx = conn.transaction()?;
+                let mut newly_triggered = Vec::new();
+                for a in alerts {
+                    let existing: Option<(i64, i64, i64)> = tx
+                        .query_row(
+                            "SELECT id, is_read, snoozed_until FROM smart_alerts WHERE alert_key = ?1",
+                            params![a.alert_key],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()?;
+
+                    if let Some((_eid, was_read, snoozed)) = existing {
+                        let re_alert = a.updated_at > snoozed && was_read == 0;
+                        tx.execute(
+                            "UPDATE smart_alerts
+                             SET category = ?2, severity = ?3, title = ?4, message = ?5,
+                                 target_type = ?6, target_id = ?7, metric_value = ?8,
+                                 prev_value = ?9, change_percent = ?10, is_persistent = ?11,
+                                 updated_at = ?12
+                             WHERE alert_key = ?1",
+                            params![
+                                a.alert_key,
+                                a.category,
+                                a.severity,
+                                a.title,
+                                a.message,
+                                a.target_type,
+                                a.target_id,
+                                a.metric_value,
+                                a.prev_value,
+                                a.change_percent,
+                                if a.is_persistent { 1 } else { 0 },
+                                a.updated_at,
+                            ],
+                        )?;
+                        let _ = re_alert;
+                    } else {
+                        tx.execute(
+                            "INSERT INTO smart_alerts (
+                                alert_key, category, severity, title, message, target_type, target_id,
+                                metric_value, prev_value, change_percent, is_persistent, is_read,
+                                snoozed_until, created_at, updated_at
+                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, 0, ?12, ?12)",
+                            params![
+                                a.alert_key,
+                                a.category,
+                                a.severity,
+                                a.title,
+                                a.message,
+                                a.target_type,
+                                a.target_id,
+                                a.metric_value,
+                                a.prev_value,
+                                a.change_percent,
+                                if a.is_persistent { 1 } else { 0 },
+                                a.updated_at,
+                            ],
+                        )?;
+                        newly_triggered.push(a);
+                    }
+                }
+                if clear_missing_stock {
+                    let mut stmt = tx.prepare("SELECT alert_key FROM smart_alerts WHERE category = 'stock'")?;
+                    let keys: Vec<String> = stmt
+                        .query_map([], |r| r.get::<_, String>(0))?
+                        .filter_map(|r| r.ok())
+                        .collect();
+                    drop(stmt);
+                    for k in keys {
+                        if !active_stock_keys.contains(&k) {
+                            tx.execute("DELETE FROM smart_alerts WHERE alert_key = ?1", params![k])?;
+                        }
+                    }
+                }
+                tx.commit()?;
+                Ok(newly_triggered)
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::AckSmartAlert { id, is_read, reply } => {
+            let res = conn
+                .execute(
+                    "UPDATE smart_alerts SET is_read = ?2 WHERE id = ?1",
+                    params![id, if is_read { 1 } else { 0 }],
+                )
+                .map(|n| n > 0)
+                .map_err(Into::into);
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::SnoozeSmartAlert { id, snoozed_until, reply } => {
+            let res = conn
+                .execute(
+                    "UPDATE smart_alerts SET snoozed_until = ?2 WHERE id = ?1",
+                    params![id, snoozed_until],
+                )
+                .map(|n| n > 0)
+                .map_err(Into::into);
+            let _ = reply.send(res);
+        }
         DbWriteCmd::Shutdown(_) => unreachable!(),
     }
 }
@@ -3463,9 +3971,9 @@ fn migrate_session_list_tx(
         tx.execute(
             "INSERT INTO session_history (
                 acct_session_id, nas_id, username, voucher_id, nas_ip, sector_id,
-                framed_ip, calling_station_id, started_at, stopped_at, duration_sec,
-                bytes_in, bytes_out, terminate_cause
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                framed_ip, calling_station_id, called_station_id, nas_port_id,
+                started_at, stopped_at, duration_sec, bytes_in, bytes_out, terminate_cause
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 s.acct_session_id,
                 s.nas_id,
@@ -3475,6 +3983,8 @@ fn migrate_session_list_tx(
                 s.sector_id,
                 s.framed_ip,
                 s.calling_station_id,
+                s.called_station_id,
+                s.nas_port_id,
                 s.started_at,
                 now,
                 s.session_time_sec.max(0),
@@ -3988,4 +4498,36 @@ fn execute_import_tx(
         },
         created_profiles,
     ))
+}
+
+pub fn query_ledger_entry_by_id(conn: &Connection, id: i64) -> Result<FinancialLedgerEntry> {
+    let row = conn.query_row(
+        "SELECT f.id, f.entry_type, f.reseller_id, r.name, f.batch_id, f.amount,
+                f.category, f.note, f.reversed_entry_id,
+                EXISTS(SELECT 1 FROM financial_ledger rev WHERE rev.reversed_entry_id = f.id),
+                f.created_by, u.username, f.created_at
+         FROM financial_ledger f
+         LEFT JOIN resellers r ON r.id = f.reseller_id
+         LEFT JOIN admin_users u ON u.id = f.created_by
+         WHERE f.id = ?1",
+        params![id],
+        |r| {
+            Ok(FinancialLedgerEntry {
+                id: r.get(0)?,
+                entry_type: r.get(1)?,
+                reseller_id: r.get(2)?,
+                pos_name: r.get(3)?,
+                batch_id: r.get(4)?,
+                amount: r.get(5)?,
+                category: r.get(6)?,
+                note: r.get(7)?,
+                reversed_entry_id: r.get(8)?,
+                is_reversed: r.get::<_, i64>(9)? != 0,
+                created_by: r.get(10)?,
+                created_by_name: r.get(11)?,
+                created_at: r.get(12)?,
+            })
+        },
+    )?;
+    Ok(row)
 }

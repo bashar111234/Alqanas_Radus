@@ -516,6 +516,17 @@ pub struct AdminUser {
     pub is_active: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AdminUserView {
+    pub id: i64,
+    pub username: String,
+    pub role: String,
+    pub reseller_id: Option<i64>,
+    pub pos_name: Option<String>,
+    pub is_active: bool,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemSettings {
     pub brute_force_enabled: bool,
@@ -537,6 +548,26 @@ pub struct SystemSettings {
     pub auto_archive_consumed_batches: bool,
     pub last_backup_at: i64,
     pub last_cleanup_at: i64,
+    // Stage 3: Smart Analytics & Alerts + Toast + Telegram
+    pub smart_alerts_enabled: bool,
+    pub smart_drop_percent: i64,
+    pub smart_growth_percent: i64,
+    pub smart_top_devices_limit: i64,
+    pub smart_compare_days: i64,
+    pub smart_notify_type: String,
+    pub smart_alert_persistent: bool,
+    pub smart_snooze_minutes: i64,
+    pub toast_max_items: i64,
+    pub telegram_enabled: bool,
+    #[serde(skip_serializing)]
+    pub telegram_bot_token: String,
+    pub telegram_chat_id: String,
+    pub telegram_backup_daily: bool,
+    pub telegram_outage_alert: bool,
+    pub telegram_smart_alert: bool,
+    pub telegram_last_backup_date: String,
+    pub telegram_api_base: String,
+    pub mass_outage_min_sessions: i64,
 }
 
 impl Default for SystemSettings {
@@ -561,6 +592,24 @@ impl Default for SystemSettings {
             auto_archive_consumed_batches: false,
             last_backup_at: 0,
             last_cleanup_at: 0,
+            smart_alerts_enabled: true,
+            smart_drop_percent: 50,
+            smart_growth_percent: 50,
+            smart_top_devices_limit: 10,
+            smart_compare_days: 30,
+            smart_notify_type: "both".to_string(),
+            smart_alert_persistent: true,
+            smart_snooze_minutes: 60,
+            toast_max_items: 4,
+            telegram_enabled: false,
+            telegram_bot_token: String::new(),
+            telegram_chat_id: String::new(),
+            telegram_backup_daily: false,
+            telegram_outage_alert: true,
+            telegram_smart_alert: true,
+            telegram_last_backup_date: String::new(),
+            telegram_api_base: "https://api.telegram.org".to_string(),
+            mass_outage_min_sessions: 5,
         }
     }
 }
@@ -609,6 +658,40 @@ impl SystemSettings {
         s.auto_archive_consumed_batches = b("auto_archive_consumed_batches", s.auto_archive_consumed_batches);
         s.last_backup_at = i("last_backup_at", s.last_backup_at).max(0);
         s.last_cleanup_at = i("last_cleanup_at", s.last_cleanup_at).max(0);
+
+        s.smart_alerts_enabled = b("smart_alerts_enabled", s.smart_alerts_enabled);
+        s.smart_drop_percent = i("smart_drop_percent", s.smart_drop_percent).clamp(5, 100);
+        s.smart_growth_percent = i("smart_growth_percent", s.smart_growth_percent).clamp(5, 100);
+        s.smart_top_devices_limit = i("smart_top_devices_limit", s.smart_top_devices_limit).clamp(1, 100);
+        s.smart_compare_days = i("smart_compare_days", s.smart_compare_days).clamp(7, 365);
+        if let Some(v) = map.get("smart_notify_type") {
+            if matches!(v.as_str(), "drop" | "growth" | "both") {
+                s.smart_notify_type = v.clone();
+            }
+        }
+        s.smart_alert_persistent = b("smart_alert_persistent", s.smart_alert_persistent);
+        s.smart_snooze_minutes = i("smart_snooze_minutes", s.smart_snooze_minutes).clamp(5, 10080);
+        s.toast_max_items = i("toast_max_items", s.toast_max_items).clamp(1, 12);
+
+        s.telegram_enabled = b("telegram_enabled", s.telegram_enabled);
+        if let Some(v) = map.get("telegram_bot_token") {
+            s.telegram_bot_token = v.trim().to_string();
+        }
+        if let Some(v) = map.get("telegram_chat_id") {
+            s.telegram_chat_id = v.trim().to_string();
+        }
+        s.telegram_backup_daily = b("telegram_backup_daily", s.telegram_backup_daily);
+        s.telegram_outage_alert = b("telegram_outage_alert", s.telegram_outage_alert);
+        s.telegram_smart_alert = b("telegram_smart_alert", s.telegram_smart_alert);
+        if let Some(v) = map.get("telegram_last_backup_date") {
+            s.telegram_last_backup_date = v.trim().to_string();
+        }
+        if let Some(v) = map.get("telegram_api_base") {
+            if !v.trim().is_empty() {
+                s.telegram_api_base = v.trim().trim_end_matches('/').to_string();
+            }
+        }
+        s.mass_outage_min_sessions = i("mass_outage_min_sessions", s.mass_outage_min_sessions).clamp(2, 500);
         s
     }
 }
@@ -663,4 +746,282 @@ pub struct PublicCheckResponse {
     pub expires_at: Option<i64>,
     pub active_devices: usize,
     pub message: String,
+}
+
+// ---- Stage 3: Finance, POS Inventory & Settlement, Reports, Smart Analytics & Audit ----
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PosInventorySummary {
+    pub pos_id: i64,
+    pub pos_code: Option<String>,
+    pub name: String,
+    pub pos_type: String,
+    pub commission_percent: f64,
+    pub commission_mode: String,
+    pub is_active: bool,
+    pub alerts_enabled: bool,
+    pub total_vouchers: i64,
+    pub sold_vouchers: i64,
+    pub remaining_vouchers: i64,
+    pub batches_count: i64,
+    pub prints_count: i64,
+    pub unsettled_count: i64,
+    pub unsettled_gross: f64,
+    pub unsettled_commission: f64,
+    pub unsettled_net: f64,
+    pub total_settled_net: f64,
+    pub total_payments: f64,
+    pub balance_due: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PosBatchBreakdownItem {
+    pub group_key: String,
+    pub label: String,
+    pub profile_name: String,
+    pub batches_or_prints: i64,
+    pub total_cards: i64,
+    pub sold_cards: i64,
+    pub remaining_cards: i64,
+    pub gross_sales: f64,
+    pub commission_amount: f64,
+    pub net_sales: f64,
+    pub last_date: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PosDetailBreakdown {
+    pub pos_id: i64,
+    pub pos_name: String,
+    pub group_by: String,
+    pub avg_cards_per_request: f64,
+    pub avg_cards_per_day: f64,
+    pub total_requests: i64,
+    pub total_cards: i64,
+    pub rows: Vec<PosBatchBreakdownItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettlementPreview {
+    pub pos_id: i64,
+    pub pos_name: String,
+    pub commission_percent: f64,
+    pub commission_mode: String,
+    pub unsettled_vouchers: i64,
+    pub gross_amount: f64,
+    pub commission_amount: f64,
+    pub net_amount: f64,
+    pub from_first_login_at: Option<i64>,
+    pub to_first_login_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettlementResult {
+    pub ledger_id: i64,
+    pub pos_id: i64,
+    pub settled_vouchers: usize,
+    pub gross_amount: f64,
+    pub commission_amount: f64,
+    pub net_amount: f64,
+    pub settled_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FinancialLedgerEntry {
+    pub id: i64,
+    pub entry_type: String,
+    pub reseller_id: Option<i64>,
+    pub pos_name: Option<String>,
+    pub batch_id: Option<i64>,
+    pub amount: f64,
+    pub category: Option<String>,
+    pub note: Option<String>,
+    pub reversed_entry_id: Option<i64>,
+    pub is_reversed: bool,
+    pub created_by: Option<i64>,
+    pub created_by_name: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FinanceSummary {
+    pub total_settled_gross: f64,
+    pub total_commissions: f64,
+    pub total_payments_received: f64,
+    pub total_expenses: f64,
+    pub total_adjustments: f64,
+    pub cash_balance: f64,
+    pub outstanding_receivables: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PosStatementResponse {
+    pub summary: PosInventorySummary,
+    pub settlement_preview: SettlementPreview,
+    pub batches: Vec<PosBatchBreakdownItem>,
+    pub ledger: Vec<FinancialLedgerEntry>,
+    pub generated_at: i64,
+    pub currency: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ReportFilter {
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    pub group_by: Option<String>,
+    pub include_usage: Option<bool>,
+    pub deduct_commission: Option<bool>,
+    pub profile_id: Option<i64>,
+    pub reseller_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SalesReportRow {
+    pub label: String,
+    pub sub_label: String,
+    pub cards_count: i64,
+    pub free_cards_count: i64,
+    pub gross_revenue: f64,
+    pub commission_amount: f64,
+    pub net_revenue: f64,
+    pub uptime_used_sec: i64,
+    pub bytes_used: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SalesReportResponse {
+    pub rows: Vec<SalesReportRow>,
+    pub total_cards: i64,
+    pub total_free_cards: i64,
+    pub total_gross: f64,
+    pub total_commission: f64,
+    pub total_net: f64,
+    pub total_uptime_sec: i64,
+    pub total_bytes: i64,
+    pub currency: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UsageReportRow {
+    pub label: String,
+    pub sessions_count: i64,
+    pub duration_sec: i64,
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    pub total_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchesReportRow {
+    pub batch_id: i64,
+    pub batch_code: String,
+    pub profile_name: String,
+    pub pos_name: Option<String>,
+    pub quantity: i64,
+    pub sold_count: i64,
+    pub remaining_count: i64,
+    pub usage_percent: f64,
+    pub gross_revenue: f64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PrintingReportRow {
+    pub id: i64,
+    pub batch_id: i64,
+    pub batch_code: String,
+    pub profile_name: String,
+    pub template_name: Option<String>,
+    pub print_mode: String,
+    pub cards_count: i64,
+    pub printed_by_name: Option<String>,
+    pub printed_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PortsReportRow {
+    pub device_key: String,
+    pub label: String,
+    pub nas_name: Option<String>,
+    pub activations_count: i64,
+    pub sessions_count: i64,
+    pub active_now_count: i64,
+    pub revenue: f64,
+    pub duration_sec: i64,
+    pub total_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClientsReportRow {
+    pub calling_station_id: String,
+    pub distinct_vouchers: i64,
+    pub last_username: String,
+    pub last_framed_ip: Option<String>,
+    pub last_port: Option<String>,
+    pub sessions_count: i64,
+    pub duration_sec: i64,
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    pub total_bytes: i64,
+    pub last_seen_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmartAlertItem {
+    pub id: i64,
+    pub alert_key: String,
+    pub category: String,
+    pub severity: String,
+    pub title: String,
+    pub message: String,
+    pub target_type: Option<String>,
+    pub target_id: Option<String>,
+    pub metric_value: f64,
+    pub prev_value: f64,
+    pub change_percent: f64,
+    pub is_persistent: bool,
+    pub is_read: bool,
+    pub snoozed_until: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChartSlice {
+    pub label: String,
+    pub count: i64,
+    pub revenue: f64,
+    pub percent: f64,
+    pub bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnalyticsDashboard {
+    pub period: String,
+    pub from_ts: i64,
+    pub to_ts: i64,
+    pub activated_count: i64,
+    pub gross_revenue: f64,
+    pub net_revenue: f64,
+    pub total_bytes: i64,
+    pub total_duration_sec: i64,
+    pub active_sessions_count: usize,
+    pub finance_cash_balance: f64,
+    pub outstanding_receivables: f64,
+    pub top_profiles: Vec<ChartSlice>,
+    pub top_devices: Vec<ChartSlice>,
+    pub active_alerts: Vec<SmartAlertItem>,
+    pub unread_alerts_count: usize,
+    pub currency: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditLogItem {
+    pub id: i64,
+    pub admin_id: Option<i64>,
+    pub admin_username: Option<String>,
+    pub action: String,
+    pub target: Option<String>,
+    pub details_json: Option<String>,
+    pub created_at: i64,
 }

@@ -1,5 +1,6 @@
 const state = {
   view: 'dashboard',
+  me: { admin_id: 0, username: 'admin', role: 'owner', reseller_id: null },
   vTab: 'all',
   vPage: 1,
   vLimit: 100,
@@ -14,7 +15,16 @@ const state = {
   sessions: [],
   templates: [],
   vouchers: [],
-  settings: { ui_theme: 'dark', ui_numerals: 'en' },
+  settings: { ui_theme: 'dark', ui_numerals: 'en', toast_max_items: 4, smart_snooze_minutes: 60 },
+  analyticsPeriod: '30d',
+  reportTab: 'sales',
+  reportData: null,
+  posTab: 'inventory',
+  posSummaries: [],
+  selectedPosId: null,
+  posBreakdownGroup: 'batch',
+  smartAlerts: [],
+  adminUsers: [],
   currentPrintBatch: null,
   importMode: 'um7-sqlite',
   importScripts: { v6_script: '', v7_script: '' },
@@ -33,18 +43,20 @@ const state = {
 };
 
 const VIEW_TITLES = {
-  dashboard: 'لوحة العمليات',
+  dashboard: 'لوحة العمليات والتحليلات',
+  reports: 'التقارير الشاملة',
   batches: 'توليد الدفعات والطباعة',
   templates: 'استوديو قوالب الكروت',
   vouchers: 'إدارة الكروت والأرشيف',
   importer: 'المستورد الشامل',
   sessions: 'المتصلون الآن',
   profiles: 'الباقات والبروفايلات',
-  pos: 'نقاط البيع والموزعون',
+  pos: 'نقاط البيع والمالية',
   nas: 'الراوترات والقطاعات',
   logs: 'سجل المصادقة',
   mikrotik: 'ربط المايكروتيك',
   settings: 'الإعدادات والصيانة',
+  users: 'المستخدمون والتدقيق',
 };
 
 const STUDIO_FIELD_DEFS = [
@@ -180,6 +192,10 @@ function reasonArabic(code) {
 
 function toast(msg, isError = false) {
   const stack = document.getElementById('toast-stack');
+  const maxItems = Math.max(1, Number(state.settings?.toast_max_items || 4));
+  while (stack.children.length >= maxItems) {
+    stack.removeChild(stack.firstElementChild);
+  }
   const el = document.createElement('div');
   el.className = 'toast' + (isError ? ' error' : '');
   el.textContent = msg;
@@ -201,16 +217,42 @@ async function api(url, opts = {}) {
   return data;
 }
 
-// ---- Auth & Shell ----
+// ---- Auth & Shell & RBAC ----
 function showLogin() {
   document.getElementById('app-shell').style.display = 'none';
   document.getElementById('login-view').style.display = 'grid';
 }
 
+const ROLE_AR = {
+  owner: 'مالك النظام',
+  accountant: 'محاسب',
+  technician: 'فني شبكات',
+  reseller: 'نقطة بيع',
+};
+
+function applyRolePermissions(user) {
+  const role = user?.role || 'owner';
+  document.querySelectorAll('.nav-item[data-roles]').forEach((btn) => {
+    const allowed = (btn.dataset.roles || '').split(',').map((s) => s.trim());
+    btn.style.display = allowed.includes(role) ? 'flex' : 'none';
+  });
+  const usersPanel = document.getElementById('users-manage-panel');
+  if (usersPanel) usersPanel.style.display = role === 'owner' ? 'block' : 'none';
+  const posManageTab = document.querySelector('.pos-tab-btn[data-postab="manage"]');
+  if (posManageTab) posManageTab.style.display = (role === 'owner' || role === 'accountant') ? 'inline-block' : 'none';
+  const ledgerFormCard = document.getElementById('ledger-form')?.closest('.panel');
+  if (ledgerFormCard) ledgerFormCard.style.display = (role === 'owner' || role === 'accountant') ? 'block' : 'none';
+  const isReseller = role === 'reseller';
+  document.getElementById('smart-cfg-toggle-btn')?.style.setProperty('display', isReseller ? 'none' : 'inline-flex');
+  document.getElementById('smart-scan-btn')?.style.setProperty('display', isReseller ? 'none' : 'inline-flex');
+}
+
 function showApp(user) {
+  state.me = user || { username: 'admin', role: 'owner', reseller_id: null };
   document.getElementById('login-view').style.display = 'none';
   document.getElementById('app-shell').style.display = 'grid';
-  document.getElementById('rail-admin-info').textContent = `المشغل: ${user.username} (${user.role})`;
+  document.getElementById('rail-admin-info').textContent = `المشغل: ${state.me.username} (${ROLE_AR[state.me.role] || state.me.role})`;
+  applyRolePermissions(state.me);
 }
 
 async function boot() {
@@ -298,31 +340,36 @@ async function loadAllCore() {
     state.settings = s;
     applyTheme(s.ui_theme || 'dark');
   } catch {}
-  await Promise.all([loadProfiles(), loadPos(), loadPromotions(), loadNas(), loadTemplates()]);
+  const role = state.me?.role || 'owner';
+  const jobs = [loadProfiles(), loadPos(), loadTemplates()];
+  if (role !== 'reseller') jobs.push(loadPromotions(), loadNas());
+  await Promise.all(jobs.map((p) => p.catch(() => {})));
 }
 
 async function refreshCurrentView() {
   try {
     switch (state.view) {
       case 'dashboard': await loadDashboard(); break;
+      case 'reports': await loadReportsView(); break;
       case 'batches': await Promise.all([loadProfiles(), loadPos(), loadPromotions(), loadTemplates(), loadBatches(), loadPrintLogs()]); renderBatchTemplatePreview(); break;
       case 'templates': await loadTemplates(); renderTemplateDesigner(); break;
       case 'vouchers': await Promise.all([loadProfiles(), loadPos(), loadBatches()]); await loadVouchersTab(); break;
       case 'importer': await loadImporterView(); break;
       case 'sessions': await loadSessions(); break;
       case 'profiles': await Promise.all([loadTemplates(), loadProfiles()]); break;
-      case 'pos': await loadPos(); break;
+      case 'pos': await loadPosView(); break;
       case 'nas': await Promise.all([loadNas(), loadSectors()]); break;
       case 'logs': await loadAuthLogs(); break;
       case 'mikrotik': await loadNas(); await generateMikrotikScript(); break;
       case 'settings': await Promise.all([loadSettings(), loadMaintenanceStatus('maint-status-box')]); break;
+      case 'users': await loadUsersAndAudit(); break;
     }
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-// ---- Dashboard ----
+// ---- Dashboard & Stage 3 Analytics ----
 async function loadDashboard() {
   const [dash, sessions, logs] = await Promise.all([
     api('/api/dashboard'),
@@ -375,6 +422,8 @@ async function loadDashboard() {
         <td data-label="التكرار" class="num">${fmtNum(l.hit_count)}</td>
       </tr>
     `).join('');
+
+  await loadAnalyticsDashboard();
 }
 
 // ---- Profiles (Upgraded) ----
@@ -411,7 +460,7 @@ async function loadProfiles() {
     }
   });
   const filterOpts = '<option value="">كل الباقات</option>' + state.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
-  ['cl-profile', 'v-filter-profile'].forEach((id) => {
+  ['cl-profile', 'v-filter-profile', 'rep-profile'].forEach((id) => {
     const el = document.getElementById(id);
     if (el) {
       const prev = el.value;
@@ -580,8 +629,26 @@ async function loadPos() {
     }
   });
   const filterPos = '<option value="">كل نقاط البيع</option>' + state.pos.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
-  const vfp = document.getElementById('v-filter-pos');
-  if (vfp) vfp.innerHTML = filterPos;
+  ['v-filter-pos', 'rep-pos', 'ld-filter-pos'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = filterPos;
+      if (prev) el.value = prev;
+    }
+  });
+  const ldPos = document.getElementById('ld-pos');
+  if (ldPos) {
+    const prev = ldPos.value;
+    ldPos.innerHTML = '<option value="">-- صندوق عام / مصروف --</option>' + state.pos.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+    if (prev) ldPos.value = prev;
+  }
+  const uPos = document.getElementById('u-reseller');
+  if (uPos) {
+    const prev = uPos.value;
+    uPos.innerHTML = '<option value="">-- اختر نقطة بيع --</option>' + state.pos.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+    if (prev) uPos.value = prev;
+  }
 
   const body = document.getElementById('pos-body');
   if (!body) return;
@@ -2430,13 +2497,13 @@ function openChunkedPrintWindow(batch, tpl, mode = 'template') {
 
   win.document.write(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
     <title>طباعة سريعة — ${esc(batch.batch_code)} (${totalCards} كرت)</title>
-    <link rel="stylesheet" href="/styles.css?v=2.2">
+    <link rel="stylesheet" href="/styles.css?v=3.0">
     <style>
       body{background:#111827;color:#f8fafc;margin:0;padding:0;}
       .chunk-bar{position:sticky;top:0;z-index:50;background:#0f172a;padding:12px 18px;border-bottom:1px solid #334155;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}
       @media print{.chunk-bar{display:none!important;}body{background:#fff!important;}}
     </style>
-    <script src="/qrcode.js?v=2.2"><\/script>
+    <script src="/qrcode.js?v=3.0"><\/script>
   </head><body>
     <div class="chunk-bar">
       <div><strong>طباعة سريعة مجزأة: ${esc(batch.batch_code)}</strong> — <span id="prog">جاري التجهيز: 0 / ${totalCards}</span></div>
@@ -3340,6 +3407,39 @@ async function loadSettings() {
   document.getElementById('s-tguard').checked = s.time_guard_enabled;
   document.getElementById('s-sec').checked = s.sector_tracking_enabled;
   document.getElementById('s-auto-archive').checked = !!s.auto_archive_consumed_batches;
+
+  // Smart monitoring inputs
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+  setVal('sc-drop', s.smart_drop_percent ?? 50);
+  setVal('sc-growth', s.smart_growth_percent ?? 50);
+  setVal('sc-limit', s.smart_top_devices_limit ?? 10);
+  setVal('sc-days', s.smart_compare_days ?? 30);
+  setVal('sc-type', s.smart_notify_type || 'both');
+  setVal('sc-snooze', s.smart_snooze_minutes ?? 60);
+  setVal('sc-toast-max', s.toast_max_items ?? 4);
+  setChk('sc-enabled', s.smart_alerts_enabled);
+  setChk('sc-persistent', s.smart_alert_persistent);
+
+  // Telegram settings inputs
+  setChk('s-tg-enabled', s.telegram_enabled);
+  setChk('s-tg-backup-daily', s.telegram_backup_daily);
+  setChk('s-tg-outage', s.telegram_outage_alert);
+  setChk('s-tg-smart', s.telegram_smart_alert);
+  setVal('s-tg-chat-id', s.telegram_chat_id || '');
+  setVal('s-mass-outage', s.mass_outage_min_sessions ?? 5);
+  const tgTokenEl = document.getElementById('s-tg-token');
+  const tgHintEl = document.getElementById('s-tg-token-hint');
+  if (tgTokenEl) tgTokenEl.value = '';
+  if (tgHintEl) {
+    tgHintEl.textContent = s.telegram_has_token
+      ? `التوكن محفوظ (${s.telegram_bot_token_masked || '****'}) — اترك الحقل فارغاً للإبقاء عليه`
+      : 'لم يتم إدخال توكن البوت بعد';
+  }
+  const tgLastEl = document.getElementById('s-tg-last-backup');
+  if (tgLastEl) {
+    tgLastEl.textContent = s.telegram_last_backup_date ? `آخر إرسال: ${s.telegram_last_backup_date}` : 'لم يُرسل بعد';
+  }
 }
 
 document.getElementById('settings-form').addEventListener('submit', async (e) => {
@@ -3367,6 +3467,807 @@ document.getElementById('settings-form').addEventListener('submit', async (e) =>
     state.settings = updated;
     applyTheme(updated.ui_theme);
     toast('تم حفظ الإعدادات وتطبيقها فوراً');
+  } catch (err) { toast(err.message, true); }
+});
+
+// ---- Stage 3: Offline SVG Charts, Smart Alerts Engine & Settings ----
+const CHART_COLORS = ['#0EA5E9', '#22C55E', '#F59E0B', '#A855F7', '#EC4899', '#14B8A6', '#6366F1', '#EF4444'];
+
+function renderDonutChart(el, slices, currency) {
+  if (!el) return;
+  if (!slices || !slices.length) {
+    el.innerHTML = '<div class="empty-state" style="width:100%;">لا توجد مبيعات في هذه الفترة</div>';
+    return;
+  }
+  const totalRev = slices.reduce((s, x) => s + Number(x.revenue || 0), 0);
+  const totalCnt = slices.reduce((s, x) => s + Number(x.count || 0), 0);
+  const r = 62;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+
+  const arcs = slices.map((item, idx) => {
+    const share = totalRev > 0 ? (item.revenue / totalRev) : (totalCnt > 0 ? (item.count / totalCnt) : 0);
+    const len = share * circ;
+    const color = CHART_COLORS[idx % CHART_COLORS.length];
+    const seg = `<circle cx="90" cy="90" r="${r}" fill="transparent" stroke="${color}" stroke-width="24"
+      stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}"
+      stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 90 90)"/>`;
+    offset += len;
+    return seg;
+  }).join('');
+
+  const legend = slices.map((item, idx) => {
+    const color = CHART_COLORS[idx % CHART_COLORS.length];
+    return `
+      <div class="donut-item">
+        <div style="display:flex;align-items:center;gap:7px;">
+          <span class="donut-dot" style="background:${color};"></span>
+          <strong>${esc(item.label)}</strong>
+        </div>
+        <div class="num" style="color:var(--ink-secondary);">
+          ${fmtNum(item.revenue, { maximumFractionDigits: 1 })} ${esc(currency)}
+          <span class="field-hint">(${fmtNum(item.percent, { maximumFractionDigits: 1 })}%)</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  el.innerHTML = `
+    <svg class="donut-svg" viewBox="0 0 180 180" aria-label="توزيع مبيعات الباقات">
+      <circle cx="90" cy="90" r="${r}" fill="transparent" stroke="var(--border)" stroke-width="24"/>
+      ${arcs}
+      <text x="90" y="85" text-anchor="middle" fill="var(--ink-primary)" font-size="14" font-weight="700">${fmtNum(totalCnt)}</text>
+      <text x="90" y="103" text-anchor="middle" fill="var(--ink-muted)" font-size="10">كرت مفعّل</text>
+    </svg>
+    <div class="donut-legend">${legend}</div>
+  `;
+}
+
+function renderBarChart(el, slices, currency) {
+  if (!el) return;
+  if (!slices || !slices.length) {
+    el.innerHTML = '<div class="empty-state">لا توجد بيانات أجهزة أو قطاعات في هذه الفترة</div>';
+    return;
+  }
+  const maxVal = Math.max(...slices.map((s) => Number(s.revenue || s.count || 0)), 1);
+  el.innerHTML = slices.map((item) => {
+    const v = Number(item.revenue || 0);
+    const pctW = Math.max(4, Math.round(((v || item.count) / maxVal) * 100));
+    return `
+      <div class="bar-row">
+        <div class="bar-meta">
+          <strong>${esc(item.label)}</strong>
+          <span class="num">${fmtNum(v, { maximumFractionDigits: 1 })} ${esc(currency)} · ${fmtNum(item.count)} كرت (${fmtNum(item.percent, { maximumFractionDigits: 1 })}%)</span>
+        </div>
+        <div class="bar-track"><div class="bar-fill" style="width:${pctW}%;"></div></div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderSmartAlerts(alerts) {
+  state.smartAlerts = alerts || [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const visible = state.smartAlerts.filter((a) => !a.is_read && Number(a.snoozed_until || 0) <= nowSec);
+  const badge = document.getElementById('alerts-unread-badge');
+  const cntBadge = document.getElementById('smart-alerts-count');
+  if (badge) {
+    badge.style.display = visible.length ? 'inline-flex' : 'none';
+    badge.textContent = fmtNum(visible.length);
+  }
+  if (cntBadge) {
+    cntBadge.textContent = `${fmtNum(visible.length)} تنبيه نشط`;
+    cntBadge.className = 'badge ' + (visible.some((x) => x.severity === 'critical') ? 'badge-expired' : visible.length ? 'badge-warn' : 'badge-active');
+  }
+
+  const listEl = document.getElementById('smart-alerts-list');
+  if (!listEl) return;
+  if (!visible.length) {
+    listEl.innerHTML = '<div class="empty-state" style="padding:14px;">لا توجد تنبيهات نشطة حالياً — كل المؤشرات والمخزون ضمن الحدود الطبيعية</div>';
+    return;
+  }
+  listEl.innerHTML = visible.map((a) => `
+    <div class="alert-card ${esc(a.severity || 'warn')}">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+          <span class="badge ${a.severity === 'critical' ? 'badge-expired' : a.severity === 'info' ? 'badge-unused' : 'badge-warn'}">${a.severity === 'critical' ? 'حرج' : a.severity === 'info' ? 'نمو / معلومة' : 'تنبيه'}</span>
+          <strong>${esc(a.title)}</strong>
+          <span class="field-hint num">${fmtTime(a.updated_at)}</span>
+        </div>
+        <div style="font-size:13px;color:var(--ink-secondary);">${esc(a.message)}</div>
+      </div>
+      <div class="alert-actions">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="snoozeSmartAlert(${a.id})">تجاهل مؤقت</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="ackSmartAlert(${a.id})">تمت المراجعة</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+async function loadAnalyticsDashboard() {
+  const qs = new URLSearchParams({ period: state.analyticsPeriod || '30d' });
+  if (state.analyticsPeriod === 'custom') {
+    const f = document.getElementById('an-from')?.value;
+    const t = document.getElementById('an-to')?.value;
+    if (f) qs.set('from_date', f);
+    if (t) qs.set('to_date', t);
+  }
+  const d = await api(`/api/analytics/dashboard?${qs.toString()}`);
+  const curr = d.currency || 'YER';
+  document.getElementById('an-net-rev').textContent = `${fmtNum(d.net_revenue, { maximumFractionDigits: 2 })} ${curr}`;
+  document.getElementById('an-cash-bal').textContent = `${fmtNum(d.finance_cash_balance, { maximumFractionDigits: 2 })} ${curr}`;
+  document.getElementById('an-recv').textContent = `${fmtNum(d.outstanding_receivables, { maximumFractionDigits: 2 })} ${curr}`;
+  document.getElementById('an-prof-total').textContent = `${fmtNum(d.gross_revenue, { maximumFractionDigits: 1 })} ${curr}`;
+  document.getElementById('an-dev-total').textContent = `${fmtNum(d.activated_count)} كرت`;
+
+  renderDonutChart(document.getElementById('dash-donut-wrap'), d.top_profiles, curr);
+  renderBarChart(document.getElementById('dash-bars-wrap'), d.top_devices, curr);
+  renderSmartAlerts(d.active_alerts);
+}
+
+document.querySelectorAll('.an-period-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    state.analyticsPeriod = btn.dataset.period;
+    document.querySelectorAll('.an-period-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    document.getElementById('an-custom-dates').style.display = state.analyticsPeriod === 'custom' ? 'flex' : 'none';
+    if (state.analyticsPeriod !== 'custom') await loadAnalyticsDashboard();
+  });
+});
+document.getElementById('an-apply-btn')?.addEventListener('click', loadAnalyticsDashboard);
+
+document.getElementById('alerts-bell-btn')?.addEventListener('click', async () => {
+  if (state.view !== 'dashboard') await switchView('dashboard');
+  document.getElementById('smart-alerts-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
+document.getElementById('smart-cfg-toggle-btn')?.addEventListener('click', async () => {
+  const box = document.getElementById('smart-cfg-box');
+  if (!box) return;
+  const open = box.style.display === 'none';
+  box.style.display = open ? 'block' : 'none';
+  if (open) await loadSettings().catch(() => {});
+});
+
+document.getElementById('smart-scan-btn')?.addEventListener('click', async () => {
+  try {
+    const alerts = await api('/api/analytics/scan-now', { method: 'POST' });
+    renderSmartAlerts(alerts);
+    toast('اكتمل فحص المراقبة الذكية والمخزون');
+  } catch (err) { toast(err.message, true); }
+});
+
+document.getElementById('smart-cfg-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const updated = await api('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        smart_alerts_enabled: document.getElementById('sc-enabled').checked,
+        smart_drop_percent: Number(document.getElementById('sc-drop').value || 50),
+        smart_growth_percent: Number(document.getElementById('sc-growth').value || 50),
+        smart_top_devices_limit: Number(document.getElementById('sc-limit').value || 10),
+        smart_compare_days: Number(document.getElementById('sc-days').value || 30),
+        smart_notify_type: document.getElementById('sc-type').value,
+        smart_alert_persistent: document.getElementById('sc-persistent').checked,
+        smart_snooze_minutes: Number(document.getElementById('sc-snooze').value || 60),
+        toast_max_items: Number(document.getElementById('sc-toast-max').value || 4),
+      }),
+    });
+    state.settings = updated;
+    const alerts = await api('/api/analytics/scan-now', { method: 'POST' });
+    renderSmartAlerts(alerts);
+    toast('تم حفظ قواعد المراقبة وتشغيل الفحص');
+  } catch (err) { toast(err.message, true); }
+});
+
+window.ackSmartAlert = async function (id) {
+  try {
+    await api(`/api/analytics/alerts/${id}/ack`, { method: 'POST' });
+    renderSmartAlerts(state.smartAlerts.filter((a) => a.id !== id));
+    toast('تمت مراجعة التنبيه');
+  } catch (err) { toast(err.message, true); }
+};
+
+window.snoozeSmartAlert = async function (id) {
+  try {
+    const res = await api(`/api/analytics/alerts/${id}/snooze`, { method: 'POST', body: JSON.stringify({}) });
+    const until = res.snoozed_until || 0;
+    state.smartAlerts = state.smartAlerts.map((a) => (a.id === id ? { ...a, snoozed_until: until } : a));
+    renderSmartAlerts(state.smartAlerts);
+    toast('تم تأجيل التنبيه مؤقتاً');
+  } catch (err) { toast(err.message, true); }
+};
+
+// ---- Stage 3: POS Inventory, Settlement, Ledger & A4 Account Statement ----
+async function loadPosView() {
+  await loadPos();
+  if (state.posTab === 'inventory') await loadPosInventory();
+  else if (state.posTab === 'ledger') await loadFinanceLedgerTab();
+}
+
+document.querySelectorAll('.pos-tab-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    state.posTab = btn.dataset.postab;
+    document.querySelectorAll('.pos-tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.pos-subpane').forEach((p) => { p.style.display = p.id === `pos-pane-${state.posTab}` ? 'block' : 'none'; });
+    await loadPosView();
+  });
+});
+
+document.getElementById('pos-ignore-arch')?.addEventListener('change', loadPosInventory);
+document.getElementById('pos-refresh-inv-btn')?.addEventListener('click', loadPosInventory);
+document.getElementById('pos-bd-apply-btn')?.addEventListener('click', () => { if (state.selectedPosId) loadPosBreakdown(state.selectedPosId); });
+document.getElementById('pos-bd-group-batch')?.addEventListener('click', () => {
+  state.posBreakdownGroup = 'batch';
+  document.getElementById('pos-bd-group-batch').classList.add('active');
+  document.getElementById('pos-bd-group-prof').classList.remove('active');
+  if (state.selectedPosId) loadPosBreakdown(state.selectedPosId);
+});
+document.getElementById('pos-bd-group-prof')?.addEventListener('click', () => {
+  state.posBreakdownGroup = 'profile';
+  document.getElementById('pos-bd-group-prof').classList.add('active');
+  document.getElementById('pos-bd-group-batch').classList.remove('active');
+  if (state.selectedPosId) loadPosBreakdown(state.selectedPosId);
+});
+
+async function loadPosInventory() {
+  const ignoreArch = !!document.getElementById('pos-ignore-arch')?.checked;
+  const rows = await api(`/api/pos/summary?ignore_archived=${ignoreArch}`);
+  state.posSummaries = rows;
+  const curr = state.settings?.default_currency || 'YER';
+  const body = document.getElementById('pos-inv-body');
+  if (!body) return;
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="9" class="empty-state">لا توجد نقاط بيع بعد</td></tr>';
+    document.getElementById('pos-bd-body').innerHTML = '';
+    return;
+  }
+  if (!state.selectedPosId || !rows.some((r) => r.pos_id === state.selectedPosId)) {
+    state.selectedPosId = rows[0].pos_id;
+  }
+  const canSettle = state.me?.role === 'owner' || state.me?.role === 'accountant';
+  body.innerHTML = rows.map((r) => `
+    <tr class="${r.pos_id === state.selectedPosId ? 'pos-row-selected' : ''}" style="cursor:pointer;" onclick="selectPosInventoryRow(${r.pos_id})">
+      <td data-label="النقطة"><strong>${esc(r.name)}</strong><div class="field-hint">${esc(r.pos_code || `#${r.pos_id}`)}</div></td>
+      <td data-label="الإجمالي" class="num">${fmtNum(r.total_vouchers)}</td>
+      <td data-label="المباع" class="num" style="color:var(--ok-text);">${fmtNum(r.sold_vouchers)}</td>
+      <td data-label="المتبقي" class="num" style="color:var(--accent);">${fmtNum(r.remaining_vouchers)}</td>
+      <td data-label="غير المصفّى" class="num">${fmtNum(r.unsettled_count)} (${fmtNum(r.unsettled_net, { maximumFractionDigits: 1 })} ${esc(curr)})</td>
+      <td data-label="دفعات / طبعات" class="num">${fmtNum(r.batches_count)} / ${fmtNum(r.prints_count)}</td>
+      <td data-label="المدفوع" class="num">${fmtNum(r.total_payments, { maximumFractionDigits: 1 })}</td>
+      <td data-label="المستحق" class="num"><strong>${fmtNum(r.balance_due, { maximumFractionDigits: 2 })} ${esc(curr)}</strong></td>
+      <td data-label="إجراءات" onclick="event.stopPropagation()">
+        ${canSettle && r.unsettled_count > 0 ? `<button type="button" class="btn btn-primary btn-sm" onclick="openSettlementModal(${r.pos_id})">تسوية</button>` : ''}
+        <button type="button" class="btn btn-secondary btn-sm" onclick="printPosStatement(${r.pos_id})">كشف A4</button>
+      </td>
+    </tr>
+  `).join('');
+  await loadPosBreakdown(state.selectedPosId);
+}
+
+window.selectPosInventoryRow = async function (posId) {
+  state.selectedPosId = posId;
+  document.querySelectorAll('#pos-inv-body tr').forEach((tr) => tr.classList.remove('pos-row-selected'));
+  await loadPosInventory();
+};
+
+async function loadPosBreakdown(posId) {
+  const ignoreArch = !!document.getElementById('pos-ignore-arch')?.checked;
+  const qs = new URLSearchParams({
+    group_by: state.posBreakdownGroup || 'batch',
+    ignore_archived: String(ignoreArch),
+  });
+  const fromD = document.getElementById('pos-bd-from')?.value;
+  const toD = document.getElementById('pos-bd-to')?.value;
+  if (fromD) qs.set('from_date', fromD);
+  if (toD) qs.set('to_date', toD);
+
+  const bd = await api(`/api/pos/${posId}/breakdown?${qs.toString()}`);
+  const curr = state.settings?.default_currency || 'YER';
+  document.getElementById('pos-bd-title').textContent = `تفصيل: ${bd.pos_name}`;
+  const canSettle = state.me?.role === 'owner' || state.me?.role === 'accountant';
+  const settleBtn = document.getElementById('pos-settle-selected-btn');
+  const stmtBtn = document.getElementById('pos-stmt-selected-btn');
+  if (settleBtn) {
+    settleBtn.style.display = canSettle ? 'inline-flex' : 'none';
+    settleBtn.onclick = () => openSettlementModal(posId);
+  }
+  if (stmtBtn) {
+    stmtBtn.style.display = 'inline-flex';
+    stmtBtn.onclick = () => printPosStatement(posId);
+  }
+
+  const avgBox = document.getElementById('pos-bd-avg');
+  if (avgBox) {
+    avgBox.style.display = 'flex';
+    avgBox.innerHTML = `
+      <span>الطلبات/الدفعات بالفترة: <strong class="num">${fmtNum(bd.total_requests)}</strong></span>
+      <span>إجمالي الكروت: <strong class="num">${fmtNum(bd.total_cards)}</strong></span>
+      <span>متوسط الطلب الواحد: <strong class="num">${fmtNum(bd.avg_cards_per_request, { maximumFractionDigits: 1 })} كرت</strong></span>
+      <span>متوسط الطلب اليومي: <strong class="num">${fmtNum(bd.avg_cards_per_day, { maximumFractionDigits: 1 })} كرت/يوم</strong></span>
+    `;
+  }
+
+  const body = document.getElementById('pos-bd-body');
+  if (!body) return;
+  body.innerHTML = !bd.rows.length
+    ? '<tr><td colspan="9" class="empty-state">لا توجد دفعات لهذه النقطة في الفترة المحددة</td></tr>'
+    : bd.rows.map((r) => `
+      <tr>
+        <td data-label="المرجع"><strong>${esc(r.label)}</strong><div class="field-hint num">${fmtTime(r.last_date)}</div></td>
+        <td data-label="الباقة">${esc(r.profile_name)}</td>
+        <td data-label="طبعات/دفعات" class="num">${fmtNum(r.batches_or_prints)}</td>
+        <td data-label="الإجمالي" class="num">${fmtNum(r.total_cards)}</td>
+        <td data-label="المباع" class="num">${fmtNum(r.sold_cards)}</td>
+        <td data-label="المتبقي" class="num">${fmtNum(r.remaining_cards)}</td>
+        <td data-label="الإيراد" class="num">${fmtNum(r.gross_sales, { maximumFractionDigits: 2 })} ${esc(curr)}</td>
+        <td data-label="العمولة" class="num">${fmtNum(r.commission_amount, { maximumFractionDigits: 2 })}</td>
+        <td data-label="الصافي" class="num"><strong>${fmtNum(r.net_sales, { maximumFractionDigits: 2 })}</strong></td>
+      </tr>
+    `).join('');
+}
+
+window.openSettlementModal = async function (posId) {
+  try {
+    const prev = await api(`/api/pos/${posId}/settlement/preview`);
+    const curr = state.settings?.default_currency || 'YER';
+    document.getElementById('settle-pos-id').value = posId;
+    document.getElementById('settle-pos-name').textContent = prev.pos_name;
+    document.getElementById('settle-note').value = '';
+    document.getElementById('settle-preview-summary').innerHTML = `
+      <div class="result-row" style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);"><span>الكروت المفعّلة غير المصفّاة</span><strong class="num">${fmtNum(prev.unsettled_vouchers)} كرت</strong></div>
+      <div class="result-row" style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);"><span>إجمالي المبيعات</span><strong class="num">${fmtNum(prev.gross_amount, { maximumFractionDigits: 2 })} ${esc(curr)}</strong></div>
+      <div class="result-row" style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border);"><span>العمولة (${fmtNum(prev.commission_percent)}${prev.commission_mode === 'percent' ? '%' : ` ${esc(curr)}`})</span><strong class="num">${fmtNum(prev.commission_amount, { maximumFractionDigits: 2 })} ${esc(curr)}</strong></div>
+      <div class="result-row" style="display:flex;justify-content:space-between;padding:8px 0;"><span>الصافي المطلوب تسويته</span><strong class="num" style="color:var(--accent);font-size:15px;">${fmtNum(prev.net_amount, { maximumFractionDigits: 2 })} ${esc(curr)}</strong></div>
+    `;
+    document.getElementById('settle-confirm-btn').disabled = prev.unsettled_vouchers === 0;
+    document.getElementById('settlement-modal').classList.add('open');
+  } catch (err) { toast(err.message, true); }
+};
+
+document.getElementById('settle-close-btn')?.addEventListener('click', () => document.getElementById('settlement-modal').classList.remove('open'));
+document.getElementById('settle-confirm-btn')?.addEventListener('click', async () => {
+  const posId = Number(document.getElementById('settle-pos-id').value);
+  if (!posId) return;
+  try {
+    const res = await api(`/api/pos/${posId}/settle`, {
+      method: 'POST',
+      body: JSON.stringify({ note: document.getElementById('settle-note').value.trim() || null }),
+    });
+    document.getElementById('settlement-modal').classList.remove('open');
+    toast(`تمت تسوية ${fmtNum(res.settled_vouchers)} كرت بنجاح (سند #${res.ledger_id})`);
+    await loadPosInventory();
+  } catch (err) { toast(err.message, true); }
+});
+
+window.printPosStatement = async function (posId) {
+  try {
+    const st = await api(`/api/pos/${posId}/statement`);
+    const s = st.summary;
+    const curr = st.currency || 'YER';
+    const sheet = document.getElementById('print-sheet-root');
+    const typeAr = { reseller_settlement: 'تسوية جرد', reseller_payment: 'تحصيل نقدي', expense: 'مصروف', adjustment: 'تعديل', reversal: 'قيد عكسي', reseller_issue: 'إصدار' };
+    sheet.innerHTML = `
+      <div class="a4-doc">
+        <div class="a4-doc-head">
+          <div>
+            <h2>كشف حساب نقطة بيع — القناص RADIUS</h2>
+            <div>النقطة: <strong>${esc(s.name)}</strong> ${s.pos_code ? `(${esc(s.pos_code)})` : ''}</div>
+          </div>
+          <div style="text-align:left;font-size:11px;">
+            <div>تاريخ الكشف: <strong class="num">${fmtTime(st.generated_at)}</strong></div>
+            <div>العمولة: <strong>${fmtNum(s.commission_percent)}${s.commission_mode === 'percent' ? '%' : ` ${esc(curr)}`}</strong></div>
+          </div>
+        </div>
+        <div class="a4-doc-kpis">
+          <div class="a4-doc-kpi">إجمالي الكروت<strong>${fmtNum(s.total_vouchers)} (متبقي ${fmtNum(s.remaining_vouchers)})</strong></div>
+          <div class="a4-doc-kpi">صافي المصفّى<strong>${fmtNum(s.total_settled_net, { maximumFractionDigits: 2 })} ${esc(curr)}</strong></div>
+          <div class="a4-doc-kpi">إجمالي المدفوعات<strong>${fmtNum(s.total_payments, { maximumFractionDigits: 2 })} ${esc(curr)}</strong></div>
+          <div class="a4-doc-kpi">الرصيد المتبقي المستحق<strong>${fmtNum(s.balance_due, { maximumFractionDigits: 2 })} ${esc(curr)}</strong></div>
+        </div>
+        <h3>ملخص الدفعات</h3>
+        <table>
+          <thead><tr><th>الدفعة</th><th>الباقة</th><th>الكروت</th><th>المباع</th><th>المتبقي</th><th>الإيراد</th><th>الصافي</th></tr></thead>
+          <tbody>${st.batches.map((b) => `<tr><td>${esc(b.label)}</td><td>${esc(b.profile_name)}</td><td>${fmtNum(b.total_cards)}</td><td>${fmtNum(b.sold_cards)}</td><td>${fmtNum(b.remaining_cards)}</td><td>${fmtNum(b.gross_sales, { maximumFractionDigits: 2 })}</td><td>${fmtNum(b.net_sales, { maximumFractionDigits: 2 })}</td></tr>`).join('') || '<tr><td colspan="7">لا توجد دفعات</td></tr>'}</tbody>
+        </table>
+        <h3>حركة الدفتر المالي للنقطة</h3>
+        <table>
+          <thead><tr><th>#</th><th>التاريخ</th><th>النوع</th><th>المبلغ</th><th>البيان</th><th>الحالة</th></tr></thead>
+          <tbody>${st.ledger.map((l) => `<tr><td>#${l.id}</td><td>${fmtTime(l.created_at)}</td><td>${esc(typeAr[l.entry_type] || l.entry_type)}</td><td>${fmtNum(l.amount, { maximumFractionDigits: 2 })} ${esc(curr)}</td><td>${esc(l.note || '-')}</td><td>${l.is_reversed ? 'معكوس' : 'ساري'}</td></tr>`).join('') || '<tr><td colspan="6">لا توجد قيود</td></tr>'}</tbody>
+        </table>
+        <div style="display:flex;justify-content:space-between;margin-top:26px;font-size:12px;">
+          <div>توقيع المحاسب / الإدارة: _____________________</div>
+          <div>توقيع صاحب النقطة (${esc(s.name)}): _____________________</div>
+        </div>
+      </div>
+    `;
+    window.print();
+  } catch (err) { toast(err.message, true); }
+};
+
+async function loadFinanceLedgerTab() {
+  const qs = new URLSearchParams({ limit: '200' });
+  const et = document.getElementById('ld-filter-type')?.value;
+  const rid = document.getElementById('ld-filter-pos')?.value;
+  if (et) qs.set('entry_type', et);
+  if (rid) qs.set('reseller_id', rid);
+  const [summary, entries] = await Promise.all([
+    api('/api/finance/summary'),
+    api(`/api/finance/ledger?${qs.toString()}`),
+  ]);
+  const curr = state.settings?.default_currency || 'YER';
+  document.getElementById('fin-settled-gross').textContent = `${fmtNum(summary.total_settled_gross, { maximumFractionDigits: 2 })} ${curr}`;
+  document.getElementById('fin-commissions').textContent = `${fmtNum(summary.total_commissions, { maximumFractionDigits: 2 })} ${curr}`;
+  document.getElementById('fin-payments').textContent = `${fmtNum(summary.total_payments_received, { maximumFractionDigits: 2 })} ${curr}`;
+  document.getElementById('fin-expenses').textContent = `${fmtNum(summary.total_expenses, { maximumFractionDigits: 2 })} ${curr}`;
+  document.getElementById('fin-cash-balance').textContent = `${fmtNum(summary.cash_balance, { maximumFractionDigits: 2 })} ${curr}`;
+  document.getElementById('fin-receivables').textContent = `${fmtNum(summary.outstanding_receivables, { maximumFractionDigits: 2 })} ${curr}`;
+
+  const typeAr = { reseller_settlement: 'تسوية جرد', reseller_payment: 'تحصيل نقدي', expense: 'مصروف', adjustment: 'تعديل', reversal: 'قيد عكسي', reseller_issue: 'إصدار' };
+  const canReverse = state.me?.role === 'owner' || state.me?.role === 'accountant';
+  document.getElementById('ledger-body').innerHTML = !entries.length
+    ? '<tr><td colspan="8" class="empty-state">لا توجد قيود مالية بعد</td></tr>'
+    : entries.map((e) => `
+      <tr>
+        <td data-label="#" class="mono">#${e.id}</td>
+        <td data-label="التاريخ" class="num">${fmtTime(e.created_at)}</td>
+        <td data-label="النوع"><span class="badge ${e.entry_type === 'reversal' ? 'badge-warn' : e.entry_type === 'expense' ? 'badge-expired' : 'badge-active'}">${esc(typeAr[e.entry_type] || e.entry_type)}</span></td>
+        <td data-label="النقطة">${esc(e.pos_name || 'الصندوق العام')}</td>
+        <td data-label="المبلغ" class="num"><strong>${fmtNum(e.amount, { maximumFractionDigits: 2 })}</strong></td>
+        <td data-label="البيان">${esc(e.note || e.category || '-')}</td>
+        <td data-label="الحالة">${e.is_reversed ? '<span class="badge badge-disabled">معكوس</span>' : e.reversed_entry_id ? `<span class="badge badge-warn">عكس #${e.reversed_entry_id}</span>` : '<span class="badge badge-active">ساري</span>'}</td>
+        <td data-label="إجراء">
+          ${canReverse && !e.is_reversed && e.entry_type !== 'reversal' ? `<button type="button" class="btn btn-secondary btn-sm" onclick="reverseLedgerEntry(${e.id})">قيد عكسي</button>` : '-'}
+        </td>
+      </tr>
+    `).join('');
+}
+
+document.getElementById('ld-filter-type')?.addEventListener('change', loadFinanceLedgerTab);
+document.getElementById('ld-filter-pos')?.addEventListener('change', loadFinanceLedgerTab);
+
+document.getElementById('ledger-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await api('/api/finance/ledger', {
+      method: 'POST',
+      body: JSON.stringify({
+        entry_type: document.getElementById('ld-type').value,
+        reseller_id: Number(document.getElementById('ld-pos').value || 0) || null,
+        amount: Number(document.getElementById('ld-amount').value),
+        category: document.getElementById('ld-cat').value.trim() || null,
+        note: document.getElementById('ld-note').value.trim() || null,
+      }),
+    });
+    document.getElementById('ledger-form').reset();
+    toast('تم ترحيل القيد المالي للدفتر');
+    await loadFinanceLedgerTab();
+  } catch (err) { toast(err.message, true); }
+});
+
+window.reverseLedgerEntry = async function (id) {
+  const note = prompt(`سبب القيد العكسي للسند #${id}؟`);
+  if (note === null) return;
+  try {
+    await api(`/api/finance/ledger/${id}/reverse`, { method: 'POST', body: JSON.stringify({ note }) });
+    toast('تم إنشاء القيد العكسي بنجاح');
+    await loadFinanceLedgerTab();
+  } catch (err) { toast(err.message, true); }
+};
+
+// ---- Stage 3: 6-Tab Comprehensive Reports + CSV + A4 Print ----
+function ensureReportDefaultDates() {
+  const fromEl = document.getElementById('rep-from');
+  const toEl = document.getElementById('rep-to');
+  if (!fromEl || !toEl) return;
+  if (!toEl.value) toEl.value = new Date().toLocaleDateString('en-CA');
+  if (!fromEl.value) {
+    const d = new Date(Date.now() - 29 * 86_400_000);
+    fromEl.value = d.toLocaleDateString('en-CA');
+  }
+}
+
+document.querySelectorAll('.rep-tab-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    state.reportTab = btn.dataset.rtab;
+    document.querySelectorAll('.rep-tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    await loadReportsView();
+  });
+});
+document.getElementById('rep-refresh-btn')?.addEventListener('click', loadReportsView);
+document.getElementById('rep-group')?.addEventListener('change', loadReportsView);
+document.getElementById('rep-inc-usage')?.addEventListener('change', loadReportsView);
+document.getElementById('rep-deduct-comm')?.addEventListener('change', loadReportsView);
+
+async function loadReportsView() {
+  ensureReportDefaultDates();
+  const tab = state.reportTab || 'sales';
+  document.getElementById('rep-sales-opts').style.display = tab === 'sales' ? 'flex' : 'none';
+  const incUsage = !!document.getElementById('rep-inc-usage')?.checked;
+  const deductComm = !!document.getElementById('rep-deduct-comm')?.checked;
+  const qs = new URLSearchParams({
+    from_date: document.getElementById('rep-from')?.value || '',
+    to_date: document.getElementById('rep-to')?.value || '',
+    group_by: document.getElementById('rep-group')?.value || 'detail',
+    include_usage: String(incUsage),
+    deduct_commission: String(deductComm),
+  });
+  const pid = document.getElementById('rep-profile')?.value;
+  const rid = document.getElementById('rep-pos')?.value;
+  if (pid) qs.set('profile_id', pid);
+  if (rid) qs.set('reseller_id', rid);
+
+  const data = await api(`/api/reports/${tab}?${qs.toString()}`);
+  state.reportData = data;
+  const head = document.getElementById('rep-table-head');
+  const body = document.getElementById('rep-table-body');
+  const totalsEl = document.getElementById('rep-totals-strip');
+  totalsEl.style.display = 'none';
+  const curr = data.currency || state.settings?.default_currency || 'YER';
+
+  if (tab === 'sales') {
+    head.innerHTML = `<tr>
+      <th>البيان</th><th>نقطة البيع / النطاق</th><th>الكروت</th><th>المجاني</th>
+      <th>الإجمالي</th>${deductComm ? '<th>العمولة</th><th>الصافي</th>' : ''}
+      ${incUsage ? '<th>مجموع الوقت</th><th>مجموع البيانات</th>' : ''}
+    </tr>`;
+    const rows = data.rows || [];
+    body.innerHTML = !rows.length
+      ? `<tr><td colspan="9" class="empty-state">لا توجد مبيعات في الفترة المحددة</td></tr>`
+      : rows.map((r) => `
+        <tr>
+          <td data-label="البيان"><strong>${esc(r.label)}</strong></td>
+          <td data-label="النطاق">${esc(r.sub_label)}</td>
+          <td data-label="الكروت" class="num">${fmtNum(r.cards_count)}</td>
+          <td data-label="المجاني" class="num">${fmtNum(r.free_cards_count)}</td>
+          <td data-label="الإجمالي" class="num">${fmtNum(r.gross_revenue, { maximumFractionDigits: 2 })} ${esc(curr)}</td>
+          ${deductComm ? `<td data-label="العمولة" class="num">${fmtNum(r.commission_amount, { maximumFractionDigits: 2 })}</td><td data-label="الصافي" class="num"><strong>${fmtNum(r.net_revenue, { maximumFractionDigits: 2 })} ${esc(curr)}</strong></td>` : ''}
+          ${incUsage ? `<td data-label="الوقت" class="num">${fmtDuration(r.uptime_used_sec)}</td><td data-label="البيانات" class="num">${fmtBytes(r.bytes_used)}</td>` : ''}
+        </tr>
+      `).join('');
+    totalsEl.style.display = 'flex';
+    totalsEl.innerHTML = `
+      <span>إجمالي الكروت: <strong class="num">${fmtNum(data.total_cards)}</strong> (مجاني ${fmtNum(data.total_free_cards)})</span>
+      <span>الإجمالي المالي: <strong class="num">${fmtNum(data.total_gross, { maximumFractionDigits: 2 })} ${esc(curr)}</strong></span>
+      ${deductComm ? `<span>العمولات: <strong class="num">${fmtNum(data.total_commission, { maximumFractionDigits: 2 })}</strong> · الصافي: <strong class="num">${fmtNum(data.total_net, { maximumFractionDigits: 2 })} ${esc(curr)}</strong></span>` : ''}
+      <span>مجموع الوقت: <strong class="num">${fmtDuration(data.total_uptime_sec)}</strong></span>
+      <span>مجموع الاستهلاك: <strong class="num">${fmtBytes(data.total_bytes)}</strong></span>
+    `;
+  } else if (tab === 'usage') {
+    head.innerHTML = '<tr><th>البيان / الفترة</th><th>الجلسات</th><th>إجمالي الوقت</th><th>الرفع (Upload)</th><th>التحميل (Download)</th><th>الإجمالي الكلي</th></tr>';
+    const rows = data.rows || [];
+    body.innerHTML = !rows.length ? '<tr><td colspan="6" class="empty-state">لا توجد بيانات استهلاك</td></tr>' : rows.map((r) => `
+      <tr>
+        <td data-label="البيان"><strong>${esc(r.label)}</strong></td>
+        <td data-label="الجلسات" class="num">${fmtNum(r.sessions_count)}</td>
+        <td data-label="الوقت" class="num">${fmtDuration(r.duration_sec)}</td>
+        <td data-label="الرفع" class="num">${fmtBytes(r.bytes_in)}</td>
+        <td data-label="التحميل" class="num">${fmtBytes(r.bytes_out)}</td>
+        <td data-label="الإجمالي" class="num"><strong>${fmtBytes(r.total_bytes)}</strong></td>
+      </tr>
+    `).join('');
+  } else if (tab === 'batches') {
+    head.innerHTML = '<tr><th>الدفعة</th><th>الباقة</th><th>النقطة</th><th>الكمية</th><th>المباع</th><th>المتبقي</th><th>النسبة %</th><th>الإيراد</th><th>التاريخ</th></tr>';
+    const rows = data.rows || [];
+    body.innerHTML = !rows.length ? '<tr><td colspan="9" class="empty-state">لا توجد دفعات</td></tr>' : rows.map((r) => `
+      <tr>
+        <td data-label="الدفعة" class="mono"><strong>${esc(r.batch_code)}</strong></td>
+        <td data-label="الباقة">${esc(r.profile_name)}</td>
+        <td data-label="النقطة">${esc(r.pos_name || '-')}</td>
+        <td data-label="الكمية" class="num">${fmtNum(r.quantity)}</td>
+        <td data-label="المباع" class="num">${fmtNum(r.sold_count)}</td>
+        <td data-label="المتبقي" class="num">${fmtNum(r.remaining_count)}</td>
+        <td data-label="النسبة %" class="num">${fmtNum(r.usage_percent, { maximumFractionDigits: 1 })}%</td>
+        <td data-label="الإيراد" class="num">${fmtNum(r.gross_revenue, { maximumFractionDigits: 2 })} ${esc(curr)}</td>
+        <td data-label="التاريخ" class="num">${fmtTime(r.created_at)}</td>
+      </tr>
+    `).join('');
+  } else if (tab === 'printing') {
+    head.innerHTML = '<tr><th>التاريخ</th><th>الدفعة</th><th>الباقة</th><th>القالب</th><th>النمط</th><th>العدد</th><th>المنفّذ</th></tr>';
+    const rows = data.rows || [];
+    body.innerHTML = !rows.length ? '<tr><td colspan="7" class="empty-state">لا توجد عمليات طباعة</td></tr>' : rows.map((r) => `
+      <tr>
+        <td data-label="التاريخ" class="num">${fmtTime(r.printed_at)}</td>
+        <td data-label="الدفعة" class="mono">${esc(r.batch_code)}</td>
+        <td data-label="الباقة">${esc(r.profile_name)}</td>
+        <td data-label="القالب">${esc(r.template_name || '-')}</td>
+        <td data-label="النمط">${esc(r.print_mode)}</td>
+        <td data-label="العدد" class="num">${fmtNum(r.cards_count)}</td>
+        <td data-label="المنفّذ">${esc(r.printed_by_name || '-')}</td>
+      </tr>
+    `).join('');
+  } else if (tab === 'ports') {
+    head.innerHTML = '<tr><th>الجهاز / القطاع / المنفذ</th><th>الراوتر</th><th>التفعيلات</th><th>الجلسات</th><th>متصل الآن</th><th>المبيعات</th><th>الوقت</th><th>البيانات</th></tr>';
+    const rows = data.rows || [];
+    body.innerHTML = !rows.length ? '<tr><td colspan="8" class="empty-state">لا توجد بيانات قطاعات أو منافذ</td></tr>' : rows.map((r) => `
+      <tr>
+        <td data-label="الجهاز / المنفذ"><strong>${esc(r.label)}</strong><div class="field-hint mono">${esc(r.device_key)}</div></td>
+        <td data-label="الراوتر">${esc(r.nas_name || '-')}</td>
+        <td data-label="التفعيلات" class="num">${fmtNum(r.activations_count)}</td>
+        <td data-label="الجلسات" class="num">${fmtNum(r.sessions_count)}</td>
+        <td data-label="متصل الآن" class="num"><span class="badge badge-active">${fmtNum(r.active_now_count)}</span></td>
+        <td data-label="المبيعات" class="num">${fmtNum(r.revenue, { maximumFractionDigits: 2 })} ${esc(curr)}</td>
+        <td data-label="الوقت" class="num">${fmtDuration(r.duration_sec)}</td>
+        <td data-label="البيانات" class="num">${fmtBytes(r.total_bytes)}</td>
+      </tr>
+    `).join('');
+  } else if (tab === 'clients') {
+    head.innerHTML = '<tr><th>MAC / الجهاز</th><th>الكروت المستخدمة</th><th>آخر كرت</th><th>آخر IP / منفذ</th><th>الجلسات</th><th>الوقت</th><th>الرفع</th><th>التحميل</th><th>الإجمالي</th></tr>';
+    const rows = data.rows || [];
+    body.innerHTML = !rows.length ? '<tr><td colspan="9" class="empty-state">لا توجد بيانات أجهزة عملاء</td></tr>' : rows.map((r) => `
+      <tr>
+        <td data-label="MAC" class="mono"><strong>${esc(r.calling_station_id)}</strong></td>
+        <td data-label="الكروت" class="num">${fmtNum(r.distinct_vouchers)}</td>
+        <td data-label="آخر كرت" class="mono">${esc(r.last_username)}</td>
+        <td data-label="IP / منفذ" class="mono">${esc(r.last_framed_ip || '-')} / ${esc(r.last_port || '-')}</td>
+        <td data-label="الجلسات" class="num">${fmtNum(r.sessions_count)}</td>
+        <td data-label="الوقت" class="num">${fmtDuration(r.duration_sec)}</td>
+        <td data-label="الرفع" class="num">${fmtBytes(r.bytes_in)}</td>
+        <td data-label="التحميل" class="num">${fmtBytes(r.bytes_out)}</td>
+        <td data-label="الإجمالي" class="num"><strong>${fmtBytes(r.total_bytes)}</strong></td>
+      </tr>
+    `).join('');
+  }
+}
+
+document.getElementById('rep-csv-btn')?.addEventListener('click', () => {
+  const ths = [...document.querySelectorAll('#rep-table-head th')].map((th) => `"${th.textContent.replace(/"/g, '""')}"`);
+  const trs = [...document.querySelectorAll('#rep-table-body tr')].map((tr) =>
+    [...tr.querySelectorAll('td')].map((td) => `"${td.textContent.trim().replace(/"/g, '""')}"`).join(',')
+  );
+  if (!trs.length) return toast('لا توجد صفوف للتصدير', true);
+  const csv = '\uFEFF' + [ths.join(','), ...trs].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `qanas-report-${state.reportTab}-${new Date().toLocaleDateString('en-CA')}.csv`;
+  a.click();
+});
+
+document.getElementById('rep-print-btn')?.addEventListener('click', () => {
+  const titleMap = { sales: 'تقرير المبيعات', usage: 'تقرير الاستهلاك والوقت', batches: 'تقرير دفعات الكروت', printing: 'تقرير الطباعة', ports: 'تقرير المنافذ والأجهزة', clients: 'تقرير أجهزة العملاء' };
+  const sheet = document.getElementById('print-sheet-root');
+  const totalsHtml = document.getElementById('rep-totals-strip').style.display !== 'none'
+    ? `<div style="margin-top:8px;padding:8px;border:1px solid #CBD5E1;background:#F8FAFC;font-size:11.5px;">${document.getElementById('rep-totals-strip').innerHTML}</div>`
+    : '';
+  sheet.innerHTML = `
+    <div class="a4-doc">
+      <div class="a4-doc-head">
+        <div>
+          <h2>${esc(titleMap[state.reportTab] || 'تقرير')} — القناص RADIUS</h2>
+          <div>الفترة: ${esc(document.getElementById('rep-from').value)} إلى ${esc(document.getElementById('rep-to').value)}</div>
+        </div>
+        <div style="font-size:11px;">تاريخ الطباعة: ${new Date().toLocaleDateString('en-CA')}</div>
+      </div>
+      <table>
+        <thead>${document.getElementById('rep-table-head').innerHTML}</thead>
+        <tbody>${document.getElementById('rep-table-body').innerHTML}</tbody>
+      </table>
+      ${totalsHtml}
+    </div>
+  `;
+  window.print();
+});
+
+// ---- Stage 3: RBAC Users, Audit Logs & Telegram UI ----
+async function loadUsersAndAudit() {
+  if (state.me?.role === 'owner') {
+    await loadPos();
+    const users = await api('/api/users');
+    state.adminUsers = users;
+    document.getElementById('users-body').innerHTML = users.map((u) => `
+      <tr>
+        <td data-label="المستخدم"><strong>${esc(u.username)}</strong></td>
+        <td data-label="الدور">${esc(ROLE_AR[u.role] || u.role)}</td>
+        <td data-label="النقطة">${esc(u.pos_name || '-')}</td>
+        <td data-label="الحالة">${u.is_active ? '<span class="badge badge-active">نشط</span>' : '<span class="badge badge-disabled">معطل</span>'}</td>
+        <td data-label="تعديل"><button type="button" class="btn btn-secondary btn-sm" onclick="editAdminUser(${u.id})">تعديل</button></td>
+      </tr>
+    `).join('');
+  }
+  await loadAuditLogs();
+}
+
+async function loadAuditLogs() {
+  const act = document.getElementById('audit-action-filter')?.value?.trim() || '';
+  const logs = await api(`/api/audit-logs?limit=150${act ? `&action=${encodeURIComponent(act)}` : ''}`);
+  document.getElementById('audit-body').innerHTML = !logs.length
+    ? '<tr><td colspan="5" class="empty-state">لا توجد سجلات تدقيق</td></tr>'
+    : logs.map((a) => `
+      <tr>
+        <td data-label="الوقت" class="num">${fmtTime(a.created_at)}</td>
+        <td data-label="المنفذ"><strong>${esc(a.admin_username || 'النظام')}</strong></td>
+        <td data-label="الإجراء" class="mono">${esc(a.action)}</td>
+        <td data-label="الهدف" class="mono">${esc(a.target || '-')}</td>
+        <td data-label="التفاصيل" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;">${esc(a.details_json || '-')}</td>
+      </tr>
+    `).join('');
+}
+
+document.getElementById('audit-refresh-btn')?.addEventListener('click', loadAuditLogs);
+document.getElementById('u-role')?.addEventListener('change', (e) => {
+  document.getElementById('u-pos-wrap').style.display = e.target.value === 'reseller' ? 'block' : 'none';
+});
+document.getElementById('u-reset-btn')?.addEventListener('click', () => {
+  document.getElementById('user-form').reset();
+  document.getElementById('u-id').value = '';
+  document.getElementById('u-username').disabled = false;
+  document.getElementById('u-pos-wrap').style.display = 'none';
+});
+
+window.editAdminUser = function (id) {
+  const u = state.adminUsers.find((x) => x.id === id);
+  if (!u) return;
+  document.getElementById('u-id').value = u.id;
+  document.getElementById('u-username').value = u.username;
+  document.getElementById('u-username').disabled = true;
+  document.getElementById('u-password').value = '';
+  document.getElementById('u-role').value = u.role;
+  document.getElementById('u-reseller').value = u.reseller_id || '';
+  document.getElementById('u-pos-wrap').style.display = u.role === 'reseller' ? 'block' : 'none';
+  document.getElementById('u-active').checked = !!u.is_active;
+};
+
+document.getElementById('user-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('u-id').value;
+  const role = document.getElementById('u-role').value;
+  const payload = {
+    username: document.getElementById('u-username').value.trim(),
+    password: document.getElementById('u-password').value || undefined,
+    role,
+    reseller_id: role === 'reseller' ? (Number(document.getElementById('u-reseller').value || 0) || null) : null,
+    is_active: document.getElementById('u-active').checked,
+  };
+  try {
+    if (id) await api(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+    else await api('/api/users', { method: 'POST', body: JSON.stringify(payload) });
+    toast('تم حفظ المستخدم بنجاح');
+    document.getElementById('u-reset-btn').click();
+    await loadUsersAndAudit();
+  } catch (err) { toast(err.message, true); }
+});
+
+// Telegram settings & actions
+document.getElementById('tg-clear-token-btn')?.addEventListener('click', async () => {
+  if (!confirm('مسح Bot Token المحفوظ؟')) return;
+  try {
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ telegram_bot_token: '__CLEAR__' }) });
+    toast('تم مسح التوكن');
+    await loadSettings();
+  } catch (err) { toast(err.message, true); }
+});
+
+document.getElementById('tg-save-btn')?.addEventListener('click', async () => {
+  const payload = {
+    telegram_enabled: document.getElementById('s-tg-enabled').checked,
+    telegram_chat_id: document.getElementById('s-tg-chat-id').value.trim(),
+    telegram_backup_daily: document.getElementById('s-tg-backup-daily').checked,
+    telegram_outage_alert: document.getElementById('s-tg-outage').checked,
+    telegram_smart_alert: document.getElementById('s-tg-smart').checked,
+    mass_outage_min_sessions: Number(document.getElementById('s-mass-outage').value || 5),
+  };
+  const tok = document.getElementById('s-tg-token').value.trim();
+  if (tok) payload.telegram_bot_token = tok;
+  try {
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify(payload) });
+    toast('تم حفظ إعدادات Telegram');
+    await loadSettings();
+  } catch (err) { toast(err.message, true); }
+});
+
+document.getElementById('tg-test-btn')?.addEventListener('click', async () => {
+  try {
+    await api('/api/telegram/test', { method: 'POST' });
+    toast('تم إرسال رسالة الاختبار إلى Telegram بنجاح');
+  } catch (err) { toast(err.message, true); }
+});
+
+document.getElementById('tg-backup-btn')?.addEventListener('click', async () => {
+  try {
+    const res = await api('/api/telegram/send-backup', { method: 'POST' });
+    toast(res.message || 'تم إرسال النسخة الاحتياطية المضغوطة بنجاح');
+    await loadSettings();
   } catch (err) { toast(err.message, true); }
 });
 
