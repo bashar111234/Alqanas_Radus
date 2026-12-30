@@ -3635,7 +3635,7 @@ fn seed_default_templates(conn: &mut Connection, now: i64) -> Result<()> {
                 "border_width_px": 1,
                 "border_color": "#0EA5E9",
                 "cut_marks": true,
-                "enable_bg": false,
+                "enable_bg": true,
                 "duplex": false,
                 "show_unit": true,
                 "unit_currency": "RY",

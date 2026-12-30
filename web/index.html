@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>القناص RADIUS — وحدة التحكم</title>
-  <link rel="stylesheet" href="/styles.css?v=2.1">
+  <link rel="stylesheet" href="/styles.css?v=2.2">
 </head>
 <body>
   <!-- شاشة تسجيل الدخول -->
@@ -427,197 +427,293 @@
           </div>
         </section>
 
-        <!-- 3. استوديو تصميم القوالب المتقدم (3 أنماط + حراري 58/80mm) -->
+        <!-- 3. استوديو تصميم القوالب المتكامل (شاشة واحدة تفاعلية بدون سكرول طويل) -->
         <section id="view-templates" class="view-panel">
-          <div class="split-grid">
-            <div class="panel">
-              <div class="panel-header">
-                <h2 class="panel-title">استوديو قوالب الطباعة</h2>
-                <div class="toolbar-group">
-                  <select id="tpl-select" class="control-input" style="width:auto;min-width:190px;"></select>
-                  <button id="tpl-new-btn" type="button" class="btn btn-secondary btn-sm">قالب جديد</button>
-                  <button id="tpl-del-btn" type="button" class="btn btn-danger btn-sm">حذف</button>
+          <form id="tpl-form">
+            <input type="hidden" id="tpl-id">
+            <!-- شريط أدوات الاستوديو العلوي المضغوط -->
+            <div class="studio-topbar">
+              <div class="studio-bar-group">
+                <select id="tpl-select" class="control-input" style="width:auto;min-width:170px;min-height:36px;"></select>
+                <button id="tpl-new-btn" type="button" class="btn btn-secondary btn-sm">+ جديد</button>
+                <button id="tpl-dup-btn" type="button" class="btn btn-secondary btn-sm">نسخ القالب</button>
+                <button id="tpl-del-btn" type="button" class="btn btn-danger btn-sm">حذف</button>
+              </div>
+
+              <div class="studio-bar-group">
+                <button id="tpl-elements-btn" type="button" class="btn btn-primary btn-sm">+ عناصر الكرت</button>
+                <div class="studio-seg" role="group" aria-label="الوجه">
+                  <button id="st-side-front" type="button" class="seg-btn active">الوجه الأمامي</button>
+                  <button id="st-side-back" type="button" class="seg-btn">الوجه الخلفي</button>
                 </div>
               </div>
-              <div class="panel-body">
-                <form id="tpl-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
-                  <input type="hidden" id="tpl-id">
-                  <div class="field">
-                    <label for="tpl-name">اسم القالب</label>
-                    <input id="tpl-name" type="text" required>
+
+              <div class="studio-bar-group">
+                <label class="studio-chk"><input id="st-sample-toggle" type="checkbox" checked><span>بيانات تجريبية</span></label>
+                <label class="studio-chk"><input id="st-grid-toggle" type="checkbox" checked><span>الشبكة</span></label>
+                <label class="studio-chk"><input id="st-snap-toggle" type="checkbox" checked><span>Snap</span></label>
+                <div class="zoom-pill">
+                  <button id="st-zoom-out" type="button" class="zoom-btn" title="تصغير">-</button>
+                  <span id="st-zoom-label" class="num">140%</span>
+                  <button id="st-zoom-in" type="button" class="zoom-btn" title="تكبير">+</button>
+                </div>
+              </div>
+
+              <div class="studio-bar-group">
+                <button id="tpl-test-print-btn" type="button" class="btn btn-secondary btn-sm">معاينة وطباعة صفحة A4 تجريبية</button>
+                <span id="tpl-dirty-badge" class="badge badge-warn" style="display:none;">تغييرات غير محفوظة</span>
+                <button id="tpl-save-btn" type="submit" class="btn btn-primary btn-sm">حفظ القالب</button>
+              </div>
+            </div>
+
+            <!-- مساحة العمل: اللوحة التفاعلية + لوح الخصائص 320px -->
+            <div class="studio-workspace">
+              <div class="studio-canvas-pane">
+                <div class="studio-viewport">
+                  <div class="studio-ruler-wrap">
+                    <div class="ruler-corner">mm</div>
+                    <div id="studio-ruler-top" class="ruler-top"></div>
+                    <div id="studio-ruler-side" class="ruler-side"></div>
+                    <div id="tpl-live-stage" class="studio-stage-holder"></div>
                   </div>
-                  <div class="field">
-                    <label for="tpl-type">نمط القالب</label>
-                    <select id="tpl-type">
-                      <option value="a4_scratch">نمط 1: كروت خدش / تصميم حر (Drag &amp; Drop)</option>
-                      <option value="a4_table">نمط 2: قالب جداول بيانات منظّم</option>
-                      <option value="a4_image_overlay">A4 بخلفية مخصصة + وجهين (متوافق)</option>
-                      <option value="a4_grid">شبكة A4 كلاسيكية</option>
-                      <option value="thermal_80">نمط 3: طابعة حرارية 80mm + QR</option>
-                      <option value="thermal_58">نمط 3: طابعة حرارية 58mm + QR</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="tpl-qr-tpl">صيغة رابط QR الأوفلاين</label>
-                    <input id="tpl-qr-tpl" type="text" class="mono" value="http://hotspot.local/login?username={username}&password={password}">
-                  </div>
-                  <div class="field">
-                    <label for="tpl-unit-currency">وحدة العملة المعروضة</label>
-                    <input id="tpl-unit-currency" type="text" value="RY" placeholder="مثال: RY أو ر.ي">
+                </div>
+                <div class="studio-statusbar">
+                  <span id="st-stat-size" class="num">الكرت: 64 × 42 mm</span>
+                  <span id="st-stat-a4" class="num">A4: 3 × 6 = 18 كرت</span>
+                  <span id="st-stat-zoom" class="num">التكبير: 140%</span>
+                  <span class="studio-shortcut-hint">الأسهم 0.5mm · Shift+الأسهم 5mm · Ctrl+Z تراجع · Delete حذف العنصر</span>
+                </div>
+              </div>
+
+              <!-- لوح الخصائص المضغوط (4 تبويبات) -->
+              <aside class="studio-inspector">
+                <div class="ins-tabs">
+                  <button type="button" class="ins-tab active" data-instab="element">العنصر</button>
+                  <button type="button" class="ins-tab" data-instab="card">الكرت</button>
+                  <button type="button" class="ins-tab" data-instab="page">الصفحة</button>
+                  <button type="button" class="ins-tab" data-instab="link">الربط</button>
+                </div>
+
+                <div class="ins-body">
+                  <!-- Tab 1: العنصر (سياقي) -->
+                  <div id="ins-pane-element" class="ins-pane active">
+                    <div id="el-empty-msg" class="empty-state" style="padding:26px 12px;">
+                      <div style="margin-bottom:8px;color:var(--ink-primary);font-weight:600;">لم يتم تحديد عنصر</div>
+                      اضغط على أي عنصر فوق الكرت لتعديله، أو أضف عنصراً من زر <strong>(+ عناصر الكرت)</strong> في الأعلى.
+                    </div>
+                    <div id="el-props-body" style="display:none;">
+                      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px;">
+                        <span id="el-sel-badge" class="badge badge-unused">اسم المستخدم</span>
+                        <select id="el-side" class="control-input" style="width:auto;min-height:32px;padding:3px 8px;font-size:12px;">
+                          <option value="front">على الأمام</option>
+                          <option value="back">على الخلف</option>
+                        </select>
+                      </div>
+
+                      <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+                        <div class="field"><label for="el-xmm">موضع أفقي X (mm)</label><input id="el-xmm" type="number" step="0.5"></div>
+                        <div class="field"><label for="el-ymm">موضع عمودي Y (mm)</label><input id="el-ymm" type="number" step="0.5"></div>
+                      </div>
+
+                      <div class="align-bar" style="margin-bottom:12px;">
+                        <button id="el-align-r" type="button" class="btn btn-secondary btn-sm" title="محاذاة لليمين">يمين</button>
+                        <button id="el-align-cx" type="button" class="btn btn-secondary btn-sm" title="توسيط أفقي">توسيط ⬌</button>
+                        <button id="el-align-l" type="button" class="btn btn-secondary btn-sm" title="محاذاة لليسار">يسار</button>
+                        <button id="el-align-cy" type="button" class="btn btn-secondary btn-sm" title="توسيط رأسي">توسيط ⬍</button>
+                      </div>
+
+                      <div id="el-text-group">
+                        <div class="field" style="margin-bottom:8px;">
+                          <label id="el-text-lbl" for="el-text">العنوان / النص</label>
+                          <input id="el-text" type="text">
+                        </div>
+                        <div class="toolbar-group" style="margin-bottom:10px;">
+                          <label class="check-row"><input id="el-show-label" type="checkbox"><span>إظهار العنوان</span></label>
+                          <label class="check-row"><input id="el-show-unit-link" type="checkbox"><span>عرض الوحدة</span></label>
+                        </div>
+                        <div class="form-grid" style="grid-template-columns:1fr 72px;gap:8px;margin-bottom:8px;">
+                          <div class="field">
+                            <label for="el-font">الخط</label>
+                            <select id="el-font">
+                              <option value="sans">عربي واضح (UI)</option>
+                              <option value="mono">أحادي العرض (Code)</option>
+                              <option value="serif">رسمي (Serif)</option>
+                            </select>
+                          </div>
+                          <div class="field"><label for="el-size">الحجم</label><input id="el-size" type="number" min="6" max="36"></div>
+                        </div>
+                        <div class="toolbar-group" style="justify-content:space-between;margin-bottom:12px;">
+                          <div class="toolbar-group">
+                            <label for="el-color" style="font-size:12px;color:var(--ink-secondary);">اللون:</label>
+                            <input id="el-color" type="color" style="width:42px;height:32px;padding:2px;border-radius:6px;">
+                          </div>
+                          <div class="toolbar-group">
+                            <label class="day-chip" style="padding:4px 10px;"><input id="el-bold" type="checkbox" style="display:none;"><strong>B غامق</strong></label>
+                            <label class="day-chip" style="padding:4px 10px;"><input id="el-italic" type="checkbox" style="display:none;"><em>I مائل</em></label>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div id="el-media-group" style="display:none;margin-bottom:12px;">
+                        <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;">
+                          <div class="field"><label for="el-wmm">العرض (mm)</label><input id="el-wmm" type="number" step="0.5" min="4" max="80"></div>
+                          <div class="field"><label for="el-hmm">الطول (mm)</label><input id="el-hmm" type="number" step="0.5" min="4" max="80"></div>
+                        </div>
+                      </div>
+
+                      <button id="el-remove-btn" type="button" class="btn btn-danger btn-sm" style="width:100%;">إزالة العنصر من الكرت</button>
+                    </div>
                   </div>
 
-                  <!-- نمط الخدش / التصميم الحر -->
-                  <div id="tpl-scratch-controls" style="grid-column:1 / -1;border-top:1px solid var(--border);padding-top:14px;">
-                    <div id="tpl-a4-metrics" class="studio-metrics-pill" style="margin-bottom:12px;"></div>
-                    <div class="form-grid" style="grid-template-columns:repeat(3, 1fr);margin-bottom:12px;">
-                      <div class="field"><label for="tpl-w-mm">عرض الكرت (mm)</label><input id="tpl-w-mm" type="number" step="0.5" min="30" max="195" value="64"></div>
-                      <div class="field"><label for="tpl-h-mm">طول الكرت (mm)</label><input id="tpl-h-mm" type="number" step="0.5" min="22" max="140" value="42"></div>
-                      <div class="field"><label for="tpl-border-w">سماكة الإطار (px)</label><input id="tpl-border-w" type="number" min="0" max="8" value="1"></div>
-                      <div class="field"><label for="tpl-gap-x">هامش أفقي بين الكروت (mm)</label><input id="tpl-gap-x" type="number" step="0.5" min="0" max="20" value="3"></div>
-                      <div class="field"><label for="tpl-gap-y">هامش رأسي بين الكروت (mm)</label><input id="tpl-gap-y" type="number" step="0.5" min="0" max="20" value="3"></div>
-                      <div class="field"><label for="tpl-border-color">لون الإطار</label><input id="tpl-border-color" type="color" value="#0EA5E9" style="padding:3px;"></div>
-                      <div class="field"><label for="tpl-margin-side">هامش ورقة A4 جانبي (mm)</label><input id="tpl-margin-side" type="number" step="0.5" min="2" max="25" value="7"></div>
-                      <div class="field"><label for="tpl-margin-top">هامش ورقة A4 علوي (mm)</label><input id="tpl-margin-top" type="number" step="0.5" min="2" max="25" value="8"></div>
-                      <div class="field" style="justify-content:center;">
+                  <!-- Tab 2: الكرت -->
+                  <div id="ins-pane-card" class="ins-pane">
+                    <div class="field" style="margin-bottom:10px;">
+                      <label for="tpl-type">نمط القالب</label>
+                      <select id="tpl-type">
+                        <option value="a4_scratch">كروت خدش / تصميم حر وصورة</option>
+                        <option value="a4_table">قالب جدول بيانات منظّم</option>
+                        <option value="thermal_80">حراري 80mm + QR</option>
+                        <option value="thermal_58">حراري 58mm + QR</option>
+                      </select>
+                    </div>
+
+                    <div id="st-card-dims-wrap" class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+                      <div class="field"><label for="tpl-w-mm">عرض الكرت (mm)</label><input id="tpl-w-mm" type="number" step="0.5" min="28" max="195" value="64"></div>
+                      <div class="field"><label for="tpl-h-mm">طول الكرت (mm)</label><input id="tpl-h-mm" type="number" step="0.5" min="20" max="140" value="42"></div>
+                    </div>
+
+                    <div id="st-card-images" class="sub-card" style="margin-bottom:10px;padding:10px;">
+                      <label class="check-row" style="margin-bottom:8px;"><input id="tpl-enable-bg" type="checkbox" checked><span>عرض صورة الخلفية فوق الكرت</span></label>
+                      <div class="field" style="margin-bottom:8px;">
+                        <label>صورة الوجه الأمامي</label>
+                        <input id="tpl-front-file" type="file" accept="image/png,image/jpeg,image/webp">
+                        <div id="tpl-front-asset" class="asset-thumb-row"></div>
+                      </div>
+                      <div class="field" style="margin-bottom:8px;">
+                        <label>صورة الوجه الخلفي (Duplex)</label>
+                        <input id="tpl-back-file" type="file" accept="image/png,image/jpeg,image/webp">
+                        <div id="tpl-back-asset" class="asset-thumb-row"></div>
+                      </div>
+                      <div class="field">
+                        <label>صورة الشعار (Logo)</label>
+                        <input id="tpl-logo-file" type="file" accept="image/png,image/jpeg,image/webp">
+                        <div id="tpl-logo-asset" class="asset-thumb-row"></div>
+                      </div>
+                    </div>
+
+                    <div id="st-card-border-wrap" class="sub-card" style="margin-bottom:10px;padding:10px;">
+                      <div class="toolbar-group" style="justify-content:space-between;margin-bottom:6px;">
                         <label class="check-row"><input id="tpl-show-border" type="checkbox" checked><span>إطار الكرت</span></label>
-                        <label class="check-row"><input id="tpl-cut-marks" type="checkbox" checked><span>خطوط القص</span></label>
+                        <input id="tpl-border-color" type="color" value="#0EA5E9" style="width:38px;height:30px;padding:2px;">
+                      </div>
+                      <div class="field"><label for="tpl-border-w">سماكة الإطار (px)</label><input id="tpl-border-w" type="number" min="0" max="8" value="1"></div>
+                    </div>
+
+                    <!-- خيارات جدول البيانات داخل تبويب الكرت -->
+                    <div id="st-table-card-opts" style="display:none;">
+                      <div class="sub-card" style="padding:10px;margin-bottom:10px;">
+                        <strong style="display:block;font-size:12.5px;margin-bottom:8px;">إعدادات جدول الكرت</strong>
+                        <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+                          <div class="field"><label for="tc-cols">الأعمدة</label><input id="tc-cols" type="number" min="1" max="6" value="4"></div>
+                          <div class="field"><label for="tc-manual-w">عرض يدوي (mm)</label><input id="tc-manual-w" type="number" min="0" max="195" value="0"></div>
+                          <div class="field"><label for="tc-font-size">حجم الخط</label><input id="tc-font-size" type="number" min="7" max="20" value="10"></div>
+                          <div class="field"><label for="tc-cell-pad">تباعد الخلية</label><input id="tc-cell-pad" type="number" min="1" max="12" value="3"></div>
+                          <div class="field"><label for="tc-line-w">سماكة التسطير</label><input id="tc-line-w" type="number" min="1" max="5" value="1"></div>
+                          <div class="field"><label for="tc-border-color">لون التسطير</label><input id="tc-border-color" type="color" value="#0EA5E9" style="padding:2px;"></div>
+                        </div>
+                        <div class="toolbar-group" style="margin-bottom:8px;">
+                          <label class="check-row"><input id="tc-split-en" type="checkbox" checked><span>تقسيم الوسط</span></label>
+                          <label class="check-row"><input id="tc-col-lines" type="checkbox" checked><span>أعمدة</span></label>
+                          <label class="check-row"><input id="tc-row-lines" type="checkbox" checked><span>سطور</span></label>
+                          <label class="check-row"><input id="tc-show-label" type="checkbox" checked><span>العنوان</span></label>
+                        </div>
+                      </div>
+                      <div class="table-wrap" style="max-height:240px;overflow:auto;">
+                        <table>
+                          <thead><tr><th>تفعيل</th><th>التسمية / النص</th><th>ترتيب</th></tr></thead>
+                          <tbody id="tc-rows-body"></tbody>
+                        </table>
                       </div>
                     </div>
 
-                    <div class="sub-card" style="margin-bottom:12px;">
-                      <div class="toolbar-group" style="margin-bottom:10px;">
-                        <label class="check-row"><input id="tpl-enable-bg" type="checkbox" checked><span>تفعيل خلفية الكرت</span></label>
-                        <label class="check-row"><input id="tpl-duplex" type="checkbox"><span>طباعة وجهين A4 (عكس الأعمدة للظهر)</span></label>
-                        <label class="check-row"><input id="tpl-show-unit" type="checkbox" checked><span>عرض الوحدة (RY / ساعة / GB)</span></label>
-                      </div>
-                      <div class="form-grid" style="grid-template-columns:repeat(3, 1fr);">
-                        <div class="field">
-                          <label>صورة الوجه الأمامي</label>
-                          <input id="tpl-front-file" type="file" accept="image/png,image/jpeg,image/webp">
-                          <div id="tpl-front-asset" class="asset-thumb-row"></div>
-                        </div>
-                        <div class="field">
-                          <label>صورة الوجه الخلفي (Duplex)</label>
-                          <input id="tpl-back-file" type="file" accept="image/png,image/jpeg,image/webp">
-                          <div id="tpl-back-asset" class="asset-thumb-row"></div>
-                        </div>
-                        <div class="field">
-                          <label>صورة الشعار (Logo)</label>
-                          <input id="tpl-logo-file" type="file" accept="image/png,image/jpeg,image/webp">
-                          <div id="tpl-logo-asset" class="asset-thumb-row"></div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="table-wrap">
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>العنصر</th>
-                            <th>إظهار</th>
-                            <th>النص/العنوان</th>
-                            <th>عرض العنوان</th>
-                            <th>X%</th>
-                            <th>Y%</th>
-                            <th>حجم/أبعاد mm</th>
-                            <th>لون</th>
-                            <th>الخط / نمط</th>
-                          </tr>
-                        </thead>
-                        <tbody id="tpl-fields-body"></tbody>
-                      </table>
-                    </div>
-                  </div>
-
-                  <!-- نمط الجداول -->
-                  <div id="tpl-table-controls" style="grid-column:1 / -1;border-top:1px solid var(--border);padding-top:14px;display:none;">
-                    <div id="tpl-table-metrics" class="studio-metrics-pill" style="margin-bottom:12px;"></div>
-                    <div class="form-grid" style="grid-template-columns:repeat(3, 1fr);margin-bottom:12px;">
-                      <div class="field"><label for="tc-cols">عدد الأعمدة</label><input id="tc-cols" type="number" min="1" max="6" value="4"></div>
-                      <div class="field"><label for="tc-manual-w">عرض الكرت يدوي (mm — 0 تلقائي)</label><input id="tc-manual-w" type="number" min="0" max="195" value="0"></div>
-                      <div class="field"><label for="tc-font-size">حجم الخط العام (px)</label><input id="tc-font-size" type="number" min="7" max="20" value="10"></div>
-                      <div class="field"><label for="tc-line-w">سماكة تقسيمات الجدول (px)</label><input id="tc-line-w" type="number" min="1" max="5" value="1"></div>
-                      <div class="field"><label for="tc-cell-pad">التباعد داخل الخلية (px)</label><input id="tc-cell-pad" type="number" min="1" max="12" value="3"></div>
-                      <div class="field"><label for="tc-border-color">لون الإطار</label><input id="tc-border-color" type="color" value="#0EA5E9" style="padding:3px;"></div>
-                      <div class="field" style="grid-column:1 / -1;">
-                        <div class="toolbar-group">
-                          <label class="check-row"><input id="tc-show-border" type="checkbox" checked><span>إطار الكرت</span></label>
-                          <label class="check-row"><input id="tc-split-en" type="checkbox" checked><span>تقسيمات وسط الكرت</span></label>
-                          <label class="check-row"><input id="tc-col-lines" type="checkbox" checked><span>تسطير الأعمدة</span></label>
-                          <label class="check-row"><input id="tc-row-lines" type="checkbox" checked><span>تسطير السطور</span></label>
-                          <label class="check-row"><input id="tc-show-label" type="checkbox" checked><span>عرض العنوان</span></label>
-                          <label class="check-row"><input id="tc-show-unit" type="checkbox" checked><span>عرض الوحدة (RY)</span></label>
-                          <label class="check-row"><input id="tc-cut-marks" type="checkbox" checked><span>خطوط القص</span></label>
-                        </div>
-                      </div>
-                    </div>
-                    <div class="table-wrap">
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>تفعيل</th>
-                            <th>الصف</th>
-                            <th>تسمية الصف</th>
-                            <th>قيمة النص الحر</th>
-                            <th>ترتيب</th>
-                          </tr>
-                        </thead>
-                        <tbody id="tc-rows-body"></tbody>
-                      </table>
-                    </div>
-                  </div>
-
-                  <!-- نمط الحراري -->
-                  <div id="tpl-thermal-controls" style="grid-column:1 / -1;border-top:1px solid var(--border);padding-top:14px;display:none;">
-                    <div class="form-grid" style="grid-template-columns:1fr 1fr;">
-                      <div class="field"><label for="th-brand">عنوان الشبكة</label><input id="th-brand" type="text" value="شبكة القناص"></div>
-                      <div class="field"><label for="th-footer">تذييل الفاتورة</label><input id="th-footer" type="text" value="شكراً لاستخدامكم شبكتنا"></div>
-                      <div class="field" style="grid-column:1 / -1;">
-                        <div class="toolbar-group">
-                          <label class="check-row"><input id="th-show-qr" type="checkbox" checked><span>QR Code</span></label>
-                          <label class="check-row"><input id="th-show-pw" type="checkbox" checked><span>كلمة المرور</span></label>
-                          <label class="check-row"><input id="th-show-price" type="checkbox" checked><span>السعر</span></label>
-                          <label class="check-row"><input id="th-show-limits" type="checkbox" checked><span>الوقت والبيانات</span></label>
-                          <label class="check-row"><input id="th-show-serial" type="checkbox" checked><span>التسلسل</span></label>
-                          <label class="check-row"><input id="th-show-pos" type="checkbox" checked><span>نقطة البيع</span></label>
-                        </div>
+                    <!-- خيارات الحراري داخل تبويب الكرت -->
+                    <div id="st-thermal-card-opts" style="display:none;">
+                      <div class="field" style="margin-bottom:8px;"><label for="th-brand">عنوان الشبكة</label><input id="th-brand" type="text" value="شبكة القناص"></div>
+                      <div class="field" style="margin-bottom:8px;"><label for="th-footer">تذييل الفاتورة</label><input id="th-footer" type="text" value="شكراً لاستخدامكم شبكتنا"></div>
+                      <div class="toolbar-group">
+                        <label class="check-row"><input id="th-show-qr" type="checkbox" checked><span>QR</span></label>
+                        <label class="check-row"><input id="th-show-pw" type="checkbox" checked><span>المرور</span></label>
+                        <label class="check-row"><input id="th-show-price" type="checkbox" checked><span>السعر</span></label>
+                        <label class="check-row"><input id="th-show-limits" type="checkbox" checked><span>الحدود</span></label>
+                        <label class="check-row"><input id="th-show-serial" type="checkbox" checked><span>التسلسل</span></label>
+                        <label class="check-row"><input id="th-show-pos" type="checkbox" checked><span>النقطة</span></label>
                       </div>
                     </div>
                   </div>
 
-                  <!-- ترقيم الصفحة وملاحظة الورقة A4 -->
-                  <div id="tpl-page-meta-controls" class="sub-card" style="grid-column:1 / -1;">
-                    <strong style="display:block;font-size:13px;margin-bottom:8px;">ترقيم الصفحة والملاحظة على مستوى ورقة A4</strong>
-                    <div class="form-grid" style="grid-template-columns:repeat(4, 1fr);">
-                      <div class="field"><label class="check-row"><input id="tpl-pnum-show" type="checkbox" checked><span>ترقيم الصفحة</span></label></div>
-                      <div class="field"><label for="tpl-pnum-x">X%</label><input id="tpl-pnum-x" type="number" min="0" max="100" value="50"></div>
-                      <div class="field"><label for="tpl-pnum-y">Y%</label><input id="tpl-pnum-y" type="number" min="0" max="100" value="97"></div>
-                      <div class="field"><label for="tpl-pnum-size">الخط px</label><input id="tpl-pnum-size" type="number" min="7" max="20" value="9"></div>
-                      <div class="field"><label class="check-row"><input id="tpl-pnote-show" type="checkbox" checked><span>ملاحظة الصفحة</span></label></div>
-                      <div class="field"><label for="tpl-pnote-mode">النوع</label><select id="tpl-pnote-mode"><option value="batch_pos_date">تلقائي: الدفعة + النقطة + التاريخ</option><option value="custom">نص مخصص</option></select></div>
-                      <div class="field"><label for="tpl-pnote-text">النص المخصص</label><input id="tpl-pnote-text" type="text" placeholder="ملاحظة أسفل/أعلى الورقة"></div>
-                      <div class="field"><label>X% / Y% / الخط</label><div class="input-with-btn"><input id="tpl-pnote-x" type="number" value="18"><input id="tpl-pnote-y" type="number" value="4"><input id="tpl-pnote-size" type="number" value="9"></div></div>
+                  <!-- Tab 3: الصفحة -->
+                  <div id="ins-pane-page" class="ins-pane">
+                    <div id="tpl-a4-metrics" class="studio-metrics-pill" style="margin-bottom:10px;"></div>
+                    <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+                      <div class="field"><label for="tpl-margin-top">هامش الورقة علوي (mm)</label><input id="tpl-margin-top" type="number" step="0.5" min="2" max="25" value="8"></div>
+                      <div class="field"><label for="tpl-margin-side">هامش الورقة جانبي (mm)</label><input id="tpl-margin-side" type="number" step="0.5" min="2" max="25" value="7"></div>
+                      <div class="field"><label for="tpl-gap-x">فراغ أفقي بين الكروت (mm)</label><input id="tpl-gap-x" type="number" step="0.5" min="0" max="20" value="3"></div>
+                      <div class="field"><label for="tpl-gap-y">فراغ رأسي بين الكروت (mm)</label><input id="tpl-gap-y" type="number" step="0.5" min="0" max="20" value="3"></div>
+                    </div>
+
+                    <div class="toolbar-group" style="margin-bottom:10px;">
+                      <label class="check-row"><input id="tpl-cut-marks" type="checkbox" checked><span>خطوط القص</span></label>
+                      <label class="check-row"><input id="tpl-duplex" type="checkbox"><span>طباعة وجهين Duplex (عكس الأعمدة)</span></label>
+                    </div>
+
+                    <div class="sub-card" style="padding:10px;margin-bottom:10px;">
+                      <label class="check-row" style="margin-bottom:6px;"><input id="tpl-pnum-show" type="checkbox" checked><span>ترقيم صفحة A4</span></label>
+                      <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                        <div class="field"><label for="tpl-pnum-x">X%</label><input id="tpl-pnum-x" type="number" min="0" max="100" value="50"></div>
+                        <div class="field"><label for="tpl-pnum-y">Y%</label><input id="tpl-pnum-y" type="number" min="0" max="100" value="97"></div>
+                        <div class="field"><label for="tpl-pnum-size">الحجم</label><input id="tpl-pnum-size" type="number" min="7" max="20" value="9"></div>
+                      </div>
+                    </div>
+
+                    <div class="sub-card" style="padding:10px;">
+                      <label class="check-row" style="margin-bottom:6px;"><input id="tpl-pnote-show" type="checkbox" checked><span>ملاحظة على مستوى الصفحة</span></label>
+                      <div class="field" style="margin-bottom:6px;">
+                        <select id="tpl-pnote-mode"><option value="batch_pos_date">تلقائي: الدفعة + النقطة + التاريخ</option><option value="custom">نص مخصص</option></select>
+                      </div>
+                      <div class="field" style="margin-bottom:6px;"><input id="tpl-pnote-text" type="text" placeholder="النص المخصص"></div>
+                      <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                        <div class="field"><label for="tpl-pnote-x">X%</label><input id="tpl-pnote-x" type="number" value="18"></div>
+                        <div class="field"><label for="tpl-pnote-y">Y%</label><input id="tpl-pnote-y" type="number" value="4"></div>
+                        <div class="field"><label for="tpl-pnote-size">الحجم</label><input id="tpl-pnote-size" type="number" value="9"></div>
+                      </div>
                     </div>
                   </div>
 
-                  <div class="field" style="grid-column:1 / -1;">
-                    <button type="submit" class="btn btn-primary">حفظ القالب</button>
+                  <!-- Tab 4: الربط -->
+                  <div id="ins-pane-link" class="ins-pane">
+                    <div class="field" style="margin-bottom:10px;">
+                      <label for="tpl-name">اسم القالب *</label>
+                      <input id="tpl-name" type="text" required>
+                    </div>
+                    <div class="field" style="margin-bottom:10px;">
+                      <label for="tpl-link-profile">تعيين كقالب افتراضي لباقة:</label>
+                      <select id="tpl-link-profile"></select>
+                      <span class="field-hint">عند اختيار هذه الباقة في التوليد سيتم تحديد هذا القالب تلقائياً.</span>
+                    </div>
+                    <div class="field" style="margin-bottom:10px;">
+                      <label for="tpl-qr-tpl">صيغة رابط QR الأوفلاين</label>
+                      <input id="tpl-qr-tpl" type="text" class="mono" value="http://hotspot.local/login?username={username}&password={password}">
+                    </div>
+                    <div class="field" style="margin-bottom:10px;">
+                      <label for="tpl-unit-currency">وحدة العملة المعروضة</label>
+                      <input id="tpl-unit-currency" type="text" value="RY" placeholder="RY أو ر.ي">
+                    </div>
+                    <label class="check-row"><input id="tpl-show-unit" type="checkbox" checked><span>إظهار الوحدات (RY / ساعة / GB)</span></label>
                   </div>
-                </form>
-              </div>
+                </div>
+              </aside>
             </div>
-
-            <div class="panel">
-              <div class="panel-header">
-                <h2 class="panel-title">المعاينة التفاعلية الحية (اسحب العناصر بالماوس)</h2>
-                <button id="tpl-flip-side-btn" type="button" class="btn btn-secondary btn-sm">تبديل الوجه (أمام / خلف)</button>
-              </div>
-              <div class="panel-body">
-                <div id="tpl-live-stage" class="designer-stage"></div>
-                <p class="field-hint" style="margin-top:8px;">يمكنك سحب أي عنصر مباشرة داخل الكرت بالماوس أو اللمس لتحريك موقعه بدقة.</p>
-              </div>
-            </div>
-          </div>
+          </form>
         </section>
 
         <!-- 4. إدارة الكروت (5 تبويبات + Pagination حقيقي + فرز + تفاصيل) -->
@@ -1282,6 +1378,17 @@
     </div>
   </div>
 
+  <!-- نافذة اختيار عناصر الكرت (+ عناصر الكرت) -->
+  <div id="studio-elements-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width:620px;">
+      <div class="modal-head">
+        <strong>اختيار عناصر الكرت (<span id="elm-modal-side">الوجه الأمامي</span>)</strong>
+        <button id="elm-close-btn" type="button" class="btn btn-secondary btn-sm">تم</button>
+      </div>
+      <div class="modal-body" id="studio-elements-groups"></div>
+    </div>
+  </div>
+
   <!-- قائمة الكليك يمين للكروت -->
   <div id="ctx-menu" class="ctx-menu">
     <button type="button" class="ctx-item" data-ctx="details">عرض تفاصيل وسجل الجلسات</button>
@@ -1499,7 +1606,7 @@
     تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل 772432226
   </footer>
 
-  <script src="/qrcode.js?v=2.1"></script>
-  <script src="/app.js?v=2.1"></script>
+  <script src="/qrcode.js?v=2.2"></script>
+  <script src="/app.js?v=2.2"></script>
 </body>
 </html>
