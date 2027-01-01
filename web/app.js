@@ -37,6 +37,7 @@ const state = {
   studioZoom: 140,
   studioDirty: false,
   studioUndoStack: [],
+  studioLiveCards: [],
   ctxVoucher: null,
   lastDetailVoucher: null,
   dragCtx: null,
@@ -48,6 +49,14 @@ const state = {
   autoRefreshEnabled: true,
   publicCheckEnabled: false,
 };
+
+function updateTopbarHeightVar() {
+  const tb = document.querySelector('.topbar');
+  if (tb) {
+    document.documentElement.style.setProperty('--topbar-h', `${Math.ceil(tb.getBoundingClientRect().height)}px`);
+  }
+}
+window.addEventListener('resize', updateTopbarHeightVar);
 
 const VIEW_TITLES = {
   dashboard: 'لوحة العمليات والتحليلات',
@@ -65,6 +74,53 @@ const VIEW_TITLES = {
   settings: 'الإعدادات والصيانة',
   users: 'المستخدمون والتدقيق',
 };
+
+const BUILTIN_SIMPLE_TEMPLATE_ID = '__simple__';
+const QUICK_ELEMENT_KEYS = ['username', 'password', 'price', 'uptime', 'quota', 'validity', 'pos', 'serial', 'batch', 'qr', 'logo', 'text1'];
+
+function getBuiltInSimpleTemplate() {
+  return {
+    id: BUILTIN_SIMPLE_TEMPLATE_ID,
+    name: 'قالب بيانات كروت بسيط (بدون صور)',
+    template_type: 'simple_data',
+    front_image_path: null,
+    back_image_path: null,
+    logo_image_path: null,
+    config_json: JSON.stringify({
+      card_width_mm: 64,
+      card_height_mm: 38,
+      gap_x_mm: 3,
+      gap_y_mm: 3,
+      margin_side_mm: 7,
+      margin_top_mm: 8,
+      cut_marks: true,
+      unit_currency: state.settings?.default_currency || 'RY',
+      brand_title: 'شبكة القناص',
+    }),
+  };
+}
+
+function resolvePrintTemplate(requestedTplId, profileId = null, liveTpl = null) {
+  if (liveTpl && (!requestedTplId || String(requestedTplId) === String(liveTpl.id))) {
+    return liveTpl;
+  }
+  const reqStr = requestedTplId == null ? '' : String(requestedTplId);
+  if (reqStr === BUILTIN_SIMPLE_TEMPLATE_ID) {
+    return getBuiltInSimpleTemplate();
+  }
+  if (reqStr && reqStr !== '__auto__' && reqStr !== '0') {
+    const found = state.templates.find((t) => String(t.id) === reqStr);
+    if (found) return found;
+  }
+  if (profileId) {
+    const prof = state.profiles.find((p) => Number(p.id) === Number(profileId));
+    if (prof?.default_template_id) {
+      const profTpl = state.templates.find((t) => Number(t.id) === Number(prof.default_template_id));
+      if (profTpl) return profTpl;
+    }
+  }
+  return getBuiltInSimpleTemplate();
+}
 
 const STUDIO_FIELD_DEFS = [
   { key: 'username', label: 'اسم المستخدم (الكود)', group: 'card_data', sampleTag: '[اسم المستخدم]' },
@@ -272,6 +328,7 @@ async function boot() {
     if (me.authenticated) {
       showApp(me);
       await loadAllCore();
+      updateTopbarHeightVar();
       switchView('dashboard');
     } else {
       showLogin();
@@ -342,6 +399,7 @@ async function switchView(view) {
   document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('.view-panel').forEach((p) => p.classList.toggle('active', p.id === `view-${view}`));
   document.getElementById('page-title').textContent = VIEW_TITLES[view] || view;
+  updateTopbarHeightVar();
   await refreshCurrentView();
 }
 
@@ -834,10 +892,13 @@ function applyProfileDefaultTemplate() {
   const pid = Number(document.getElementById('b-profile')?.value || 0);
   const prof = state.profiles.find((p) => p.id === pid);
   const bTpl = document.getElementById('b-template');
-  if (prof?.default_template_id && bTpl && [...bTpl.options].some((o) => Number(o.value) === prof.default_template_id)) {
+  if (!bTpl) return;
+  if (prof?.default_template_id && [...bTpl.options].some((o) => Number(o.value) === prof.default_template_id)) {
     bTpl.value = String(prof.default_template_id);
-    renderBatchTemplatePreview();
+  } else {
+    bTpl.value = BUILTIN_SIMPLE_TEMPLATE_ID;
   }
+  renderBatchTemplatePreview();
 }
 
 document.getElementById('b-profile').addEventListener('change', applyProfileDefaultTemplate);
@@ -977,6 +1038,7 @@ async function loadPrintLogs() {
 document.getElementById('batch-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const isAppend = document.getElementById('b-append-mode').value === 'append';
+  const rawSelTpl = document.getElementById('b-template').value;
   const payload = {
     profile_id: Number(document.getElementById('b-profile').value),
     reseller_id: Number(document.getElementById('b-pos').value || 0) || null,
@@ -992,15 +1054,17 @@ document.getElementById('batch-form').addEventListener('submit', async (e) => {
     password_len: Number(document.getElementById('b-pwlen').value || 6),
     password_charset: document.getElementById('b-pwcharset').value,
     batch_code: document.getElementById('b-code').value.trim() || null,
-    template_id: Number(document.getElementById('b-template').value || 0) || null,
+    template_id: rawSelTpl === BUILTIN_SIMPLE_TEMPLATE_ID ? null : (Number(rawSelTpl || 0) || null),
   };
   try {
     const res = await api('/api/batches', { method: 'POST', body: JSON.stringify(payload) });
+    if (rawSelTpl === BUILTIN_SIMPLE_TEMPLATE_ID) res._selectedTplId = BUILTIN_SIMPLE_TEMPLATE_ID;
+    res.profile_id = payload.profile_id;
     toast(`تم توليد ${fmtNum(res.cards.length)} كرت في الدفعة ${res.batch_code}`);
     await Promise.all([loadBatches(), loadPrintLogs()]);
     const pmode = document.getElementById('b-print-mode').value;
     if (pmode === 'fast_chunk' || res.cards.length > 5000) {
-      const tpl = state.templates.find((t) => t.id === (res.template_id || Number(document.getElementById('b-template').value))) || state.templates[0];
+      const tpl = resolvePrintTemplate(rawSelTpl === BUILTIN_SIMPLE_TEMPLATE_ID ? BUILTIN_SIMPLE_TEMPLATE_ID : (res.template_id || rawSelTpl), payload.profile_id);
       openChunkedPrintWindow(res, tpl, pmode === 'sequential' ? 'sequential' : 'template');
     } else if (pmode !== 'none') {
       openPrintPreview(res, pmode);
@@ -1033,11 +1097,13 @@ async function toggleArchiveBatch(id, arch) {
 async function reprintBatch(id, mode = 'template') {
   try {
     const res = await api(`/api/batches/${id}/print`);
+    const prof = state.profiles.find((p) => p.name === res.profile_name);
+    if (prof) res.profile_id = prof.id;
     if (res.cards.length > 5000) {
-      const tpl = state.templates.find((t) => t.id === res.template_id) || state.templates[0];
+      const tpl = resolvePrintTemplate(res.template_id, res.profile_id);
       await api(`/api/batches/${id}/print-log`, {
         method: 'POST',
-        body: JSON.stringify({ template_id: tpl?.id || null, print_mode: 'fast_chunk', cards_count: res.cards.length }),
+        body: JSON.stringify({ template_id: Number(tpl?.id || 0) || null, print_mode: 'fast_chunk', cards_count: res.cards.length }),
       }).catch(() => {});
       openChunkedPrintWindow(res, tpl, mode);
     } else {
@@ -1062,25 +1128,25 @@ function normalizeTplType(rawType) {
 
 function defaultFieldState(key) {
   const defaults = {
-    text1: { show: true, side: 'front', text: 'شبكة القناص', label: '', show_label: false, show_unit: true, x: 50, y: 14, size: 11, color: '#0EA5E9', font: 'sans', bold: true, italic: false },
-    text2: { show: false, side: 'front', text: 'كروت إنترنت سريعة', label: '', show_label: false, show_unit: true, x: 50, y: 91, size: 8, color: '#475569', font: 'sans', bold: false, italic: false },
-    text3: { show: false, side: 'front', text: 'للدعم الفني: 772432226', label: '', show_label: false, show_unit: true, x: 50, y: 94, size: 7, color: '#64748B', font: 'sans', bold: false, italic: false },
-    username: { show: true, side: 'front', label: 'الكود:', show_label: true, show_unit: true, x: 58, y: 48, size: 14, color: '#020617', font: 'mono', bold: true, italic: false },
-    password: { show: true, side: 'front', label: 'المرور:', show_label: true, show_unit: true, x: 58, y: 65, size: 10, color: '#334155', font: 'mono', bold: false, italic: false },
-    serial: { show: true, side: 'front', label: '#', show_label: true, show_unit: true, x: 84, y: 89, size: 8, color: '#64748B', font: 'mono', bold: false, italic: false },
-    batch: { show: false, side: 'front', label: 'دفعة:', show_label: true, show_unit: true, x: 25, y: 89, size: 8, color: '#64748B', font: 'mono', bold: false, italic: false },
-    print_count: { show: false, side: 'front', label: 'طبعة:', show_label: true, show_unit: true, x: 48, y: 89, size: 8, color: '#64748B', font: 'mono', bold: false, italic: false },
-    print_date: { show: false, side: 'front', label: 'بتاريخ:', show_label: true, show_unit: true, x: 50, y: 10, size: 7, color: '#64748B', font: 'mono', bold: false, italic: false },
-    pos: { show: false, side: 'front', label: 'نقطة:', show_label: true, show_unit: true, x: 20, y: 89, size: 8, color: '#64748B', font: 'sans', bold: false, italic: false },
-    profile: { show: true, side: 'front', label: 'الباقة:', show_label: false, show_unit: true, x: 18, y: 27, size: 9, color: '#0F172A', font: 'sans', bold: true, italic: false },
-    price: { show: true, side: 'front', label: 'السعر:', show_label: false, show_unit: true, x: 84, y: 27, size: 10, color: '#047857', font: 'sans', bold: true, italic: false },
-    uptime: { show: true, side: 'front', label: 'الوقت:', show_label: true, show_unit: true, x: 42, y: 79, size: 8, color: '#475569', font: 'sans', bold: false, italic: false },
-    validity: { show: false, side: 'front', label: 'صلاحية:', show_label: true, show_unit: true, x: 70, y: 79, size: 8, color: '#475569', font: 'sans', bold: false, italic: false },
-    quota: { show: true, side: 'front', label: 'كوتا:', show_label: true, show_unit: true, x: 72, y: 79, size: 8, color: '#475569', font: 'sans', bold: false, italic: false },
-    qr: { show: true, side: 'front', x: 18, y: 56, w_mm: 13, h_mm: 13 },
+    text1: { show: false, side: 'front', text: 'شبكة القناص', label: '', show_label: false, show_unit: true, x: 50, y: 14, size: 11, color: '#0EA5E9', font: 'sans', bold: true, font_weight: 800, italic: false, letter_spacing: 0 },
+    text2: { show: false, side: 'front', text: 'كروت إنترنت سريعة', label: '', show_label: false, show_unit: true, x: 50, y: 91, size: 8, color: '#475569', font: 'sans', bold: false, font_weight: 500, italic: false, letter_spacing: 0 },
+    text3: { show: false, side: 'front', text: 'للدعم الفني: 772432226', label: '', show_label: false, show_unit: true, x: 50, y: 94, size: 7, color: '#64748B', font: 'sans', bold: false, font_weight: 500, italic: false, letter_spacing: 0 },
+    username: { show: true, side: 'front', label: '', show_label: false, show_unit: true, x: 50, y: 50, size: 15, color: '#020617', font: 'mono', bold: true, font_weight: 800, italic: false, letter_spacing: 0.5 },
+    password: { show: false, side: 'front', label: '', show_label: false, show_unit: true, x: 50, y: 66, size: 10, color: '#334155', font: 'mono', bold: false, font_weight: 500, italic: false, letter_spacing: 0 },
+    serial: { show: false, side: 'front', label: '#', show_label: false, show_unit: true, x: 84, y: 89, size: 8, color: '#64748B', font: 'mono', bold: false, font_weight: 500, italic: false, letter_spacing: 0 },
+    batch: { show: false, side: 'front', label: '', show_label: false, show_unit: true, x: 25, y: 89, size: 8, color: '#64748B', font: 'mono', bold: false, font_weight: 500, italic: false, letter_spacing: 0 },
+    print_count: { show: false, side: 'front', label: '', show_label: false, show_unit: true, x: 48, y: 89, size: 8, color: '#64748B', font: 'mono', bold: false, font_weight: 500, italic: false, letter_spacing: 0 },
+    print_date: { show: false, side: 'front', label: '', show_label: false, show_unit: true, x: 50, y: 10, size: 7, color: '#64748B', font: 'mono', bold: false, font_weight: 500, italic: false, letter_spacing: 0 },
+    pos: { show: false, side: 'front', label: '', show_label: false, show_unit: true, x: 20, y: 89, size: 8, color: '#64748B', font: 'sans', bold: false, font_weight: 500, italic: false, letter_spacing: 0 },
+    profile: { show: false, side: 'front', label: '', show_label: false, show_unit: true, x: 18, y: 27, size: 9, color: '#0F172A', font: 'sans', bold: true, font_weight: 700, italic: false, letter_spacing: 0 },
+    price: { show: false, side: 'front', label: '', show_label: false, show_unit: true, x: 84, y: 27, size: 10, color: '#047857', font: 'sans', bold: true, font_weight: 700, italic: false, letter_spacing: 0 },
+    uptime: { show: false, side: 'front', label: '', show_label: false, show_unit: true, x: 42, y: 79, size: 8, color: '#475569', font: 'sans', bold: false, font_weight: 500, italic: false, letter_spacing: 0 },
+    validity: { show: false, side: 'front', label: '', show_label: false, show_unit: true, x: 70, y: 79, size: 8, color: '#475569', font: 'sans', bold: false, font_weight: 500, italic: false, letter_spacing: 0 },
+    quota: { show: false, side: 'front', label: '', show_label: false, show_unit: true, x: 72, y: 79, size: 8, color: '#475569', font: 'sans', bold: false, font_weight: 500, italic: false, letter_spacing: 0 },
+    qr: { show: false, side: 'front', x: 18, y: 56, w_mm: 13, h_mm: 13 },
     logo: { show: false, side: 'front', x: 84, y: 14, w_mm: 10, h_mm: 10 },
   };
-  return { ...(defaults[key] || { show: false, side: 'front', x: 50, y: 50, size: 10, color: '#0F172A', font: 'sans' }) };
+  return { ...(defaults[key] || { show: false, side: 'front', label: '', show_label: false, show_unit: true, x: 50, y: 50, size: 10, color: '#0F172A', font: 'sans', font_weight: 500, letter_spacing: 0 }) };
 }
 
 function hydrateStudioFields(rawFields = {}) {
@@ -1096,6 +1162,10 @@ function hydrateStudioFields(rawFields = {}) {
     }
     if (!merged.side) merged.side = 'front';
     if (merged.show_unit === undefined) merged.show_unit = true;
+    if (merged.show_label === undefined) merged.show_label = false;
+    if (merged.font_weight === undefined) merged.font_weight = merged.bold ? 800 : (base.font_weight || 500);
+    merged.bold = Number(merged.font_weight) >= 700;
+    if (merged.letter_spacing === undefined) merged.letter_spacing = 0;
     out[def.key] = merged;
   }
   return out;
@@ -1124,6 +1194,7 @@ function popStudioUndo() {
     }
     setStudioDirty(true);
     populateElementInspector();
+    renderQuickElementsPanel();
     renderTemplateDesigner();
     toast('تم التراجع عن آخر تعديل');
   } catch {}
@@ -1180,24 +1251,35 @@ function populateTplProfileLink() {
 async function loadTemplates() {
   state.templates = await api('/api/templates');
   const tplOpts = state.templates.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
-  ['b-template', 'pm-template-sel', 'tpl-select'].forEach((id) => {
+  const simpleOpt = `<option value="${BUILTIN_SIMPLE_TEMPLATE_ID}">قالب بيانات كروت بسيط (بدون صور)</option>`;
+  const tplSel = document.getElementById('tpl-select');
+  if (tplSel) {
+    const prev = tplSel.value;
+    tplSel.innerHTML = tplOpts;
+    if (prev && [...tplSel.options].some((o) => o.value === prev)) tplSel.value = prev;
+  }
+  ['b-template', 'pm-template-sel', 'hs-tpl'].forEach((id) => {
     const el = document.getElementById(id);
     if (el) {
       const prev = el.value;
-      el.innerHTML = tplOpts;
+      el.innerHTML = simpleOpt + tplOpts;
       if (prev && [...el.options].some((o) => o.value === prev)) el.value = prev;
     }
   });
+  const instTpl = document.getElementById('inst-tpl');
+  if (instTpl) {
+    const prev = instTpl.value;
+    instTpl.innerHTML = '<option value="__auto__">تلقائي (قالب الباقة المربوط أو البسيط بدون صور)</option>' + simpleOpt + tplOpts;
+    if (prev && [...instTpl.options].some((o) => o.value === prev)) instTpl.value = prev;
+  }
   const profTpl = document.getElementById('p-default-tpl');
   if (profTpl) {
     const prev = profTpl.value;
-    profTpl.innerHTML = '<option value="">-- حسب اختيار المدير عند التوليد --</option>' + tplOpts;
+    profTpl.innerHTML = '<option value="">-- قالب بيانات بسيط افتراضياً --</option>' + tplOpts;
     if (prev) profTpl.value = prev;
   }
   const impTpl = document.getElementById('imp-tpl');
   if (impTpl) impTpl.innerHTML = '<option value="">-- قالب افتراضي --</option>' + tplOpts;
-  const hsTpl = document.getElementById('hs-tpl');
-  if (hsTpl) hsTpl.innerHTML = tplOpts || '<option value="">-- أنشئ قالباً أولاً --</option>';
 
   const curId = document.getElementById('tpl-id')?.value;
   if (state.templates.length && !curId) {
@@ -1205,6 +1287,7 @@ async function loadTemplates() {
   } else {
     populateTplProfileLink();
   }
+  applyProfileDefaultTemplate();
 }
 
 function setStudioSide(side) {
@@ -1223,6 +1306,7 @@ function setStudioSide(side) {
     }
   }
   populateElementInspector();
+  renderQuickElementsPanel();
   renderTemplateDesigner();
 }
 
@@ -1304,7 +1388,65 @@ function fillTemplateForm(tpl) {
   populateTplProfileLink();
   renderAssetThumbs(tpl);
   toggleStudioSections();
+  renderQuickElementsPanel();
   setStudioSide('front');
+}
+
+function renderQuickElementsPanel() {
+  const box = document.getElementById('studio-quick-list');
+  if (!box) return;
+  const curSide = state.tplSidePreview || 'front';
+  const defs = QUICK_ELEMENT_KEYS
+    .map((k) => STUDIO_FIELD_DEFS.find((d) => d.key === k))
+    .filter(Boolean);
+  box.innerHTML = defs.map((def) => {
+    const f = state.studioFields[def.key] || defaultFieldState(def.key);
+    const activeOnCur = !!f.show && (f.side || 'front') === curSide;
+    const onOther = !!f.show && (f.side || 'front') !== curSide;
+    const isSel = state.studioSelectedKey === def.key && activeOnCur;
+    const sideHint = onOther ? `<span class="qe-side-tag">${curSide === 'front' ? 'خلف' : 'أمام'}</span>` : '';
+    return `
+      <div class="qe-item${isSel ? ' active' : ''}" data-qe-row="${def.key}">
+        <label>
+          <input type="checkbox" data-qe-key="${def.key}" ${activeOnCur ? 'checked' : ''}>
+          <span>${esc(def.label)}</span>
+        </label>
+        ${sideHint}
+      </div>
+    `;
+  }).join('');
+
+  box.querySelectorAll('input[data-qe-key]').forEach((chk) => {
+    chk.addEventListener('change', (e) => {
+      const key = e.target.dataset.qeKey;
+      pushStudioUndo();
+      if (!state.studioFields[key]) state.studioFields[key] = defaultFieldState(key);
+      if (e.target.checked) {
+        state.studioFields[key].show = true;
+        state.studioFields[key].side = state.tplSidePreview;
+        state.studioSelectedKey = key;
+        switchInspectorTab('element');
+      } else {
+        state.studioFields[key].show = false;
+        if (state.studioSelectedKey === key) state.studioSelectedKey = null;
+      }
+      setStudioDirty(true);
+      populateElementInspector();
+      renderQuickElementsPanel();
+      renderTemplateDesigner();
+    });
+  });
+
+  box.querySelectorAll('.qe-item').forEach((row) => {
+    row.addEventListener('click', (e) => {
+      if (e.target.tagName === 'INPUT' || e.target.closest('label')) return;
+      const key = row.dataset.qeRow;
+      const f = state.studioFields[key];
+      if (f?.show && (f.side || 'front') === curSide) {
+        selectStudioElement(key, true);
+      }
+    });
+  });
 }
 
 function renderAssetThumbs(tpl) {
@@ -1374,6 +1516,7 @@ function renderElementsModalGrid() {
       }
       setStudioDirty(true);
       populateElementInspector();
+      renderQuickElementsPanel();
       renderTemplateDesigner();
     });
   });
@@ -1425,12 +1568,17 @@ function populateElementInspector() {
 
     document.getElementById('el-font').value = f.font || 'sans';
     document.getElementById('el-size').value = f.size || 10;
+    const weightVal = Number(f.font_weight || (f.bold ? 800 : 500));
+    const weightEl = document.getElementById('el-weight');
+    if (weightEl) weightEl.value = String(weightVal);
+    const lsEl = document.getElementById('el-letter-spacing');
+    if (lsEl) lsEl.value = Number(f.letter_spacing || 0);
     document.getElementById('el-color').value = f.color || '#0F172A';
     const boldChk = document.getElementById('el-bold');
     const itChk = document.getElementById('el-italic');
-    boldChk.checked = !!f.bold;
+    boldChk.checked = weightVal >= 700 || !!f.bold;
     itChk.checked = !!f.italic;
-    boldChk.closest('.day-chip')?.classList.toggle('active', !!f.bold);
+    boldChk.closest('.day-chip')?.classList.toggle('active', boldChk.checked);
     itChk.closest('.day-chip')?.classList.toggle('active', !!f.italic);
   }
 }
@@ -1438,6 +1586,7 @@ function populateElementInspector() {
 function selectStudioElement(key, openElementTab = true) {
   state.studioSelectedKey = key;
   populateElementInspector();
+  renderQuickElementsPanel();
   if (key && openElementTab) switchInspectorTab('element');
   document.querySelectorAll('#tpl-live-stage .studio-drag-el').forEach((el) => {
     el.classList.toggle('selected', el.dataset.dragField === key);
@@ -1621,8 +1770,45 @@ function hasSideFields(cfg, side) {
   });
 }
 
+function renderSimpleDataCardHtml(card, cfg, scalePxPerMm = 0) {
+  const m = computeA4Metrics(cfg, 'simple_data');
+  const wMm = Number(cfg.card_width_mm || m.cardW || 64);
+  const hMm = Number(cfg.card_height_mm || m.cardH || 38);
+  const mmToCss = (mm) => (scalePxPerMm > 0 ? `${(mm * scalePxPerMm).toFixed(1)}px` : `${mm}mm`);
+  const ratio = scalePxPerMm > 0 ? (scalePxPerMm / BASE_PX_PER_MM) : 1;
+  const pxScale = (px) => (px * ratio).toFixed(2);
+  const curr = cfg.unit_currency || state.settings?.default_currency || 'RY';
+  const limits = [];
+  if (card.uptime_limit_sec > 0) limits.push(fmtDuration(card.uptime_limit_sec));
+  if (card.quota_limit_bytes > 0) limits.push(fmtBytes(card.quota_limit_bytes));
+  if (card.validity_sec > 0 && !card.uptime_limit_sec) limits.push(fmtDuration(card.validity_sec));
+  const limitTxt = limits.length ? limits.join(' / ') : 'مفتوح';
+  const priceTxt = card.price ? `${fmtNum(card.price)} ${curr}` : '';
+
+  return `
+    <div class="simple-data-card cut-marks" style="width:${mmToCss(wMm)};min-height:${mmToCss(hMm)};">
+      <div class="sdc-head" style="font-size:${pxScale(9)}px;">
+        <span>${esc(cfg.brand_title || 'شبكة القناص')}</span>
+        <span>${esc(card.profile_name || '')}${priceTxt ? ` · ${esc(priceTxt)}` : ''}</span>
+      </div>
+      <div class="sdc-center">
+        <div class="sdc-code" style="font-size:${pxScale(15)}px;">${esc(card.username)}</div>
+        ${card.password ? `<div class="sdc-pw" style="font-size:${pxScale(10)}px;">PW: ${esc(card.password)}</div>` : ''}
+      </div>
+      <div class="sdc-meta" style="font-size:${pxScale(8.5)}px;">
+        <span>${esc(limitTxt)}</span>
+        <span class="overlay-ltr">#${esc(String(card.serial_no || 0))}</span>
+        ${card.pos_name ? `<span>${esc(card.pos_name)}</span>` : ''}
+      </div>
+    </div>
+  `;
+}
+
 function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, scalePxPerMm = 0, opts = {}) {
   const normType = normalizeTplType(tplType);
+  if (normType === 'simple_data') {
+    return renderSimpleDataCardHtml(card, cfg, scalePxPerMm);
+  }
   const curTplAssets = tplAssets || {};
   const side = opts.side || 'front';
   const usePlaceholders = !!opts.placeholders;
@@ -1681,7 +1867,7 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
       print_count: usePlaceholders ? '[رقم الطبعة]' : fmtNum(card.print_count || 1),
     };
     const rows = (Array.isArray(cfg.rows) ? cfg.rows : DEFAULT_TABLE_ROWS).filter((r) => r.enabled);
-    const fz = scalePxPerMm > 0 ? Math.round((cfg.font_size || 10) * (scalePxPerMm / BASE_PX_PER_MM)) : (cfg.font_size || 10);
+    const fz = scalePxPerMm > 0 ? Number(((cfg.font_size || 10) * (scalePxPerMm / BASE_PX_PER_MM)).toFixed(2)) : (cfg.font_size || 10);
     const rowLineCss = splitOn && split.row_lines !== false ? `${lineW}px solid ${bColor}` : 'none';
     const colLineCss = splitOn && split.col_lines !== false ? `${lineW}px solid ${bColor}` : 'none';
     const trs = rows.map((r) => {
@@ -1754,11 +1940,11 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
 
     const useUnit = globalShowUnit && f.show_unit !== false;
     const rawMap = {
-      username: card.username,
+      username: card.username || '',
       password: card.password || '',
-      serial: `#${fmtNum(card.serial_no || 0)}`,
+      serial: card.serial_no != null ? String(card.serial_no) : '',
       batch: card.batch_code || '',
-      print_count: fmtNum(card.print_count || 1),
+      print_count: String(card.print_count || 1),
       print_date: new Date((card.created_at || Date.now() / 1000) * 1000).toLocaleDateString('en-CA'),
       pos: card.pos_name || '',
       profile: card.profile_name || '',
@@ -1768,31 +1954,56 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
       quota: card.quota_limit_bytes ? (useUnit ? fmtBytes(card.quota_limit_bytes) : fmtNum(Math.round(card.quota_limit_bytes / 1048576))) : 'مفتوح',
     };
 
-    let textOut = '';
+    const isLtrField = ['username', 'password', 'serial', 'batch', 'print_count', 'print_date'].includes(def.key);
+    let innerContentHtml = '';
     if (def.isText) {
-      textOut = usePlaceholders ? (f.text || def.sampleTag || def.label) : (f.text || '');
+      const txt = usePlaceholders ? (f.text || def.sampleTag || def.label) : (f.text || '');
+      if (!txt && !interactiveDrag) continue;
+      innerContentHtml = esc(txt);
     } else if (usePlaceholders) {
-      textOut = (f.show_label && f.label ? `${f.label} ` : '') + (def.sampleTag || `[${def.label}]`);
+      const lbl = f.show_label && f.label ? (f.label === '#' ? '#' : `${f.label} `) : '';
+      innerContentHtml = esc(lbl + (def.sampleTag || `[${def.label}]`));
     } else {
       const rawVal = rawMap[def.key] || '';
       if (!rawVal && !interactiveDrag) continue;
-      textOut = (f.show_label && f.label ? `${f.label} ` : '') + (rawVal || '-');
+      const lblText = f.show_label && f.label ? f.label : '';
+      const hasArabicLbl = /[\u0600-\u06FF]/.test(lblText);
+      const sep = lblText ? (lblText === '#' ? '' : ' ') : '';
+      const valOut = rawVal || '-';
+      if (lblText && hasArabicLbl && isLtrField) {
+        innerContentHtml = `<span dir="rtl">${esc(lblText)}${sep}<span class="overlay-ltr">${esc(valOut)}</span></span>`;
+      } else {
+        innerContentHtml = esc(`${lblText}${sep}${valOut}`);
+      }
     }
-    if (!textOut && !interactiveDrag) continue;
+    if (!innerContentHtml && !interactiveDrag) continue;
 
     const fontCss = f.font === 'mono'
       ? 'var(--font-mono)'
       : f.font === 'serif'
         ? 'Georgia, "Amiri", "Traditional Arabic", serif'
         : 'var(--font-ui)';
-    const weightCss = f.bold ? '800' : '500';
+    const weightCss = Number(f.font_weight || (f.bold ? 800 : 500));
     const styleCss = f.italic ? 'italic' : 'normal';
-    const fontScale = scalePxPerMm > 0 ? Math.round((f.size || 10) * (scalePxPerMm / BASE_PX_PER_MM)) : (f.size || 10);
-    innerHtml += `<div ${dataAttr} class="${dragCls}" style="left:${f.x}%;top:${f.y}%;font-size:${fontScale}px;color:${esc(f.color || '#0F172A')};font-family:${fontCss};font-weight:${weightCss};font-style:${styleCss};">${esc(textOut)}</div>`;
+    const ratio = scalePxPerMm > 0 ? (scalePxPerMm / BASE_PX_PER_MM) : 1;
+    const fontScale = scalePxPerMm > 0 ? ((f.size || 10) * ratio).toFixed(2) : (f.size || 10);
+    const lsVal = Number(f.letter_spacing || 0);
+    const lsCss = lsVal ? `letter-spacing:${(lsVal * ratio).toFixed(2)}px;` : '';
+    const ltrCls = (isLtrField && !usePlaceholders && !(f.show_label && /[\u0600-\u06FF]/.test(f.label || ''))) ? ' overlay-ltr' : '';
+    innerHtml += `<div ${dataAttr} class="${dragCls}${ltrCls}" style="left:${f.x}%;top:${f.y}%;font-size:${fontScale}px;color:${esc(f.color || '#0F172A')};font-family:${fontCss};font-weight:${weightCss};font-style:${styleCss};${lsCss}">${innerContentHtml}</div>`;
   }
 
   if (side === 'front' && card.is_free_promo) {
     innerHtml += `<div style="position:absolute;top:2px;left:2px;background:#047857;color:#fff;font-size:8px;padding:1px 5px;border-radius:3px;">★ ${esc(card.promo_code || 'مجاني')}</div>`;
+  }
+  if (interactiveDrag) {
+    innerHtml += `
+      <span class="studio-resize-handle" data-resize="e" title="سحب لتغيير العرض (mm)"></span>
+      <span class="studio-resize-handle" data-resize="w" title="سحب لتغيير العرض (mm)"></span>
+      <span class="studio-resize-handle" data-resize="s" title="سحب لتغيير الطول (mm)"></span>
+      <span class="studio-resize-handle" data-resize="se" title="سحب لتغيير الأبعاد (Shift للحفاظ على التناسب)"></span>
+      <span class="studio-resize-handle" data-resize="sw" title="سحب لتغيير الأبعاد (Shift للحفاظ على التناسب)"></span>
+    `;
   }
 
   return `
@@ -1833,13 +2044,81 @@ function renderStudioRulers(cardW, cardH, scalePxPerMm) {
   sideR.innerHTML = sideHtml;
 }
 
-function bindStudioDragEvents(stageEl, cardW, cardH) {
+function bindStudioDragEvents(stageEl, cardW, cardH, scalePxPerMm) {
   const cardEl = stageEl.querySelector('.scratch-card');
   if (!cardEl) return;
   cardEl.addEventListener('pointerdown', (e) => {
     if (e.target === cardEl || e.target.classList.contains('studio-grid-overlay')) {
       selectStudioElement(null, false);
     }
+  });
+
+  // Edge/Corner Resize Handles
+  cardEl.querySelectorAll('.studio-resize-handle').forEach((handle) => {
+    handle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const dir = handle.dataset.resize;
+      const startW = Number(document.getElementById('tpl-w-mm')?.value || cardW || 64);
+      const startH = Number(document.getElementById('tpl-h-mm')?.value || cardH || 42);
+      const aspect = startW / Math.max(1, startH);
+      handle.setPointerCapture(e.pointerId);
+      state.resizeCtx = {
+        handle,
+        dir,
+        startX: e.clientX,
+        startY: e.clientY,
+        startW,
+        startH,
+        aspect,
+        moved: false,
+      };
+    });
+
+    handle.addEventListener('pointermove', (e) => {
+      const ctx = state.resizeCtx;
+      if (!ctx || ctx.handle !== handle) return;
+      const pxPerMm = scalePxPerMm || BASE_PX_PER_MM;
+      const dxMm = ((e.clientX - ctx.startX) / pxPerMm) * 2;
+      const dyMm = ((e.clientY - ctx.startY) / pxPerMm) * 2;
+      let newW = ctx.startW;
+      let newH = ctx.startH;
+      if (ctx.dir.includes('e')) newW = clampNum(roundHalfMm(ctx.startW + dxMm), 28, 195);
+      if (ctx.dir.includes('w')) newW = clampNum(roundHalfMm(ctx.startW - dxMm), 28, 195);
+      if (ctx.dir.includes('s')) newH = clampNum(roundHalfMm(ctx.startH + dyMm), 20, 140);
+      if (e.shiftKey) {
+        if (ctx.dir === 'e' || ctx.dir === 'w' || ctx.dir === 'se' || ctx.dir === 'sw') {
+          newH = clampNum(roundHalfMm(newW / ctx.aspect), 20, 140);
+        } else if (ctx.dir === 's') {
+          newW = clampNum(roundHalfMm(newH * ctx.aspect), 28, 195);
+        }
+      }
+      ctx.moved = true;
+      const wIn = document.getElementById('tpl-w-mm');
+      const hIn = document.getElementById('tpl-h-mm');
+      if (wIn) wIn.value = newW;
+      if (hIn) hIn.value = newH;
+      cardEl.style.width = `${(newW * pxPerMm).toFixed(1)}px`;
+      cardEl.style.height = `${(newH * pxPerMm).toFixed(1)}px`;
+      renderStudioRulers(newW, newH, pxPerMm);
+      const type = normalizeTplType(document.getElementById('tpl-type').value);
+      const cfg = collectTemplateConfigFromForm();
+      const m = computeA4Metrics(cfg, type);
+      syncA4GridInputs(m, type, false);
+    });
+
+    const finishResize = () => {
+      if (state.resizeCtx?.handle === handle) {
+        const wasMoved = state.resizeCtx.moved;
+        state.resizeCtx = null;
+        if (wasMoved) {
+          setStudioDirty(true);
+          renderTemplateDesigner();
+        }
+      }
+    };
+    handle.addEventListener('pointerup', finishResize);
+    handle.addEventListener('pointercancel', finishResize);
   });
 
   cardEl.querySelectorAll('.studio-drag-el').forEach((el) => {
@@ -1893,7 +2172,83 @@ function bindStudioDragEvents(stageEl, cardW, cardH) {
   });
 }
 
-function renderTemplateDesigner() {
+function getStudioSampleCard(index = 0) {
+  const isLive = !!document.getElementById('st-live-toggle')?.checked;
+  if (isLive && state.studioLiveCards.length) {
+    const v = state.studioLiveCards[index % state.studioLiveCards.length];
+    const prof = state.profiles.find((p) => p.id === v.profile_id || p.name === v.profile_name);
+    return {
+      serial_no: v.serial_no || (1001 + index),
+      username: v.username,
+      password: v.password || '',
+      profile_name: v.profile_name || prof?.name || SAMPLE_CARD.profile_name,
+      pos_name: v.pos_name || SAMPLE_CARD.pos_name,
+      price: prof ? (prof.printed_price || prof.price) : SAMPLE_CARD.price,
+      validity_sec: v.validity_sec ?? prof?.validity_sec ?? SAMPLE_CARD.validity_sec,
+      uptime_limit_sec: v.uptime_limit_sec ?? prof?.uptime_limit_sec ?? SAMPLE_CARD.uptime_limit_sec,
+      quota_limit_bytes: v.quota_limit_bytes ?? prof?.quota_limit_bytes ?? SAMPLE_CARD.quota_limit_bytes,
+      batch_code: v.batch_code || 'LIVE',
+      print_count: 1,
+      created_at: v.created_at || Math.floor(Date.now() / 1000),
+      is_free_promo: !!v.is_free_promo,
+      promo_code: v.promo_code || null,
+    };
+  }
+  return SAMPLE_CARD;
+}
+
+async function fetchStudioLiveCards() {
+  try {
+    const linkedProfId = Number(document.getElementById('tpl-link-profile')?.value || 0);
+    let url = '/api/vouchers?limit=10&status=unused&tab=all';
+    if (linkedProfId > 0) url += `&profile_id=${linkedProfId}`;
+    let res = await api(url);
+    let items = res?.items || [];
+    if (!items.length && linkedProfId > 0) {
+      res = await api('/api/vouchers?limit=10&status=unused&tab=all');
+      items = res?.items || [];
+    }
+    state.studioLiveCards = items;
+    if (!items.length) {
+      toast('لا توجد كروت جديدة غير مستخدمة للعرض الحي حالياً — تم عرض عينة افتراضية', true);
+    }
+  } catch (err) {
+    toast(err.message || 'تعذر جلب الأرقام الحية', true);
+  }
+  renderTemplateDesigner();
+}
+
+function syncA4GridInputs(m, type, skipGridInputs = false) {
+  const isThermal = type.startsWith('thermal_');
+  const metricsHtml = `
+    <span>الأعمدة: <strong class="num">${fmtNum(m.cols)}</strong></span>
+    <span>الصفوف: <strong class="num">${fmtNum(m.rows)}</strong></span>
+    <span>الكروت في الصفحة (A4): <strong class="num">${fmtNum(m.perPage)}</strong></span>
+    <span>مقاس الكرت: <strong class="num">${fmtNum(m.cardW)} × ${fmtNum(m.cardH)} mm</strong></span>
+  `;
+  const mBox1 = document.getElementById('tpl-a4-metrics');
+  if (mBox1) mBox1.innerHTML = metricsHtml;
+
+  const badge = document.getElementById('st-a4-badge');
+  if (badge) {
+    badge.textContent = isThermal
+      ? `طباعة حرارية (${type === 'thermal_58' ? '58mm' : '80mm'})`
+      : `${fmtNum(m.perPage)} كرتاً في صفحة A4 (${fmtNum(m.cols)} × ${fmtNum(m.rows)})`;
+  }
+  if (!skipGridInputs && !isThermal) {
+    const colsEl = document.getElementById('tpl-a4-cols');
+    const rowsEl = document.getElementById('tpl-a4-rows');
+    if (colsEl && document.activeElement !== colsEl) colsEl.value = m.cols;
+    if (rowsEl && document.activeElement !== rowsEl) rowsEl.value = m.rows;
+  }
+
+  const statSize = document.getElementById('st-stat-size');
+  const statA4 = document.getElementById('st-stat-a4');
+  if (statSize) statSize.textContent = `الكرت: ${m.cardW} × ${m.cardH} mm`;
+  if (statA4) statA4.textContent = isThermal ? `حراري (${type === 'thermal_58' ? '58mm' : '80mm'})` : `A4: ${m.cols} × ${m.rows} = ${m.perPage} كرت`;
+}
+
+function renderTemplateDesigner(opts = {}) {
   const stage = document.getElementById('tpl-live-stage');
   if (!stage) return;
   const tplId = Number(document.getElementById('tpl-id').value || 0);
@@ -1906,53 +2261,45 @@ function renderTemplateDesigner() {
 
   const zLbl = document.getElementById('st-zoom-label');
   if (zLbl) zLbl.textContent = `${zoom}%`;
-
-  const metricsHtml = `
-    <span>الأعمدة: <strong class="num">${fmtNum(m.cols)}</strong></span>
-    <span>الصفوف: <strong class="num">${fmtNum(m.rows)}</strong></span>
-    <span>الكروت في الصفحة (A4): <strong class="num">${fmtNum(m.perPage)}</strong></span>
-    <span>مقاس الكرت: <strong class="num">${fmtNum(m.cardW)} × ${fmtNum(m.cardH)} mm</strong></span>
-  `;
-  const mBox1 = document.getElementById('tpl-a4-metrics');
-  if (mBox1) mBox1.innerHTML = metricsHtml;
-
-  const statSize = document.getElementById('st-stat-size');
-  const statA4 = document.getElementById('st-stat-a4');
   const statZoom = document.getElementById('st-stat-zoom');
-  if (statSize) statSize.textContent = `الكرت: ${m.cardW} × ${m.cardH} mm`;
-  if (statA4) statA4.textContent = type.startsWith('thermal_') ? `حراري (${type === 'thermal_58' ? '58mm' : '80mm'})` : `A4: ${m.cols} × ${m.rows} = ${m.perPage} كرت`;
   if (statZoom) statZoom.textContent = `التكبير: ${zoom}%`;
+
+  syncA4GridInputs(m, type, !!opts.skipGridInputs);
 
   const cardW = type.startsWith('thermal_') ? (type === 'thermal_58' ? 50 : 70) : m.cardW;
   const cardH = type.startsWith('thermal_') ? 34 : m.cardH;
   renderStudioRulers(cardW, cardH, scalePxPerMm);
 
   const showGrid = !!document.getElementById('st-grid-toggle')?.checked;
-  const usePlaceholders = !document.getElementById('st-sample-toggle')?.checked;
+  const isSampleOn = !!document.getElementById('st-sample-toggle')?.checked;
+  const isLiveOn = !!document.getElementById('st-live-toggle')?.checked;
+  const usePlaceholders = !isSampleOn && !isLiveOn;
+  const cardSample = getStudioSampleCard(0);
   const isScratchDrag = type !== 'a4_table' && !type.startsWith('thermal_');
-  stage.innerHTML = renderCardHtml(SAMPLE_CARD, type, cfg, existing, isScratchDrag, scalePxPerMm, {
+  stage.innerHTML = renderCardHtml(cardSample, type, cfg, existing, isScratchDrag, scalePxPerMm, {
     side: state.tplSidePreview,
     showGrid,
     placeholders: usePlaceholders,
   });
-  if (isScratchDrag) bindStudioDragEvents(stage, cardW, cardH);
+  if (isScratchDrag) bindStudioDragEvents(stage, cardW, cardH, scalePxPerMm);
 }
 
 function renderBatchTemplatePreview() {
   const stage = document.getElementById('batch-tpl-preview');
   const metricsEl = document.getElementById('batch-preview-metrics');
   if (!stage) return;
-  const tplId = Number(document.getElementById('b-template').value || 0);
-  const tpl = state.templates.find((t) => t.id === tplId) || state.templates[0];
-  if (!tpl) {
-    stage.innerHTML = '<span class="field-hint">اختر قالباً للمعاينة</span>';
-    return;
-  }
+  const rawTplVal = document.getElementById('b-template')?.value || BUILTIN_SIMPLE_TEMPLATE_ID;
+  const profId = Number(document.getElementById('b-profile')?.value || 0);
+  const tpl = resolvePrintTemplate(rawTplVal, profId);
   const cfg = parseTplConfig(tpl);
   const m = computeA4Metrics(cfg, tpl.template_type);
-  if (metricsEl) metricsEl.textContent = tpl.template_type.startsWith('thermal_') ? tpl.name : `${m.cols}×${m.rows} (${m.perPage} كرت/صفحة A4)`;
+  if (metricsEl) {
+    metricsEl.textContent = String(tpl.template_type || '').startsWith('thermal_')
+      ? tpl.name
+      : `${tpl.name} — ${m.cols}×${m.rows} (${m.perPage} كرت/صفحة A4)`;
+  }
 
-  const prof = state.profiles.find((p) => p.id === Number(document.getElementById('b-profile').value || 0));
+  const prof = state.profiles.find((p) => p.id === profId);
   const pos = state.pos.find((p) => p.id === Number(document.getElementById('b-pos').value || 0));
   const sample = {
     ...SAMPLE_CARD,
@@ -1983,8 +2330,27 @@ document.querySelectorAll('.ins-tab').forEach((btn) => {
 // Top Studio Bar Controls
 document.getElementById('st-side-front')?.addEventListener('click', () => setStudioSide('front'));
 document.getElementById('st-side-back')?.addEventListener('click', () => setStudioSide('back'));
-document.getElementById('st-sample-toggle')?.addEventListener('change', renderTemplateDesigner);
+document.getElementById('st-sample-toggle')?.addEventListener('change', (e) => {
+  if (e.target.checked) {
+    const liveChk = document.getElementById('st-live-toggle');
+    if (liveChk) liveChk.checked = false;
+  }
+  renderTemplateDesigner();
+});
+document.getElementById('st-live-toggle')?.addEventListener('change', async (e) => {
+  if (e.target.checked) {
+    const sampChk = document.getElementById('st-sample-toggle');
+    if (sampChk) sampChk.checked = false;
+    await fetchStudioLiveCards();
+  } else {
+    renderTemplateDesigner();
+  }
+});
 document.getElementById('st-grid-toggle')?.addEventListener('change', renderTemplateDesigner);
+document.getElementById('qe-more-btn')?.addEventListener('click', () => {
+  renderElementsModalGrid();
+  document.getElementById('studio-elements-modal')?.classList.add('open');
+});
 
 document.getElementById('st-zoom-out')?.addEventListener('click', () => {
   state.studioZoom = clampNum(state.studioZoom - 20, 50, 200);
@@ -2051,10 +2417,26 @@ document.getElementById('el-show-label')?.addEventListener('change', (e) => upda
 document.getElementById('el-show-unit-link')?.addEventListener('change', (e) => updateSelectedField((f) => { f.show_unit = e.target.checked; }));
 document.getElementById('el-font')?.addEventListener('change', (e) => updateSelectedField((f) => { f.font = e.target.value; }));
 document.getElementById('el-size')?.addEventListener('input', (e) => updateSelectedField((f) => { f.size = clampNum(Number(e.target.value || 10), 6, 36); }));
+document.getElementById('el-weight')?.addEventListener('change', (e) => {
+  const w = clampNum(Number(e.target.value || 500), 300, 900);
+  const boldChk = document.getElementById('el-bold');
+  if (boldChk) {
+    boldChk.checked = w >= 700;
+    boldChk.closest('.day-chip')?.classList.toggle('active', boldChk.checked);
+  }
+  updateSelectedField((f) => { f.font_weight = w; f.bold = w >= 700; });
+});
+document.getElementById('el-letter-spacing')?.addEventListener('input', (e) => {
+  const ls = clampNum(Number(e.target.value || 0), -2, 15);
+  updateSelectedField((f) => { f.letter_spacing = ls; });
+});
 document.getElementById('el-color')?.addEventListener('input', (e) => updateSelectedField((f) => { f.color = e.target.value; }));
 document.getElementById('el-bold')?.addEventListener('change', (e) => {
   e.target.closest('.day-chip')?.classList.toggle('active', e.target.checked);
-  updateSelectedField((f) => { f.bold = e.target.checked; });
+  const nextWeight = e.target.checked ? 800 : 400;
+  const wEl = document.getElementById('el-weight');
+  if (wEl) wEl.value = String(nextWeight);
+  updateSelectedField((f) => { f.bold = e.target.checked; f.font_weight = nextWeight; });
 });
 document.getElementById('el-italic')?.addEventListener('change', (e) => {
   e.target.closest('.day-chip')?.classList.toggle('active', e.target.checked);
@@ -2071,6 +2453,7 @@ document.getElementById('el-remove-btn')?.addEventListener('click', () => {
   state.studioSelectedKey = null;
   setStudioDirty(true);
   populateElementInspector();
+  renderQuickElementsPanel();
   renderTemplateDesigner();
 });
 
@@ -2101,6 +2484,7 @@ document.addEventListener('keydown', (e) => {
     state.studioSelectedKey = null;
     setStudioDirty(true);
     populateElementInspector();
+    renderQuickElementsPanel();
     renderTemplateDesigner();
     return;
   }
@@ -2121,6 +2505,7 @@ document.addEventListener('keydown', (e) => {
   f.y = Math.round((yMm / m.cardH) * 10000) / 100;
   setStudioDirty(true);
   populateElementInspector();
+  renderQuickElementsPanel();
   renderTemplateDesigner();
 });
 
@@ -2134,6 +2519,47 @@ document.getElementById('tpl-type').addEventListener('change', () => {
   toggleStudioSections();
   renderTemplateDesigner();
 });
+
+function applyA4GridDimensions(axis) {
+  const type = normalizeTplType(document.getElementById('tpl-type').value);
+  if (type.startsWith('thermal_')) return;
+  const marginSide = Math.max(2, Number(document.getElementById('tpl-margin-side')?.value ?? 7));
+  const marginTop = Math.max(2, Number(document.getElementById('tpl-margin-top')?.value ?? 8));
+  const gapX = Math.max(0, Number(document.getElementById('tpl-gap-x')?.value ?? 3));
+  const gapY = Math.max(0, Number(document.getElementById('tpl-gap-y')?.value ?? 3));
+  const availW = Math.max(20, 210 - marginSide * 2);
+  const availH = Math.max(20, 297 - marginTop * 2);
+
+  if (axis === 'cols') {
+    const rawCols = Number(document.getElementById('tpl-a4-cols')?.value || 0);
+    if (!Number.isFinite(rawCols) || rawCols < 1) return;
+    const reqCols = clampNum(Math.round(rawCols), 1, 10);
+    const fitW = clampNum(Math.floor(((availW - gapX * (reqCols - 1)) / reqCols) * 10) / 10, 28, 195);
+    if (type === 'a4_table') {
+      const tcCols = document.getElementById('tc-cols');
+      const tcManW = document.getElementById('tc-manual-w');
+      if (tcCols) tcCols.value = clampNum(reqCols, 1, 8);
+      if (tcManW) tcManW.value = 0;
+    } else {
+      const wIn = document.getElementById('tpl-w-mm');
+      if (wIn) wIn.value = fitW;
+    }
+  } else if (axis === 'rows') {
+    const rawRows = Number(document.getElementById('tpl-a4-rows')?.value || 0);
+    if (!Number.isFinite(rawRows) || rawRows < 1) return;
+    const reqRows = clampNum(Math.round(rawRows), 1, 20);
+    const fitH = clampNum(Math.floor(((availH - gapY * (reqRows - 1)) / reqRows) * 10) / 10, 20, 140);
+    const hIn = document.getElementById('tpl-h-mm');
+    if (hIn) hIn.value = fitH;
+  }
+  setStudioDirty(true);
+  renderTemplateDesigner({ skipGridInputs: true });
+}
+
+document.getElementById('tpl-a4-cols')?.addEventListener('input', () => applyA4GridDimensions('cols'));
+document.getElementById('tpl-a4-cols')?.addEventListener('change', () => applyA4GridDimensions('cols'));
+document.getElementById('tpl-a4-rows')?.addEventListener('input', () => applyA4GridDimensions('rows'));
+document.getElementById('tpl-a4-rows')?.addEventListener('change', () => applyA4GridDimensions('rows'));
 
 ['tpl-w-mm', 'tpl-h-mm', 'tpl-gap-x', 'tpl-gap-y', 'tpl-margin-side', 'tpl-margin-top', 'tpl-border-w', 'tpl-border-color', 'tpl-show-border', 'tpl-cut-marks', 'tpl-enable-bg', 'tpl-duplex', 'tpl-show-unit', 'tpl-unit-currency', 'tpl-qr-tpl', 'tpl-name', 'tpl-link-profile', 'tc-cols', 'tc-manual-w', 'tc-font-size', 'tc-line-w', 'tc-cell-pad', 'tc-border-color', 'tc-split-en', 'tc-col-lines', 'tc-row-lines', 'tc-show-label', 'th-brand', 'th-footer', 'th-show-qr', 'th-show-pw', 'th-show-price', 'th-show-limits', 'th-show-serial', 'th-show-pos', 'tpl-pnum-show', 'tpl-pnum-x', 'tpl-pnum-y', 'tpl-pnum-size', 'tpl-pnote-show', 'tpl-pnote-mode', 'tpl-pnote-text', 'tpl-pnote-x', 'tpl-pnote-y', 'tpl-pnote-size'].forEach((id) => {
   const el = document.getElementById(id);
@@ -2343,7 +2769,7 @@ document.getElementById('tpl-logo-file').addEventListener('change', async (e) =>
   e.target.value = '';
 });
 
-// Test A4 Sheet Preview & Print (ZERO DB Writes)
+// Test A4 Sheet Preview & Print / PDF (ZERO DB Writes)
 document.getElementById('tpl-test-print-btn')?.addEventListener('click', () => {
   const id = Number(document.getElementById('tpl-id').value || 0);
   const existing = state.templates.find((t) => t.id === id) || {};
@@ -2352,27 +2778,32 @@ document.getElementById('tpl-test-print-btn')?.addEventListener('click', () => {
   const m = computeA4Metrics(cfg, type);
   const count = type.startsWith('thermal_') ? 4 : Math.max(1, m.perPage);
   const prof = state.profiles.find((p) => p.id === Number(document.getElementById('tpl-link-profile')?.value || 0));
+  const useLive = !!document.getElementById('st-live-toggle')?.checked && state.studioLiveCards.length > 0;
   const dummyCards = [];
   for (let i = 0; i < count; i++) {
-    dummyCards.push({
-      serial_no: 1001 + i,
-      username: `84615${String(501 + i).padStart(3, '0')}`,
-      password: String(3801 + i),
-      profile_name: prof?.name || SAMPLE_CARD.profile_name,
-      pos_name: SAMPLE_CARD.pos_name,
-      price: prof ? (prof.printed_price || prof.price) : SAMPLE_CARD.price,
-      validity_sec: prof?.validity_sec ?? SAMPLE_CARD.validity_sec,
-      uptime_limit_sec: prof?.uptime_limit_sec ?? SAMPLE_CARD.uptime_limit_sec,
-      quota_limit_bytes: prof?.quota_limit_bytes ?? SAMPLE_CARD.quota_limit_bytes,
-      batch_code: 'TEST-A4',
-      print_count: 1,
-      created_at: Math.floor(Date.now() / 1000),
-      is_free_promo: i === count - 1,
-      promo_code: i === count - 1 ? 'تجريبي' : null,
-    });
+    if (useLive) {
+      dummyCards.push(getStudioSampleCard(i));
+    } else {
+      dummyCards.push({
+        serial_no: 1001 + i,
+        username: `84615${String(501 + i).padStart(3, '0')}`,
+        password: String(3801 + i),
+        profile_name: prof?.name || SAMPLE_CARD.profile_name,
+        pos_name: SAMPLE_CARD.pos_name,
+        price: prof ? (prof.printed_price || prof.price) : SAMPLE_CARD.price,
+        validity_sec: prof?.validity_sec ?? SAMPLE_CARD.validity_sec,
+        uptime_limit_sec: prof?.uptime_limit_sec ?? SAMPLE_CARD.uptime_limit_sec,
+        quota_limit_bytes: prof?.quota_limit_bytes ?? SAMPLE_CARD.quota_limit_bytes,
+        batch_code: 'TEST-A4',
+        print_count: 1,
+        created_at: Math.floor(Date.now() / 1000),
+        is_free_promo: false,
+        promo_code: null,
+      });
+    }
   }
   const liveTpl = {
-    id,
+    id: id || '__studio_live__',
     name: document.getElementById('tpl-name').value.trim() || 'معاينة قالب',
     template_type: type,
     front_image_path: existing.front_image_path || null,
@@ -2382,12 +2813,12 @@ document.getElementById('tpl-test-print-btn')?.addEventListener('click', () => {
   };
   openPrintPreview({
     batch_id: 0,
-    batch_code: 'TEST-A4 (تجريبي — غير مسجل)',
+    batch_code: useLive ? 'TEST-A4 (أرقام حية — معاينة)' : 'TEST-A4 (تجريبي — غير مسجل)',
     profile_name: liveTpl.name,
     pos_name: 'معاينة مقاسات A4',
     print_count: 1,
     created_at: Math.floor(Date.now() / 1000),
-    template_id: id || null,
+    template_id: liveTpl.id,
     cards: dummyCards,
     _liveTpl: liveTpl,
   }, 'template');
@@ -2458,18 +2889,28 @@ function buildA4PagesHtml(batch, tpl, mode) {
 }
 
 function getEffectivePrintTpl(batch) {
-  const selId = Number(document.getElementById('pm-template-sel').value || 0);
-  if (batch._liveTpl && (selId === Number(batch._liveTpl.id) || !selId)) {
+  const pmSel = document.getElementById('pm-template-sel');
+  const selVal = pmSel ? pmSel.value : '';
+  if (batch._liveTpl && (!selVal || String(selVal) === String(batch._liveTpl.id))) {
     return batch._liveTpl;
   }
-  return state.templates.find((t) => t.id === (selId || batch.template_id)) || batch._liveTpl || state.templates[0];
+  return resolvePrintTemplate(selVal || batch._selectedTplId || batch.template_id, batch.profile_id, batch._liveTpl);
 }
 
 function openPrintPreview(batch, mode = 'template') {
   state.currentPrintBatch = batch;
   document.getElementById('pm-title').textContent = `معاينة طباعة: ${batch.batch_code}`;
   document.getElementById('pm-sub').textContent = `${batch.profile_name} — ${fmtNum(batch.cards.length)} كرت${batch.batch_id ? ` (طبعة #${fmtNum(batch.print_count || 1)})` : ''}`;
-  if (batch.template_id) document.getElementById('pm-template-sel').value = String(batch.template_id);
+  const pmSel = document.getElementById('pm-template-sel');
+  if (pmSel) {
+    const targetTpl = resolvePrintTemplate(batch._selectedTplId || batch.template_id, batch.profile_id, batch._liveTpl);
+    const valStr = String(targetTpl?.id || BUILTIN_SIMPLE_TEMPLATE_ID);
+    if ([...pmSel.options].some((o) => o.value === valStr)) {
+      pmSel.value = valStr;
+    } else {
+      pmSel.value = BUILTIN_SIMPLE_TEMPLATE_ID;
+    }
+  }
   const modeSel = document.getElementById('pm-mode-sel');
   if (modeSel && ['template', 'sequential', 'single'].includes(mode)) modeSel.value = mode;
   renderPrintPreviewBody();
@@ -2864,9 +3305,11 @@ function printSingleVoucherCard(v) {
   openPrintPreview({
     batch_id: v.batch_id || 0,
     batch_code: v.batch_code || 'SINGLE',
+    profile_id: v.profile_id,
     profile_name: v.profile_name,
     pos_name: v.pos_name,
-    template_id: prof?.default_template_id || state.templates[0]?.id,
+    template_id: prof?.default_template_id || null,
+    _selectedTplId: prof?.default_template_id ? String(prof.default_template_id) : BUILTIN_SIMPLE_TEMPLATE_ID,
     created_at: v.created_at,
     print_count: 1,
     cards: [{
@@ -3529,13 +3972,15 @@ document.getElementById('hs-create-btn')?.addEventListener('click', async () => 
 document.getElementById('hs-print-btn')?.addEventListener('click', () => {
   const b = state.hsLastBatch;
   if (!b?.cards?.length) return;
-  const tplId = Number(document.getElementById('hs-tpl')?.value || 0) || state.templates[0]?.id;
+  const rawHsTpl = document.getElementById('hs-tpl')?.value || BUILTIN_SIMPLE_TEMPLATE_ID;
+  const tplId = rawHsTpl === BUILTIN_SIMPLE_TEMPLATE_ID ? null : (Number(rawHsTpl) || null);
   openPrintPreview({
     batch_id: 0,
     batch_code: b.batch_code,
     profile_name: b.profile_name,
     pos_name: 'Hotspot Local',
     template_id: tplId,
+    _selectedTplId: rawHsTpl,
     created_at: Math.floor(Date.now() / 1000),
     print_count: 1,
     cards: b.cards,
@@ -3883,6 +4328,8 @@ async function loadSettings() {
   setChk('s-tg-backup-daily', s.telegram_backup_daily);
   setChk('s-tg-backup-assets', s.telegram_backup_include_assets);
   setChk('s-tg-daily-report', s.telegram_daily_report_enabled);
+  setChk('s-tg-report-all-sectors', s.telegram_report_all_sectors);
+  setChk('s-tg-report-include-pos', s.telegram_report_include_pos);
   setVal('s-tg-daily-time', s.telegram_daily_report_time || '23:55');
   setChk('s-tg-outage', s.telegram_outage_alert);
   setChk('s-tg-smart', s.telegram_smart_alert);
@@ -4713,6 +5160,8 @@ document.getElementById('tg-save-btn')?.addEventListener('click', async () => {
     telegram_backup_daily: document.getElementById('s-tg-backup-daily').checked,
     telegram_backup_include_assets: !!document.getElementById('s-tg-backup-assets')?.checked,
     telegram_daily_report_enabled: !!document.getElementById('s-tg-daily-report')?.checked,
+    telegram_report_all_sectors: !!document.getElementById('s-tg-report-all-sectors')?.checked,
+    telegram_report_include_pos: !!document.getElementById('s-tg-report-include-pos')?.checked,
     telegram_daily_report_time: document.getElementById('s-tg-daily-time')?.value || '23:55',
     telegram_outage_alert: document.getElementById('s-tg-outage').checked,
     telegram_smart_alert: document.getElementById('s-tg-smart').checked,
@@ -4890,14 +5339,53 @@ document.getElementById('bans-refresh-btn')?.addEventListener('click', () => loa
   });
 })();
 
+function getInstantDefaults() {
+  let local = {};
+  try {
+    local = JSON.parse(localStorage.getItem('qanas_instant_defaults') || '{}') || {};
+  } catch {}
+  const s = state.settings || {};
+  return {
+    charset: s.instant_default_charset || local.charset || 'digits',
+    username_len: clampNum(Number(s.instant_default_len || local.username_len || 8), 4, 20),
+    password_mode: s.instant_default_pw_mode || local.password_mode || 'none',
+    password_len: clampNum(Number(s.instant_default_pw_len || local.password_len || 6), 4, 20),
+    template_id: (s.instant_default_template !== undefined && s.instant_default_template !== '')
+      ? String(s.instant_default_template)
+      : (local.template_id || '__auto__'),
+  };
+}
+
+function syncInstantPasswordFieldState() {
+  const pwMode = document.getElementById('inst-pwmode')?.value || 'none';
+  const pwLen = document.getElementById('inst-pwlen');
+  if (pwLen) pwLen.disabled = pwMode !== 'random';
+}
+document.getElementById('inst-pwmode')?.addEventListener('change', syncInstantPasswordFieldState);
+
 function openInstantVoucherModal() {
   const sel = document.getElementById('inst-profile');
   const rsel = document.getElementById('inst-reseller');
+  const tsel = document.getElementById('inst-tpl');
   if (sel) sel.innerHTML = state.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
   if (rsel) {
     rsel.innerHTML = '<option value="">بدون نقطة بيع</option>' +
       state.pos.filter((r) => r.is_active).map((r) => `<option value="${r.id}">${esc(r.name)}</option>`).join('');
   }
+  if (tsel) {
+    const simpleOpt = `<option value="${BUILTIN_SIMPLE_TEMPLATE_ID}">قالب بيانات كروت بسيط (بدون صور)</option>`;
+    const tplOpts = state.templates.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+    tsel.innerHTML = '<option value="__auto__">تلقائي (قالب الباقة المربوط أو البسيط بدون صور)</option>' + simpleOpt + tplOpts;
+  }
+  const defs = getInstantDefaults();
+  if (document.getElementById('inst-charset')) document.getElementById('inst-charset').value = defs.charset;
+  if (document.getElementById('inst-ulen')) document.getElementById('inst-ulen').value = defs.username_len;
+  if (document.getElementById('inst-pwmode')) document.getElementById('inst-pwmode').value = defs.password_mode;
+  if (document.getElementById('inst-pwlen')) document.getElementById('inst-pwlen').value = defs.password_len;
+  if (tsel) {
+    tsel.value = [...tsel.options].some((o) => o.value === defs.template_id) ? defs.template_id : '__auto__';
+  }
+  syncInstantPasswordFieldState();
   document.getElementById('inst-result-wrap').style.display = 'none';
   document.getElementById('instant-voucher-modal').classList.add('open');
 }
@@ -4905,19 +5393,56 @@ document.getElementById('dash-instant-btn')?.addEventListener('click', openInsta
 document.getElementById('v-instant-btn')?.addEventListener('click', openInstantVoucherModal);
 document.getElementById('inst-close')?.addEventListener('click', () => document.getElementById('instant-voucher-modal').classList.remove('open'));
 
+document.getElementById('inst-save-defaults-btn')?.addEventListener('click', async () => {
+  const defs = {
+    charset: document.getElementById('inst-charset')?.value || 'digits',
+    username_len: clampNum(Number(document.getElementById('inst-ulen')?.value || 8), 4, 20),
+    password_mode: document.getElementById('inst-pwmode')?.value || 'none',
+    password_len: clampNum(Number(document.getElementById('inst-pwlen')?.value || 6), 4, 20),
+    template_id: document.getElementById('inst-tpl')?.value || '__auto__',
+  };
+  try {
+    localStorage.setItem('qanas_instant_defaults', JSON.stringify(defs));
+  } catch {}
+  try {
+    const updated = await api('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        instant_default_charset: defs.charset,
+        instant_default_len: defs.username_len,
+        instant_default_pw_mode: defs.password_mode,
+        instant_default_pw_len: defs.password_len,
+        instant_default_template: defs.template_id,
+      }),
+    });
+    state.settings = updated;
+    toast('تم حفظ إعدادات الطباعة الفورية الافتراضية');
+  } catch (err) { toast(err.message, true); }
+});
+
 document.getElementById('inst-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
+    const profileId = Number(document.getElementById('inst-profile').value);
+    const rawTplChoice = document.getElementById('inst-tpl')?.value || '__auto__';
     const res = await api('/api/vouchers/instant', {
       method: 'POST',
       body: JSON.stringify({
-        profile_id: Number(document.getElementById('inst-profile').value),
+        profile_id: profileId,
         quantity: Number(document.getElementById('inst-qty').value || 1),
         reseller_id: Number(document.getElementById('inst-reseller').value || 0) || null,
         prefix: document.getElementById('inst-prefix').value.trim() || null,
         note: document.getElementById('inst-note').value.trim() || null,
+        charset: document.getElementById('inst-charset')?.value || 'digits',
+        username_len: clampNum(Number(document.getElementById('inst-ulen')?.value || 8), 4, 20),
+        password_mode: document.getElementById('inst-pwmode')?.value || 'none',
+        password_len: clampNum(Number(document.getElementById('inst-pwlen')?.value || 6), 4, 20),
       }),
     });
+    res.profile_id = profileId;
+    const resolvedTpl = resolvePrintTemplate(rawTplChoice, profileId);
+    res._selectedTplId = String(resolvedTpl.id);
+    res.template_id = resolvedTpl.id === BUILTIN_SIMPLE_TEMPLATE_ID ? null : Number(resolvedTpl.id);
     state.lastInstantBatch = res;
     document.getElementById('inst-result-title').textContent = `تم إصدار ${fmtNum(res.cards.length)} كرت فوري (${res.batch_code})`;
     document.getElementById('inst-cards-list').innerHTML = res.cards.map((c) => `
@@ -4950,8 +5475,13 @@ document.getElementById('inst-copy-wa-btn')?.addEventListener('click', () => {
 });
 
 document.getElementById('inst-print-btn')?.addEventListener('click', () => {
-  if (!state.lastInstantBatch?.cards?.length) return;
-  openPrintPreview(state.lastInstantBatch, 'template');
+  const b = state.lastInstantBatch;
+  if (!b?.cards?.length) return;
+  const rawTplChoice = document.getElementById('inst-tpl')?.value || '__auto__';
+  const resolvedTpl = resolvePrintTemplate(rawTplChoice, b.profile_id);
+  b._selectedTplId = String(resolvedTpl.id);
+  b.template_id = resolvedTpl.id === BUILTIN_SIMPLE_TEMPLATE_ID ? null : Number(resolvedTpl.id);
+  openPrintPreview(b, 'template');
 });
 
 document.getElementById('maint-run-now-btn')?.addEventListener('click', async () => {

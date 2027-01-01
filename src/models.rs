@@ -688,6 +688,13 @@ pub struct SystemSettings {
     pub telegram_backup_include_assets: bool,
     pub telegram_last_daily_report_date: String,
     pub last_auto_maintenance_date: String,
+    pub telegram_report_all_sectors: bool,
+    pub telegram_report_include_pos: bool,
+    pub instant_default_charset: String,
+    pub instant_default_len: i64,
+    pub instant_default_pw_mode: String,
+    pub instant_default_pw_len: i64,
+    pub instant_default_template: String,
 }
 
 impl Default for SystemSettings {
@@ -741,6 +748,13 @@ impl Default for SystemSettings {
             telegram_backup_include_assets: false,
             telegram_last_daily_report_date: String::new(),
             last_auto_maintenance_date: String::new(),
+            telegram_report_all_sectors: false,
+            telegram_report_include_pos: false,
+            instant_default_charset: "digits".to_string(),
+            instant_default_len: 8,
+            instant_default_pw_mode: "none".to_string(),
+            instant_default_pw_len: 6,
+            instant_default_template: String::new(),
         }
     }
 }
@@ -848,6 +862,23 @@ impl SystemSettings {
         }
         if let Some(v) = map.get("last_auto_maintenance_date") {
             s.last_auto_maintenance_date = v.trim().to_string();
+        }
+        s.telegram_report_all_sectors = b("telegram_report_all_sectors", s.telegram_report_all_sectors);
+        s.telegram_report_include_pos = b("telegram_report_include_pos", s.telegram_report_include_pos);
+        if let Some(v) = map.get("instant_default_charset") {
+            if matches!(v.trim(), "digits" | "upper" | "lower" | "mixed") {
+                s.instant_default_charset = v.trim().to_string();
+            }
+        }
+        s.instant_default_len = i("instant_default_len", s.instant_default_len).clamp(4, 20);
+        if let Some(v) = map.get("instant_default_pw_mode") {
+            if matches!(v.trim(), "none" | "same" | "random") {
+                s.instant_default_pw_mode = v.trim().to_string();
+            }
+        }
+        s.instant_default_pw_len = i("instant_default_pw_len", s.instant_default_pw_len).clamp(4, 20);
+        if let Some(v) = map.get("instant_default_template") {
+            s.instant_default_template = v.trim().to_string();
         }
         s
     }
@@ -1364,12 +1395,21 @@ pub struct DailySectorSummaryRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct DailyPosSummaryRow {
+    pub pos_name: String,
+    pub active_today: i64,
+    pub remaining_unused: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct DailyTelegramSummary {
     pub stat_date: String,
     pub currency: String,
     pub total_activations: i64,
     pub total_revenue: f64,
     pub total_sector_bytes: i64,
+    pub show_all_sectors: bool,
     pub profile_breakdown: Vec<DailyProfileSummaryRow>,
     pub top_sectors: Vec<DailySectorSummaryRow>,
+    pub pos_breakdown: Vec<DailyPosSummaryRow>,
 }

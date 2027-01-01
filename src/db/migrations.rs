@@ -29,6 +29,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "006_commercial_polish.sql",
         include_str!("../../migrations/006_commercial_polish.sql"),
     ),
+    (
+        7,
+        "007_studio_instant_tg_flex.sql",
+        include_str!("../../migrations/007_studio_instant_tg_flex.sql"),
+    ),
 ];
 
 /// Apply pending embedded SQL migrations inside transactions.

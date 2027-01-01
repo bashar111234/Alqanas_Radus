@@ -1065,6 +1065,8 @@ pub struct InstantVouchersReq {
     pub username_len: Option<usize>,
     pub charset: Option<String>,
     pub password_mode: Option<String>,
+    pub password_len: Option<usize>,
+    pub password_charset: Option<String>,
 }
 
 pub async fn create_instant_vouchers(
@@ -1099,9 +1101,12 @@ pub async fn create_instant_vouchers(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| Some("إصدار فوري".to_string()));
-    let uname_len = req.username_len.unwrap_or(8).clamp(4, 24);
-    let charset = CodeCharset::from_str(req.charset.as_deref().unwrap_or("upper"));
+    let uname_len = req.username_len.unwrap_or(8).clamp(4, 20);
+    let raw_charset = req.charset.as_deref().unwrap_or("digits");
+    let charset = CodeCharset::from_str(raw_charset);
     let pw_mode = req.password_mode.as_deref().unwrap_or("none");
+    let pw_len = req.password_len.unwrap_or(6).clamp(4, 20);
+    let pw_charset = CodeCharset::from_str(req.password_charset.as_deref().unwrap_or(raw_charset));
 
     let date_tag = date_str_in_tz(now, &cfg.timezone).replace('-', "");
     let suf = security::generate_code(4, CodeCharset::UpperAlnum);
@@ -1126,7 +1131,7 @@ pub async fn create_instant_vouchers(
             }
             let password = match pw_mode {
                 "same" => Some(username.clone()),
-                "random" => Some(security::generate_code(6, charset)),
+                "random" => Some(security::generate_code(pw_len, pw_charset)),
                 _ => None,
             };
             created = Some(NewVoucherInsert {
@@ -1871,6 +1876,13 @@ pub async fn update_settings(
         "telegram_daily_report_enabled",
         "telegram_daily_report_time",
         "telegram_backup_include_assets",
+        "telegram_report_all_sectors",
+        "telegram_report_include_pos",
+        "instant_default_charset",
+        "instant_default_len",
+        "instant_default_pw_mode",
+        "instant_default_pw_len",
+        "instant_default_template",
     ];
 
     let mut pairs = Vec::new();

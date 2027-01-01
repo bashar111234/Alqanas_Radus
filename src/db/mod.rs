@@ -7,13 +7,14 @@ use crate::importer::{
 use crate::models::{
     ActiveSession, AdminUser, AdminUserView, AuditLogItem, AuthLogFlushItem, AuthLogView,
     BatchPrintLogItem, BatchPrintResponse, BatchSummary, CardTemplate, CleanupFilter,
-    CleanupPreviewResponse, DailyProfileSummaryRow, DailySectorSummaryRow, DailyTelegramSummary,
-    DashboardStats, ExportVoucherSpec, ExtendedVoucherInfo, FinancialLedgerEntry,
-    HistoricalSessionInsert, ImportOptions, MaintenanceRunReport, MaintenanceStatus, NasClient,
-    NewVoucherInsert, PosPoint, PrintVoucherCard, Profile, ProfileUmExtras, ProfileView, Promotion,
-    QueuedProfileItem, Sector, SessionHistoryFilter, SessionHistoryResponse, SessionHistoryRow,
-    SessionHistoryTotals, SettlementResult, SmartAlertItem, SystemSettings, VoucherDetailResponse,
-    VoucherListItem, VoucherLookupRow, VoucherSessionHistoryItem, VoucherUmExtras,
+    CleanupPreviewResponse, DailyPosSummaryRow, DailyProfileSummaryRow, DailySectorSummaryRow,
+    DailyTelegramSummary, DashboardStats, ExportVoucherSpec, ExtendedVoucherInfo,
+    FinancialLedgerEntry, HistoricalSessionInsert, ImportOptions, MaintenanceRunReport,
+    MaintenanceStatus, NasClient, NewVoucherInsert, PosPoint, PrintVoucherCard, Profile,
+    ProfileUmExtras, ProfileView, Promotion, QueuedProfileItem, Sector, SessionHistoryFilter,
+    SessionHistoryResponse, SessionHistoryRow, SessionHistoryTotals, SettlementResult,
+    SmartAlertItem, SystemSettings, VoucherDetailResponse, VoucherListItem, VoucherLookupRow,
+    VoucherSessionHistoryItem, VoucherUmExtras,
 };
 use crate::time_guard::date_str_in_tz;
 use anyhow::{anyhow, Context, Result};
@@ -1167,7 +1168,13 @@ impl DbHandle {
             .await
     }
 
-    pub async fn get_daily_telegram_summary(&self, stat_date: String, currency: String) -> Result<DailyTelegramSummary> {
+    pub async fn get_daily_telegram_summary(
+        &self,
+        stat_date: String,
+        currency: String,
+        include_all_sectors: bool,
+        include_pos: bool,
+    ) -> Result<DailyTelegramSummary> {
         self.read_pool
             .run(move |conn| {
                 let (total_activations, total_revenue): (i64, f64) = conn
@@ -1199,14 +1206,16 @@ impl DbHandle {
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
 
-                let mut s_stmt = conn.prepare(
+                let sector_limit_clause = if include_all_sectors { "" } else { " LIMIT 10" };
+                let sec_sql = format!(
                     "SELECT s.name, COALESCE(ds.sessions_count, 0), COALESCE(ds.bytes_in + ds.bytes_out, 0)
                      FROM daily_sector_stats ds
                      JOIN sectors s ON s.id = ds.sector_id
                      WHERE ds.stat_date = ?1
-                     ORDER BY (ds.bytes_in + ds.bytes_out) DESC
-                     LIMIT 10",
-                )?;
+                       AND (ds.sessions_count > 0 OR (ds.bytes_in + ds.bytes_out) > 0)
+                     ORDER BY (ds.bytes_in + ds.bytes_out) DESC, ds.sessions_count DESC{sector_limit_clause}"
+                );
+                let mut s_stmt = conn.prepare(&sec_sql)?;
                 let top_sectors = s_stmt
                     .query_map(params![stat_date], |r| {
                         Ok(DailySectorSummaryRow {
@@ -1225,14 +1234,51 @@ impl DbHandle {
                     )
                     .unwrap_or(0);
 
+                let pos_breakdown = if include_pos {
+                    let mut pos_stmt = conn.prepare(
+                        "SELECT r.name,
+                                COALESCE(d.act_cnt, 0) AS act_today,
+                                COALESCE(u.unused_cnt, 0) AS rem_unused
+                         FROM resellers r
+                         LEFT JOIN (
+                             SELECT reseller_id, SUM(activated_count) AS act_cnt
+                             FROM daily_stats
+                             WHERE stat_date = ?1 AND reseller_id > 0
+                             GROUP BY reseller_id
+                         ) d ON d.reseller_id = r.id
+                         LEFT JOIN (
+                             SELECT reseller_id, COUNT(*) AS unused_cnt
+                             FROM vouchers
+                             WHERE status = 'unused' AND reseller_id IS NOT NULL
+                             GROUP BY reseller_id
+                         ) u ON u.reseller_id = r.id
+                         WHERE r.is_active = 1 OR COALESCE(d.act_cnt, 0) > 0 OR COALESCE(u.unused_cnt, 0) > 0
+                         ORDER BY act_today DESC, rem_unused DESC, r.name ASC",
+                    )?;
+                    let rows = pos_stmt
+                        .query_map(params![stat_date], |r| {
+                            Ok(DailyPosSummaryRow {
+                                pos_name: r.get(0)?,
+                                active_today: r.get(1)?,
+                                remaining_unused: r.get(2)?,
+                            })
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    rows
+                } else {
+                    Vec::new()
+                };
+
                 Ok(DailyTelegramSummary {
                     stat_date,
                     currency,
                     total_activations,
                     total_revenue,
                     total_sector_bytes,
+                    show_all_sectors: include_all_sectors,
                     profile_breakdown,
                     top_sectors,
+                    pos_breakdown,
                 })
             })
             .await

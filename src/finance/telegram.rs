@@ -19,34 +19,84 @@ fn ensure_configured(cfg: &SystemSettings) -> Result<()> {
     Ok(())
 }
 
-/// Send a plain/HTML message via Telegram Bot API (invoking system curl to avoid binary bloat on KT-9200).
+fn split_telegram_chunks(text: &str, max_chars: usize) -> Vec<String> {
+    if text.chars().count() <= max_chars {
+        return vec![text.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut cur = String::new();
+    let mut cur_len = 0usize;
+    for line in text.split_inclusive('\n') {
+        let line_len = line.chars().count();
+        if line_len > max_chars {
+            if !cur.is_empty() {
+                chunks.push(cur.trim_end_matches('\n').to_string());
+                cur.clear();
+                cur_len = 0;
+            }
+            let mut sub = String::new();
+            let mut sub_len = 0usize;
+            for ch in line.chars() {
+                if sub_len >= max_chars {
+                    chunks.push(sub.clone());
+                    sub.clear();
+                    sub_len = 0;
+                }
+                sub.push(ch);
+                sub_len += 1;
+            }
+            if !sub.is_empty() {
+                cur = sub;
+                cur_len = sub_len;
+            }
+            continue;
+        }
+        if cur_len + line_len > max_chars && !cur.is_empty() {
+            chunks.push(cur.trim_end_matches('\n').to_string());
+            cur.clear();
+            cur_len = 0;
+        }
+        cur.push_str(line);
+        cur_len += line_len;
+    }
+    if !cur.is_empty() {
+        chunks.push(cur.trim_end_matches('\n').to_string());
+    }
+    chunks
+}
+
+/// Send a plain/HTML message via Telegram Bot API, automatically splitting messages over 3900 chars.
 pub async fn send_message(cfg: &SystemSettings, text: &str) -> Result<()> {
     ensure_configured(cfg)?;
     let base = cfg.telegram_api_base.trim_end_matches('/');
     let url = format!("{base}/bot{}/sendMessage", cfg.telegram_bot_token.trim());
-    let body = serde_json::json!({
-        "chat_id": cfg.telegram_chat_id.trim(),
-        "text": text,
-    })
-    .to_string();
+    let chunks = split_telegram_chunks(text, 3900);
 
-    let out = Command::new("curl")
-        .arg("-sS")
-        .arg("-f")
-        .arg("--max-time")
-        .arg("12")
-        .arg("-H")
-        .arg("Content-Type: application/json")
-        .arg("-d")
-        .arg(&body)
-        .arg(&url)
-        .output()
-        .await
-        .context("تعذر تشغيل curl لإرسال إشعار Telegram")?;
+    for chunk in chunks {
+        let body = serde_json::json!({
+            "chat_id": cfg.telegram_chat_id.trim(),
+            "text": chunk,
+        })
+        .to_string();
 
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(anyhow!("فشل إرسال رسالة Telegram: {stderr}"));
+        let out = Command::new("curl")
+            .arg("-sS")
+            .arg("-f")
+            .arg("--max-time")
+            .arg("12")
+            .arg("-H")
+            .arg("Content-Type: application/json")
+            .arg("-d")
+            .arg(&body)
+            .arg(&url)
+            .output()
+            .await
+            .context("تعذر تشغيل curl لإرسال إشعار Telegram")?;
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(anyhow!("فشل إرسال رسالة Telegram: {stderr}"));
+        }
     }
     Ok(())
 }
@@ -169,7 +219,12 @@ pub async fn build_daily_report_text(state: &AppState, stat_date: &str) -> Resul
     let cfg = state.settings_snapshot();
     let summary = state
         .db
-        .get_daily_telegram_summary(stat_date.to_string(), cfg.default_currency.clone())
+        .get_daily_telegram_summary(
+            stat_date.to_string(),
+            cfg.default_currency.clone(),
+            cfg.telegram_report_all_sectors,
+            cfg.telegram_report_include_pos,
+        )
         .await?;
 
     let mut lines = Vec::new();
@@ -199,10 +254,19 @@ pub async fn build_daily_report_text(state: &AppState, stat_date: &str) -> Resul
     }
 
     lines.push(String::new());
-    lines.push(format!(
-        "3) ملخص استهلاك الأكسسات/القطاعات اليوم (إجمالي البيانات: {}):",
-        fmt_gb(summary.total_sector_bytes)
-    ));
+    let sec_title = if summary.show_all_sectors {
+        format!(
+            "3) استهلاك كافة الأكسسات/القطاعات اليوم ({} أكسس | إجمالي البيانات: {}):",
+            summary.top_sectors.len(),
+            fmt_gb(summary.total_sector_bytes)
+        )
+    } else {
+        format!(
+            "3) ملخص استهلاك الأكسسات/القطاعات اليوم (أعلى 10 | إجمالي البيانات: {}):",
+            fmt_gb(summary.total_sector_bytes)
+        )
+    };
+    lines.push(sec_title);
     if summary.top_sectors.is_empty() {
         lines.push("   • لا يوجد استهلاك مسجّل للأكسسات اليوم".to_string());
     } else {
@@ -214,6 +278,21 @@ pub async fn build_daily_report_text(state: &AppState, stat_date: &str) -> Resul
                 fmt_gb(s.total_bytes),
                 s.sessions_count
             ));
+        }
+    }
+
+    if cfg.telegram_report_include_pos {
+        lines.push(String::new());
+        lines.push("4) ملخص البقالات (نقاط البيع — تفعيلات اليوم والمخزون المتبقي):".to_string());
+        if summary.pos_breakdown.is_empty() {
+            lines.push("   • لا توجد نقاط بيع مسجلة".to_string());
+        } else {
+            for pos in &summary.pos_breakdown {
+                lines.push(format!(
+                    "   • {}: مُفعّل اليوم {} | متبقي بالمخزون {}",
+                    pos.pos_name, pos.active_today, pos.remaining_unused
+                ));
+            }
         }
     }
 
@@ -240,4 +319,35 @@ pub async fn send_daily_report(state: &AppState) -> Result<String> {
         w.telegram_last_daily_report_date = today.clone();
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_telegram_chunks;
+
+    #[test]
+    fn chunker_splits_cleanly_on_lines_under_limit() {
+        let line = "   • قطاع رقم 123: 4.50 GB (12 جلسة)\n";
+        let big = line.repeat(260); // > 9000 chars
+        assert!(big.chars().count() > 8000);
+        let chunks = split_telegram_chunks(&big, 3900);
+        assert!(chunks.len() >= 3);
+        for c in &chunks {
+            assert!(c.chars().count() <= 3900);
+            assert!(!c.is_empty());
+        }
+        let rejoined = chunks.join("\n") + "\n";
+        assert_eq!(rejoined, big);
+    }
+
+    #[test]
+    fn chunker_splits_oversized_single_line_safely() {
+        let single = "A".repeat(8200);
+        let chunks = split_telegram_chunks(&single, 3900);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].chars().count(), 3900);
+        assert_eq!(chunks[1].chars().count(), 3900);
+        assert_eq!(chunks[2].chars().count(), 400);
+        assert_eq!(chunks.concat(), single);
+    }
 }

@@ -606,6 +606,7 @@
 
               <div class="studio-bar-group">
                 <label class="studio-chk"><input id="st-sample-toggle" type="checkbox" checked><span>بيانات تجريبية</span></label>
+                <label class="studio-chk"><input id="st-live-toggle" type="checkbox"><span>أرقام حية</span></label>
                 <label class="studio-chk"><input id="st-grid-toggle" type="checkbox" checked><span>الشبكة</span></label>
                 <label class="studio-chk"><input id="st-snap-toggle" type="checkbox" checked><span>Snap</span></label>
                 <div class="zoom-pill">
@@ -616,14 +617,22 @@
               </div>
 
               <div class="studio-bar-group">
-                <button id="tpl-test-print-btn" type="button" class="btn btn-secondary btn-sm">معاينة وطباعة صفحة A4 تجريبية</button>
+                <button id="tpl-test-print-btn" type="button" class="btn btn-secondary btn-sm">معاينة الطباعة / PDF</button>
                 <span id="tpl-dirty-badge" class="badge badge-warn" style="display:none;">تغييرات غير محفوظة</span>
                 <button id="tpl-save-btn" type="submit" class="btn btn-primary btn-sm">حفظ القالب</button>
               </div>
             </div>
 
-            <!-- مساحة العمل: اللوحة التفاعلية + لوح الخصائص 320px -->
+            <!-- مساحة العمل: قائمة العناصر السريعة + اللوحة التفاعلية + لوح الخصائص -->
             <div class="studio-workspace">
+              <aside class="studio-quick-elements" aria-label="عناصر الكرت السريعة">
+                <div class="qe-head">
+                  <strong>عناصر الكرت</strong>
+                  <button id="qe-more-btn" type="button" class="btn btn-secondary btn-sm" title="كل العناصر والنصوص الحرة">+ المزيد</button>
+                </div>
+                <div id="studio-quick-list" class="qe-list"></div>
+              </aside>
+
               <div class="studio-canvas-pane">
                 <div class="studio-viewport">
                   <div class="studio-ruler-wrap">
@@ -687,7 +696,7 @@
                           <label class="check-row"><input id="el-show-label" type="checkbox"><span>إظهار العنوان</span></label>
                           <label class="check-row"><input id="el-show-unit-link" type="checkbox"><span>عرض الوحدة</span></label>
                         </div>
-                        <div class="form-grid" style="grid-template-columns:1fr 72px;gap:8px;margin-bottom:8px;">
+                        <div class="form-grid" style="grid-template-columns:1fr 76px;gap:8px;margin-bottom:8px;">
                           <div class="field">
                             <label for="el-font">الخط</label>
                             <select id="el-font">
@@ -697,6 +706,19 @@
                             </select>
                           </div>
                           <div class="field"><label for="el-size">الحجم</label><input id="el-size" type="number" min="6" max="36"></div>
+                          <div class="field">
+                            <label for="el-weight">سُمك الخط</label>
+                            <select id="el-weight">
+                              <option value="300">300 (خفيف)</option>
+                              <option value="400">400 (عادي)</option>
+                              <option value="500">500 (متوسط)</option>
+                              <option value="600">600 (شبه غامق)</option>
+                              <option value="700">700 (غامق)</option>
+                              <option value="800">800 (عريض)</option>
+                              <option value="900">900 (أسود)</option>
+                            </select>
+                          </div>
+                          <div class="field"><label for="el-letter-spacing">تباعد الحروف</label><input id="el-letter-spacing" type="number" step="0.2" min="-2" max="15" value="0"></div>
                         </div>
                         <div class="toolbar-group" style="justify-content:space-between;margin-bottom:12px;">
                           <div class="toolbar-group">
@@ -809,6 +831,11 @@
 
                   <!-- Tab 3: الصفحة -->
                   <div id="ins-pane-page" class="ins-pane">
+                    <div id="st-a4-badge" class="studio-a4-badge">18 كرتاً في صفحة A4 (3 × 6)</div>
+                    <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+                      <div class="field"><label for="tpl-a4-cols">عدد الأعمدة (A4)</label><input id="tpl-a4-cols" type="number" min="1" max="10" value="3"></div>
+                      <div class="field"><label for="tpl-a4-rows">عدد الصفوف (A4)</label><input id="tpl-a4-rows" type="number" min="1" max="20" value="6"></div>
+                    </div>
                     <div id="tpl-a4-metrics" class="studio-metrics-pill" style="margin-bottom:10px;"></div>
                     <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
                       <div class="field"><label for="tpl-margin-top">هامش الورقة علوي (mm)</label><input id="tpl-margin-top" type="number" step="0.5" min="2" max="25" value="8"></div>
@@ -1909,6 +1936,8 @@
                         <label class="check-row"><input id="s-tg-backup-daily" type="checkbox"><span>نسخ يومي مضغوط</span></label>
                         <label class="check-row"><input id="s-tg-backup-assets" type="checkbox"><span>تضمين صور القوالب بالنسخة</span></label>
                         <label class="check-row"><input id="s-tg-daily-report" type="checkbox"><span>تفعيل التقرير اليومي المختصر</span></label>
+                        <label class="check-row"><input id="s-tg-report-all-sectors" type="checkbox"><span>عرض كافة الأكسسات النشطة اليوم (بدون حد 10)</span></label>
+                        <label class="check-row"><input id="s-tg-report-include-pos" type="checkbox"><span>تضمين قسم البقالات / نقاط البيع (المفعّل + المخزون)</span></label>
                         <label class="check-row"><input id="s-tg-outage" type="checkbox"><span>تنبيه السقوط الجماعي</span></label>
                         <label class="check-row"><input id="s-tg-smart" type="checkbox"><span>إرسال التنبيهات الذكية</span></label>
                       </div>
@@ -2047,7 +2076,7 @@
             <option value="single">كرت واحد</option>
           </select>
           <button id="pm-fast-chunk-btn" type="button" class="btn btn-secondary btn-sm">طباعة ضخمة مجزأة</button>
-          <button id="pm-print-btn" type="button" class="btn btn-primary btn-sm">طباعة / PDF</button>
+          <button id="pm-print-btn" type="button" class="btn btn-primary btn-sm">طباعة / حفظ كملف PDF</button>
           <button id="pm-close-btn" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
         </div>
       </div>
@@ -2250,16 +2279,41 @@
 
   <!-- نافذة إصدار كرت فوري سريع -->
   <div id="instant-voucher-modal" class="modal-backdrop">
-    <div class="modal-dialog" style="max-width:560px;">
+    <div class="modal-dialog" style="max-width:620px;">
       <div class="modal-head"><strong>⚡ إصدار كرت فوري سريع</strong><button id="inst-close" type="button" class="btn btn-secondary btn-sm">إغلاق</button></div>
       <div class="modal-body">
         <form id="inst-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
-          <div class="field" style="grid-column:1 / -1;"><label for="inst-profile">الباقة *</label><select id="inst-profile" required></select></div>
+          <div class="field"><label for="inst-profile">الباقة *</label><select id="inst-profile" required></select></div>
           <div class="field"><label for="inst-qty">العدد (1 إلى 50)</label><input id="inst-qty" type="number" min="1" max="50" value="1"></div>
+          <div class="field">
+            <label for="inst-charset">نوع الرمز</label>
+            <select id="inst-charset">
+              <option value="digits">أرقام فقط (digits)</option>
+              <option value="upper">أرقام وحروف كبيرة (upper)</option>
+              <option value="lower">أرقام وحروف صغيرة (lower)</option>
+              <option value="mixed">مختلط (mixed)</option>
+            </select>
+          </div>
+          <div class="field"><label for="inst-ulen">طول الكرت (4 إلى 20)</label><input id="inst-ulen" type="number" min="4" max="20" value="8"></div>
+          <div class="field">
+            <label for="inst-pwmode">نمط كلمة المرور</label>
+            <select id="inst-pwmode">
+              <option value="none">اسم مستخدم فقط — بدون كلمة مرور</option>
+              <option value="same">نفس اسم المستخدم</option>
+              <option value="random">كلمة مرور عشوائية</option>
+            </select>
+          </div>
+          <div class="field"><label for="inst-pwlen">طول كلمة المرور</label><input id="inst-pwlen" type="number" min="4" max="20" value="6"></div>
           <div class="field"><label for="inst-reseller">نقطة البيع (اختياري)</label><select id="inst-reseller"></select></div>
+          <div class="field"><label for="inst-tpl">قالب الطباعة الفورية</label><select id="inst-tpl"></select></div>
           <div class="field"><label for="inst-prefix">بادئة اختيارية</label><input id="inst-prefix" type="text" class="mono" placeholder="اختياري..."></div>
           <div class="field"><label for="inst-note">ملاحظة</label><input id="inst-note" type="text" placeholder="إصدار فوري"></div>
-          <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">إنشاء الكروت فوراً</button></div>
+          <div class="field" style="grid-column:1 / -1;">
+            <div class="toolbar-group" style="justify-content:space-between;">
+              <button type="submit" class="btn btn-primary">إنشاء الكروت فوراً</button>
+              <button id="inst-save-defaults-btn" type="button" class="btn btn-secondary btn-sm">حفظ كإعداد افتراضي للطباعة الفورية</button>
+            </div>
+          </div>
         </form>
         <div id="inst-result-wrap" style="display:none;margin-top:16px;">
           <div class="toolbar-group" style="justify-content:space-between;margin-bottom:10px;">

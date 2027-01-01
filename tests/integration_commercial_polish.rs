@@ -998,3 +998,415 @@ async fn backup_with_assets_tar_gz_and_hot_restore_with_integrity_check() {
     let _ = stx.send(true);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn instant_vouchers_charset_lengths_and_defaults_persist() {
+    let (http_addr, _auth_addr, _acct_addr, state, cookie, dir, stx) =
+        spawn_full_server("instant_opts").await;
+    let now = chrono::Utc::now().timestamp();
+
+    let prof = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateProfile {
+            input: ProfileInput {
+                name: "InstantOptProf".into(),
+                mikrotik_group: "g_inst_opt".into(),
+                price: 200.0,
+                printed_price: 200.0,
+                validity_sec: 86400,
+                uptime_limit_sec: 3600,
+                ..Default::default()
+            },
+            now,
+            reply,
+        })
+        .await
+        .unwrap();
+    state.profiles_by_id.insert(prof.id, prof.clone());
+
+    // 1) Digits-only, len 8, password_mode=none
+    let body1 = serde_json::json!({
+        "profile_id": prof.id,
+        "quantity": 3,
+        "charset": "digits",
+        "username_len": 8,
+        "password_mode": "none"
+    })
+    .to_string();
+    let (st1, resp1, _) = http_req(
+        http_addr,
+        "POST",
+        "/api/vouchers/instant",
+        Some(&cookie),
+        Some(body1.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(st1, 200, "instant digits failed: {resp1}");
+    let v1: serde_json::Value = serde_json::from_str(&resp1).unwrap();
+    let cards1 = v1["cards"].as_array().unwrap();
+    assert_eq!(cards1.len(), 3);
+    for c in cards1 {
+        let u = c["username"].as_str().unwrap();
+        assert_eq!(u.len(), 8);
+        assert!(u.chars().all(|ch| ch.is_ascii_digit()), "expected digits only: {u}");
+        assert!(c["password"].is_null());
+    }
+
+    // 2) Mixed alnum, len 10, random password_len 7
+    let body2 = serde_json::json!({
+        "profile_id": prof.id,
+        "quantity": 2,
+        "charset": "mixed",
+        "username_len": 10,
+        "password_mode": "random",
+        "password_len": 7
+    })
+    .to_string();
+    let (st2, resp2, _) = http_req(
+        http_addr,
+        "POST",
+        "/api/vouchers/instant",
+        Some(&cookie),
+        Some(body2.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(st2, 200, "instant mixed failed: {resp2}");
+    let v2: serde_json::Value = serde_json::from_str(&resp2).unwrap();
+    let cards2 = v2["cards"].as_array().unwrap();
+    assert_eq!(cards2.len(), 2);
+    for c in cards2 {
+        let u = c["username"].as_str().unwrap();
+        let p = c["password"].as_str().unwrap();
+        assert_eq!(u.len(), 10);
+        assert_eq!(p.len(), 7);
+        assert!(u.chars().all(|ch| ch.is_ascii_alphanumeric()));
+        assert!(p.chars().all(|ch| ch.is_ascii_alphanumeric()));
+    }
+
+    // 3) Settings persistence for instant defaults & Telegram report flags
+    let cfg_body = serde_json::json!({
+        "instant_default_charset": "mixed",
+        "instant_default_len": 9,
+        "instant_default_pw_mode": "random",
+        "instant_default_pw_len": 7,
+        "instant_default_template": "__simple__",
+        "telegram_report_all_sectors": true,
+        "telegram_report_include_pos": true
+    })
+    .to_string();
+    let (st_put, put_res, _) = http_req(
+        http_addr,
+        "PUT",
+        "/api/settings",
+        Some(&cookie),
+        Some(cfg_body.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(st_put, 200, "put settings failed: {put_res}");
+    let (st_get, get_res, _) = http_req(http_addr, "GET", "/api/settings", Some(&cookie), None, None).await;
+    assert_eq!(st_get, 200);
+    let sg: serde_json::Value = serde_json::from_str(&get_res).unwrap();
+    assert_eq!(sg["instant_default_charset"], "mixed");
+    assert_eq!(sg["instant_default_len"], 9);
+    assert_eq!(sg["instant_default_pw_mode"], "random");
+    assert_eq!(sg["instant_default_pw_len"], 7);
+    assert_eq!(sg["instant_default_template"], "__simple__");
+    assert_eq!(sg["telegram_report_all_sectors"], true);
+    assert_eq!(sg["telegram_report_include_pos"], true);
+
+    let _ = stx.send(true);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn telegram_daily_report_all_sectors_pos_and_chunking() {
+    let (http_addr, _auth_addr, _acct_addr, state, cookie, dir, stx) =
+        spawn_full_server("tg_flex").await;
+    let now = chrono::Utc::now().timestamp();
+    let today = date_str_in_tz(now, "Asia/Aden");
+
+    let prof = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateProfile {
+            input: ProfileInput {
+                name: "TgProf".into(),
+                mikrotik_group: "g_tg".into(),
+                price: 150.0,
+                printed_price: 150.0,
+                validity_sec: 86400,
+                uptime_limit_sec: 3600,
+                ..Default::default()
+            },
+            now,
+            reply,
+        })
+        .await
+        .unwrap();
+
+    // Create 2 POS resellers
+    let (_, b_pos1, _) = http_req(
+        http_addr,
+        "POST",
+        "/api/pos",
+        Some(&cookie),
+        Some(r#"{"name":"بقالة الأمل"}"#.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    let pos1_id = serde_json::from_str::<serde_json::Value>(&b_pos1).unwrap()["id"].as_i64().unwrap();
+
+    let (_, b_pos2, _) = http_req(
+        http_addr,
+        "POST",
+        "/api/pos",
+        Some(&cookie),
+        Some(r#"{"name":"سوبرماركت النور"}"#.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    let pos2_id = serde_json::from_str::<serde_json::Value>(&b_pos2).unwrap()["id"].as_i64().unwrap();
+
+    // Create vouchers for POS 1 (5 cards, activate 2 today -> 3 unused left) and POS 2 (5 unused cards)
+    state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateBatchAndVouchers {
+            batch_code: "B-POS1".into(),
+            profile_id: prof.id,
+            reseller_id: Some(pos1_id),
+            prefix: None,
+            suffix: None,
+            note: None,
+            promo_id: None,
+            append_batch_id: None,
+            unit_price: 150.0,
+            template_id: None,
+            printed_by: Some(1),
+            vouchers: (1..=5)
+                .map(|i| NewVoucherInsert {
+                    username: format!("POS1_{i}"),
+                    username_norm: format!("pos1_{i}"),
+                    ..Default::default()
+                })
+                .collect(),
+            now,
+            reply,
+        })
+        .await
+        .unwrap();
+    state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateBatchAndVouchers {
+            batch_code: "B-POS2".into(),
+            profile_id: prof.id,
+            reseller_id: Some(pos2_id),
+            prefix: None,
+            suffix: None,
+            note: None,
+            promo_id: None,
+            append_batch_id: None,
+            unit_price: 150.0,
+            template_id: None,
+            printed_by: Some(1),
+            vouchers: (1..=5)
+                .map(|i| NewVoucherInsert {
+                    username: format!("POS2_{i}"),
+                    username_norm: format!("pos2_{i}"),
+                    ..Default::default()
+                })
+                .collect(),
+            now,
+            reply,
+        })
+        .await
+        .unwrap();
+
+    for i in 1..=2 {
+        let v = state
+            .db
+            .lookup_voucher_for_auth(format!("POS1_{i}"), format!("pos1_{i}"), false)
+            .await
+            .unwrap()
+            .unwrap();
+        state
+            .db
+            .send_write(|reply| DbWriteCmd::ActivateVoucher {
+                voucher_id: v.id,
+                first_login_at: now,
+                expires_at: Some(now + 86400),
+                locked_mac: None,
+                activation_sector_id: None,
+                stat_date: today.clone(),
+                profile_id: prof.id,
+                reseller_id: Some(pos1_id),
+                unit_price: 150.0,
+                reply,
+            })
+            .await
+            .unwrap();
+    }
+
+    // Create 14 distinct sectors & record session history today for all 14
+    let v_ref = state
+        .db
+        .lookup_voucher_for_auth("POS1_1".into(), "pos1_1".into(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    for idx in 1..=14i64 {
+        let sec = state
+            .db
+            .send_write(|reply| DbWriteCmd::CreateSector {
+                input: qanas_radius::db::SectorInput {
+                    name: format!("Sector-{idx:02}"),
+                    match_type: "nas_port_id".into(),
+                    match_value: format!("port-{idx:02}"),
+                    nas_id: Some(1),
+                    notes: None,
+                },
+                reply,
+            })
+            .await
+            .unwrap();
+        state
+            .db
+            .send_write(|reply| DbWriteCmd::StopSession {
+                cmd: StopSessionCmd {
+                    acct_session_id: format!("tg-sec-{idx}"),
+                    nas_id: 1,
+                    nas_ip: "127.0.0.1".into(),
+                    username: "POS1_1".into(),
+                    voucher_id: v_ref.id,
+                    sector_id: Some(sec.id),
+                    framed_ip: None,
+                    calling_station_id: Some(format!("AA:00:00:00:00:{idx:02}")),
+                    called_station_id: None,
+                    nas_port_id: Some(format!("port-{idx:02}")),
+                    started_at: now - 300,
+                    stopped_at: now,
+                    duration_sec: 300,
+                    bytes_in: 100_000,
+                    bytes_out: idx * 1_000_000,
+                    terminate_cause: "User-Request".into(),
+                    stat_date: today.clone(),
+                },
+                reply,
+            })
+            .await
+            .unwrap();
+    }
+
+    // Mode A: default flags (false/false) -> top 10 sectors only, no POS section
+    let txt_default = qanas_radius::finance::telegram::build_daily_report_text(&state, &today)
+        .await
+        .unwrap();
+    assert!(txt_default.contains("أعلى 10"));
+    assert!(txt_default.contains("Sector-14"));
+    assert!(!txt_default.contains("Sector-01:"));
+    assert!(!txt_default.contains("ملخص البقالات"));
+
+    // Mode B: all_sectors = true & include_pos = true
+    let cfg_body = serde_json::json!({
+        "telegram_report_all_sectors": true,
+        "telegram_report_include_pos": true
+    })
+    .to_string();
+    let (st_cfg, _, _) = http_req(
+        http_addr,
+        "PUT",
+        "/api/settings",
+        Some(&cookie),
+        Some(cfg_body.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(st_cfg, 200);
+
+    let txt_full = qanas_radius::finance::telegram::build_daily_report_text(&state, &today)
+        .await
+        .unwrap();
+    assert!(txt_full.contains("14 أكسس"));
+    for idx in 1..=14 {
+        assert!(
+            txt_full.contains(&format!("Sector-{idx:02}:")),
+            "missing Sector-{idx:02} in full report:\n{txt_full}"
+        );
+    }
+    assert!(txt_full.contains("ملخص البقالات"));
+    assert!(txt_full.contains("بقالة الأمل: مُفعّل اليوم 2 | متبقي بالمخزون 3"));
+    assert!(txt_full.contains("سوبرماركت النور: مُفعّل اليوم 0 | متبقي بالمخزون 5"));
+
+    // Verify send_message HTTP chunking (>3900 chars -> 3 HTTP POSTs to mock Telegram API)
+    let mock_tg = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = mock_tg.local_addr().unwrap();
+    let received_bodies = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+    let rec_clone = received_bodies.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = mock_tg.accept().await {
+            let rec = rec_clone.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = match sock.read(&mut tmp).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for l in hdr.lines() {
+                                if let Some((k, v)) = l.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        if buf.len() >= he + content_len {
+                            let body = String::from_utf8_lossy(&buf[he..he + content_len]).into_owned();
+                            rec.lock().await.push(body);
+                            break;
+                        }
+                    }
+                }
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}")
+                    .await;
+            });
+        }
+    });
+
+    let mut tg_cfg = state.settings_snapshot();
+    tg_cfg.telegram_enabled = true;
+    tg_cfg.telegram_bot_token = "12345:MOCKTOKEN".into();
+    tg_cfg.telegram_chat_id = "-100999".into();
+    tg_cfg.telegram_api_base = format!("http://{mock_addr}");
+    let huge_text = (1..=220)
+        .map(|i| format!("• سطر تقرير رقم {i:03}: إجمالي الحركة 12.34 GB وعدد الجلسات 55"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(huge_text.chars().count() > 8000);
+    qanas_radius::finance::telegram::send_message(&tg_cfg, &huge_text)
+        .await
+        .expect("chunked send_message to mock local server should succeed");
+
+    let posts = received_bodies.lock().await;
+    assert!(posts.len() >= 3, "expected >=3 chunks, got {}", posts.len());
+    for raw in posts.iter() {
+        let j: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let chunk_txt = j["text"].as_str().unwrap();
+        assert!(chunk_txt.chars().count() <= 3900);
+    }
+
+    let _ = stx.send(true);
+    let _ = std::fs::remove_dir_all(&dir);
+}

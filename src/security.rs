@@ -13,11 +13,13 @@ type HmacSha256 = Hmac<Sha256>;
 const CLEAR_ALNUM_UPPER: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const DIGITS_ONLY: &[u8] = b"0123456789";
 const CLEAR_ALNUM_LOWER: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyz";
+const CLEAR_ALNUM_MIXED: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodeCharset {
     UpperAlnum,
     LowerAlnum,
+    MixedAlnum,
     Digits,
 }
 
@@ -26,6 +28,7 @@ impl CodeCharset {
         match s {
             "digits" | "numeric" => Self::Digits,
             "lower" | "lower_alnum" => Self::LowerAlnum,
+            "mixed" | "mixed_alnum" => Self::MixedAlnum,
             _ => Self::UpperAlnum,
         }
     }
@@ -34,6 +37,7 @@ impl CodeCharset {
         match self {
             Self::UpperAlnum => CLEAR_ALNUM_UPPER,
             Self::LowerAlnum => CLEAR_ALNUM_LOWER,
+            Self::MixedAlnum => CLEAR_ALNUM_MIXED,
             Self::Digits => DIGITS_ONLY,
         }
     }
