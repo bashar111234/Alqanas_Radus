@@ -101,6 +101,8 @@ pub async fn handle_accounting_request(
                     nas_port_id.as_deref(),
                     framed_ip.as_deref(),
                 );
+                let dl_limit = v.effective_download_limit();
+                let ul_limit = v.effective_upload_limit();
                 let sess = ActiveSession {
                     acct_session_id: sess_id,
                     nas_id: nas.id,
@@ -121,6 +123,8 @@ pub async fn handle_accounting_request(
                     bytes_out: 0,
                     base_uptime_used_sec: v.uptime_used_sec,
                     base_bytes_used: v.bytes_in.saturating_add(v.bytes_out),
+                    base_bytes_in: v.bytes_in,
+                    base_bytes_out: v.bytes_out,
                     uptime_limit_sec: if v.profile.uptime_limit_sec > 0 {
                         v.profile.uptime_limit_sec.saturating_add(v.extra_uptime_sec)
                     } else {
@@ -131,6 +135,8 @@ pub async fn handle_accounting_request(
                     } else {
                         0
                     },
+                    download_limit_bytes: dl_limit,
+                    upload_limit_bytes: ul_limit,
                     expires_at: v.expires_at,
                 };
                 state.upsert_active_session(sess);
@@ -188,6 +194,8 @@ pub async fn handle_accounting_request(
                         framed_ip.as_deref(),
                     );
                     voucher_id_opt = Some(v.id);
+                    let dl_limit = v.effective_download_limit();
+                    let ul_limit = v.effective_upload_limit();
                     let sess = ActiveSession {
                         acct_session_id: sess_id,
                         nas_id: nas.id,
@@ -208,6 +216,8 @@ pub async fn handle_accounting_request(
                         bytes_out,
                         base_uptime_used_sec: v.uptime_used_sec,
                         base_bytes_used: v.bytes_in.saturating_add(v.bytes_out),
+                        base_bytes_in: v.bytes_in,
+                        base_bytes_out: v.bytes_out,
                         uptime_limit_sec: if v.profile.uptime_limit_sec > 0 {
                             v.profile.uptime_limit_sec.saturating_add(v.extra_uptime_sec)
                         } else {
@@ -218,6 +228,8 @@ pub async fn handle_accounting_request(
                         } else {
                             0
                         },
+                        download_limit_bytes: dl_limit,
+                        upload_limit_bytes: ul_limit,
                         expires_at: v.expires_at,
                     };
                     state.upsert_active_session(sess);
@@ -355,13 +367,14 @@ async fn check_multi_session_limits_and_pod(state: Arc<AppState>, voucher_id: i6
 
     let sample = &sessions[0];
     let total_live_time: i64 = sessions.iter().map(|s| s.session_time_sec).sum();
-    let total_live_bytes: i64 = sessions
-        .iter()
-        .map(|s| s.bytes_in.saturating_add(s.bytes_out))
-        .sum();
+    let total_live_in: i64 = sessions.iter().map(|s| s.bytes_in).sum();
+    let total_live_out: i64 = sessions.iter().map(|s| s.bytes_out).sum();
+    let total_live_bytes: i64 = total_live_in.saturating_add(total_live_out);
 
     let total_uptime = sample.base_uptime_used_sec.saturating_add(total_live_time);
     let total_bytes = sample.base_bytes_used.saturating_add(total_live_bytes);
+    let total_upload = sample.base_bytes_in.saturating_add(total_live_in);
+    let total_download = sample.base_bytes_out.saturating_add(total_live_out);
 
     let exceeded_status: Option<&'static str> = if sample
         .expires_at
@@ -372,6 +385,10 @@ async fn check_multi_session_limits_and_pod(state: Arc<AppState>, voucher_id: i6
     } else if sample.uptime_limit_sec > 0 && total_uptime >= sample.uptime_limit_sec {
         Some("expired_uptime")
     } else if sample.quota_limit_bytes > 0 && total_bytes >= sample.quota_limit_bytes {
+        Some("expired_quota")
+    } else if sample.download_limit_bytes > 0 && total_download >= sample.download_limit_bytes {
+        Some("expired_quota")
+    } else if sample.upload_limit_bytes > 0 && total_upload >= sample.upload_limit_bytes {
         Some("expired_quota")
     } else {
         None

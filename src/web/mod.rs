@@ -93,6 +93,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/vouchers/{id}/details", get(api::get_voucher_details))
         .route("/api/vouchers/{id}/extend", post(api::extend_voucher))
+        .route("/api/vouchers/{id}/reset-counters", post(api::reset_voucher_counters))
+        .route(
+            "/api/vouchers/{id}/queued-profiles",
+            get(api::list_queued_profiles).post(api::add_queued_profile),
+        )
+        .route(
+            "/api/vouchers/{id}/queued-profiles/{item_id}",
+            axum::routing::delete(api::delete_queued_profile),
+        )
         .route("/api/vouchers/{id}/disconnect", post(api::disconnect_voucher_sessions))
         .route("/api/vouchers/{id}/status", post(api::set_voucher_status))
         .route("/api/vouchers/{id}/unlock-mac", post(api::unlock_voucher_mac))
@@ -113,12 +122,28 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/maintenance/vacuum", post(api::run_vacuum))
         .route("/api/maintenance/backup", get(api::download_backup))
         .route("/api/import/scripts", get(api::import_export_scripts))
-        .route("/api/import/v6", post(api::import_um_v6))
-        .route("/api/import/v7/csv", post(api::import_um_v7_csv))
+        .route(
+            "/api/import/v6",
+            post(api::import_um_v6).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
+        .route(
+            "/api/import/v6/sqldb",
+            post(api::import_um_v6_sqldb).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
+        .route(
+            "/api/import/v7/csv",
+            post(api::import_um_v7_csv).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .route(
             "/api/import/v7/sqlite",
             post(api::import_um_v7_sqlite).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
         )
+        .route("/api/mikrotik/api/test", post(api::test_mikrotik_api))
+        .route("/api/import/mikrotik/api", post(api::import_mikrotik_api))
+        .route("/api/hotspot/profiles", post(api::list_hotspot_profiles_api))
+        .route("/api/hotspot/users/batch", post(api::create_hotspot_batch))
+        .route("/api/export/mikrotik/push", post(api::export_mikrotik_push))
+        .route("/api/export/mikrotik/rsc", get(api::export_mikrotik_rsc))
         .route(
             "/api/import/flexible/inspect",
             post(api::inspect_flexible_import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
@@ -128,6 +153,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(api::execute_flexible_import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .route("/api/sessions", get(api::list_active_sessions))
+        .route("/api/sessions/history", get(api::list_session_history_api))
+        .route("/api/sessions/history/export", get(api::export_session_history_csv))
         .route("/api/sessions/disconnect", post(api::disconnect_session))
         .route("/api/auth-logs", get(api::list_auth_logs))
         .route("/api/mikrotik-script", get(api::mikrotik_script))

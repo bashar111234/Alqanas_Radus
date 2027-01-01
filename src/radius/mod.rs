@@ -1,6 +1,7 @@
 pub mod acct;
 pub mod auth;
 pub mod coa;
+pub mod mschapv2;
 pub mod packet;
 pub mod watchdog;
 

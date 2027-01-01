@@ -173,6 +173,7 @@ async fn pos_settlement_is_idempotent_and_ledger_is_immutable() {
                 stock_warn_percent: 70,
                 stock_critical_percent: 95,
                 default_template_id: None,
+                ..Default::default()
             },
             now,
             reply,
@@ -357,7 +358,7 @@ async fn reports_all_six_tabs_and_filters_work() {
             shared_users: 1, kick_oldest_on_limit: false, lock_mac_on_first_login: false,
             custom_rate_limit: None, rate_down_kbps: 0, rate_up_kbps: 0, address_list: None, allowed_hours_json: None,
             time_window_enabled: false, stock_alert_enabled: false, stock_warn_percent: 70, stock_critical_percent: 95,
-            default_template_id: None,
+            default_template_id: None, ..Default::default()
         }, now, reply,
     }).await.unwrap();
 
@@ -445,7 +446,7 @@ async fn smart_analytics_detects_drop_growth_and_stock_alerts() {
             shared_users: 1, kick_oldest_on_limit: false, lock_mac_on_first_login: false,
             custom_rate_limit: None, rate_down_kbps: 0, rate_up_kbps: 0, address_list: None, allowed_hours_json: None,
             time_window_enabled: false, stock_alert_enabled: true, stock_warn_percent: 70, stock_critical_percent: 95,
-            default_template_id: None,
+            default_template_id: None, ..Default::default()
         }, now, reply,
     }).await.unwrap();
 
@@ -550,25 +551,25 @@ async fn rbac_permissions_enforce_role_and_reseller_isolation() {
     assert_eq!(list[0]["id"].as_i64(), Some(pos_a.id));
 
     let (st_b, _, _) = http_req(addr, "GET", &format!("/api/pos/{}/statement", pos_b.id), Some(&shop_cookie), None, None).await;
-    assert_eq!(st_b, 401);
+    assert_eq!(st_b, 403);
     let (st_u, _, _) = http_req(addr, "GET", "/api/users", Some(&shop_cookie), None, None).await;
-    assert_eq!(st_u, 401);
+    assert_eq!(st_u, 403);
     let (st_set, _, _) = http_req(addr, "PUT", "/api/settings", Some(&shop_cookie), Some(br#"{"default_currency":"USD"}"#), Some("application/json")).await;
-    assert_eq!(st_set, 401);
+    assert_eq!(st_set, 403);
 
     // Technician blocked from ledger & users, allowed NAS & scan
     let (st_t_ld, _, _) = http_req(addr, "POST", "/api/finance/ledger", Some(&tech_cookie), Some(br#"{"entry_type":"expense","amount":10}"#), Some("application/json")).await;
-    assert_eq!(st_t_ld, 401);
+    assert_eq!(st_t_ld, 403);
     let (st_t_u, _, _) = http_req(addr, "GET", "/api/users", Some(&tech_cookie), None, None).await;
-    assert_eq!(st_t_u, 401);
+    assert_eq!(st_t_u, 403);
 
     // Accountant allowed audit-logs & ledger, blocked from users & vacuum
     let (st_a_aud, _, _) = http_req(addr, "GET", "/api/audit-logs", Some(&acc_cookie), None, None).await;
     assert_eq!(st_a_aud, 200);
     let (st_a_vac, _, _) = http_req(addr, "POST", "/api/maintenance/vacuum", Some(&acc_cookie), None, None).await;
-    assert_eq!(st_a_vac, 401);
+    assert_eq!(st_a_vac, 403);
     let (st_a_u, _, _) = http_req(addr, "GET", "/api/users", Some(&acc_cookie), None, None).await;
-    assert_eq!(st_a_u, 401);
+    assert_eq!(st_a_u, 403);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -663,6 +664,7 @@ async fn telegram_alerts_and_gzip_backup_send_to_mock_server() {
             uptime_limit_sec: 0,
             quota_limit_bytes: 0,
             expires_at: None,
+            ..Default::default()
         });
     }
     check_mass_outage_and_notify(&state, now).await;

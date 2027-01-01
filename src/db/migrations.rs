@@ -14,6 +14,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "003_stage3_finance_analytics.sql",
         include_str!("../../migrations/003_stage3_finance_analytics.sql"),
     ),
+    (
+        4,
+        "004_stage3_5_um_parity_and_migration.sql",
+        include_str!("../../migrations/004_stage3_5_um_parity_and_migration.sql"),
+    ),
 ];
 
 /// Apply pending embedded SQL migrations inside transactions.

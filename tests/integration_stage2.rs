@@ -241,6 +241,7 @@ async fn stage2_importer_templates_extend_and_cleanup_e2e() {
         uptime_limit_sec: 7200,
         quota_limit_bytes: 100 * 1024 * 1024,
         expires_at: Some(now + 3600),
+        ..Default::default()
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -690,6 +691,7 @@ async fn extend_voucher_sends_real_coa_request_and_handles_ack_nak() {
         started_at: now - 30, last_interim_at: now, session_time_sec: 30, bytes_in: 1000, bytes_out: 500,
         base_uptime_used_sec: 0, base_bytes_used: 0, uptime_limit_sec: 1800, quota_limit_bytes: 50_000_000,
         expires_at: Some(now + 3600),
+        ..Default::default()
     });
 
     // Spawn mock MikroTik NAS responding first with CoA-ACK, second with CoA-NAK

@@ -7,14 +7,16 @@ use crate::importer::{
 use crate::models::{
     ActiveSession, AdminUser, AdminUserView, AuditLogItem, AuthLogFlushItem, AuthLogView,
     BatchPrintLogItem, BatchPrintResponse, BatchSummary, CardTemplate, CleanupFilter,
-    CleanupPreviewResponse, DashboardStats, ExtendedVoucherInfo, FinancialLedgerEntry,
-    ImportOptions, MaintenanceStatus, NasClient, NewVoucherInsert, PosPoint, PrintVoucherCard,
-    Profile, ProfileView, Promotion, Sector, SettlementResult, SmartAlertItem, SystemSettings,
-    VoucherDetailResponse, VoucherListItem, VoucherLookupRow, VoucherSessionHistoryItem,
+    CleanupPreviewResponse, DashboardStats, ExportVoucherSpec, ExtendedVoucherInfo,
+    FinancialLedgerEntry, HistoricalSessionInsert, ImportOptions, MaintenanceStatus, NasClient,
+    NewVoucherInsert, PosPoint, PrintVoucherCard, Profile, ProfileUmExtras, ProfileView, Promotion,
+    QueuedProfileItem, Sector, SessionHistoryFilter, SessionHistoryResponse, SessionHistoryRow,
+    SessionHistoryTotals, SettlementResult, SmartAlertItem, SystemSettings, VoucherDetailResponse,
+    VoucherListItem, VoucherLookupRow, VoucherSessionHistoryItem, VoucherUmExtras,
 };
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot, Semaphore};
@@ -131,6 +133,11 @@ pub struct ProfileInput {
     pub stock_warn_percent: i64,
     pub stock_critical_percent: i64,
     pub default_template_id: Option<i64>,
+    pub download_limit_bytes: i64,
+    pub upload_limit_bytes: i64,
+    pub framed_pool: Option<String>,
+    pub acct_interim_interval: Option<i64>,
+    pub allowed_nas_id: Option<i64>,
 }
 
 #[derive(Debug, Default)]
@@ -340,6 +347,11 @@ pub enum DbWriteCmd {
         profile_id: i64,
         lock_mac_override: Option<i64>,
         expires_at: Option<i64>,
+        download_limit_bytes: i64,
+        upload_limit_bytes: i64,
+        framed_ip_address: Option<String>,
+        framed_pool: Option<String>,
+        allowed_nas_id: Option<i64>,
         now: i64,
         reply: oneshot::Sender<Result<i64>>,
     },
@@ -348,7 +360,34 @@ pub enum DbWriteCmd {
         password: Option<String>,
         profile_id: i64,
         lock_mac_override: Option<i64>,
+        download_limit_bytes: i64,
+        upload_limit_bytes: i64,
+        framed_ip_address: Option<String>,
+        framed_pool: Option<String>,
+        allowed_nas_id: Option<i64>,
         reply: oneshot::Sender<Result<bool>>,
+    },
+    ResetVoucherCounters {
+        voucher_id: i64,
+        clear_mac: bool,
+        reply: oneshot::Sender<Result<(String, String)>>,
+    },
+    AddQueuedProfile {
+        voucher_id: i64,
+        profile_id: i64,
+        sort_order: Option<i64>,
+        now: i64,
+        reply: oneshot::Sender<Result<QueuedProfileItem>>,
+    },
+    DeleteQueuedProfile {
+        voucher_id: i64,
+        item_id: i64,
+        reply: oneshot::Sender<Result<bool>>,
+    },
+    TryPromoteQueuedProfile {
+        voucher_id: i64,
+        now: i64,
+        reply: oneshot::Sender<Result<Option<QueuedProfileItem>>>,
     },
     DeleteSingleVoucher {
         voucher_id: i64,
@@ -414,6 +453,19 @@ pub enum DbWriteCmd {
         options: ImportOptions,
         now: i64,
         reply: oneshot::Sender<Result<(ImportExecuteResponse, Vec<Profile>)>>,
+    },
+    ExecuteSqldbImport {
+        source: String,
+        bundle: ParsedImportBundle,
+        duplicate_policy: String,
+        profile_map: HashMap<String, i64>,
+        batch_code: String,
+        options: ImportOptions,
+        profile_extras: HashMap<String, ProfileUmExtras>,
+        voucher_extras: HashMap<String, VoucherUmExtras>,
+        historical_sessions: Vec<HistoricalSessionInsert>,
+        now: i64,
+        reply: oneshot::Sender<Result<(ImportExecuteResponse, Vec<Profile>, usize)>>,
     },
     RunVacuum {
         now: i64,
@@ -684,6 +736,8 @@ impl DbHandle {
                                 v.extra_quota_bytes, v.lock_mac_override, v.locked_mac, v.created_at,
                                 v.first_login_at, v.expires_at, v.expired_at, v.activation_sector_id,
                                 COALESCE(b.is_frozen, 0),
+                                v.download_limit_bytes, v.upload_limit_bytes,
+                                v.framed_ip_address, v.framed_pool, v.allowed_nas_id,
                                 {PROFILE_SELECT_COLS}
                          FROM vouchers v
                          JOIN profiles p ON p.id = v.profile_id
@@ -699,6 +753,8 @@ impl DbHandle {
                                 v.extra_quota_bytes, v.lock_mac_override, v.locked_mac, v.created_at,
                                 v.first_login_at, v.expires_at, v.expired_at, v.activation_sector_id,
                                 COALESCE(b.is_frozen, 0),
+                                v.download_limit_bytes, v.upload_limit_bytes,
+                                v.framed_ip_address, v.framed_pool, v.allowed_nas_id,
                                 {PROFILE_SELECT_COLS}
                          FROM vouchers v
                          JOIN profiles p ON p.id = v.profile_id
@@ -732,7 +788,12 @@ impl DbHandle {
                         expired_at: row.get(18)?,
                         activation_sector_id: row.get(19)?,
                         batch_is_frozen: row.get::<_, i64>(20)? != 0,
-                        profile: map_profile_from_offset(row, 21)?,
+                        download_limit_bytes: row.get(21)?,
+                        upload_limit_bytes: row.get(22)?,
+                        framed_ip_address: row.get(23)?,
+                        framed_pool: row.get(24)?,
+                        allowed_nas_id: row.get(25)?,
+                        profile: map_profile_from_offset(row, 26)?,
                     })
                 };
 
@@ -796,13 +857,45 @@ impl DbHandle {
                     .query_map([], |row| {
                         Ok(ProfileView {
                             profile: map_profile_from_offset(row, 0)?,
-                            voucher_count: row.get(26)?,
-                            unused_count: row.get(27)?,
-                            active_count: row.get(28)?,
+                            voucher_count: row.get(31)?,
+                            unused_count: row.get(32)?,
+                            active_count: row.get(33)?,
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(rows)
+            })
+            .await
+    }
+
+    pub async fn get_profile_by_id(&self, id: i64) -> Result<Option<Profile>> {
+        self.read_pool
+            .run(move |conn| {
+                let sql = format!("SELECT {PROFILE_SELECT_COLS} FROM profiles p WHERE p.id = ?1");
+                conn.query_row(&sql, params![id], |row| map_profile_from_offset(row, 0))
+                    .optional()
+                    .map_err(Into::into)
+            })
+            .await
+    }
+
+    pub async fn load_taken_voucher_codes(&self) -> Result<HashSet<String>> {
+        self.read_pool
+            .run(|conn| {
+                let mut set = HashSet::new();
+                let mut stmt = conn.prepare(
+                    "SELECT username_norm FROM vouchers
+                     UNION
+                     SELECT code FROM retired_voucher_codes",
+                )?;
+                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                for code in rows.flatten() {
+                    let norm = code.trim().to_lowercase();
+                    if !norm.is_empty() {
+                        set.insert(norm);
+                    }
+                }
+                Ok(set)
             })
             .await
     }
@@ -1178,11 +1271,18 @@ impl DbHandle {
                             CASE WHEN p.quota_limit_bytes > 0 THEN p.quota_limit_bytes + v.extra_quota_bytes ELSE 0 END,
                             p.validity_sec, v.lock_mac_override, v.locked_mac,
                             v.is_free_promo, v.promo_code, v.is_archived, v.note,
-                            v.created_at, v.first_login_at, v.last_login_at, v.expires_at, v.expired_at
+                            v.created_at, v.first_login_at, v.last_login_at, v.expires_at, v.expired_at,
+                            CASE WHEN v.download_limit_bytes > 0 THEN v.download_limit_bytes ELSE p.download_limit_bytes END,
+                            CASE WHEN v.upload_limit_bytes > 0 THEN v.upload_limit_bytes ELSE p.upload_limit_bytes END,
+                            v.framed_ip_address,
+                            COALESCE(NULLIF(TRIM(v.framed_pool), ''), p.framed_pool),
+                            COALESCE(v.allowed_nas_id, p.allowed_nas_id),
+                            nas_allow.name
                      FROM vouchers v
                      JOIN profiles p ON p.id = v.profile_id
                      LEFT JOIN batches b ON b.id = v.batch_id
                      LEFT JOIN resellers r ON r.id = v.reseller_id
+                     LEFT JOIN nas_clients nas_allow ON nas_allow.id = COALESCE(v.allowed_nas_id, p.allowed_nas_id)
                      {where_sql}
                      ORDER BY {sort_col} {sort_dir}, v.id {sort_dir}
                      LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
@@ -1217,14 +1317,21 @@ impl DbHandle {
                                 p.validity_sec, v.lock_mac_override, v.locked_mac,
                                 v.is_free_promo, v.promo_code, v.is_archived, v.note,
                                 v.created_at, v.first_login_at, v.last_login_at, v.expires_at, v.expired_at,
+                                CASE WHEN v.download_limit_bytes > 0 THEN v.download_limit_bytes ELSE p.download_limit_bytes END,
+                                CASE WHEN v.upload_limit_bytes > 0 THEN v.upload_limit_bytes ELSE p.upload_limit_bytes END,
+                                v.framed_ip_address,
+                                COALESCE(NULLIF(TRIM(v.framed_pool), ''), p.framed_pool),
+                                COALESCE(v.allowed_nas_id, p.allowed_nas_id),
+                                nas_allow.name,
                                 p.mikrotik_group, v.source
                          FROM vouchers v
                          JOIN profiles p ON p.id = v.profile_id
                          LEFT JOIN batches b ON b.id = v.batch_id
                          LEFT JOIN resellers r ON r.id = v.reseller_id
+                         LEFT JOIN nas_clients nas_allow ON nas_allow.id = COALESCE(v.allowed_nas_id, p.allowed_nas_id)
                          WHERE v.id = ?1",
                         params![id],
-                        |r| Ok((map_voucher_list_item(r)?, r.get::<_, String>(30)?, r.get::<_, String>(31)?)),
+                        |r| Ok((map_voucher_list_item(r)?, r.get::<_, String>(36)?, r.get::<_, String>(37)?)),
                     )
                     .optional()?;
 
@@ -1257,13 +1364,39 @@ impl DbHandle {
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
 
+                let queued_profiles = query_queued_profiles(conn, id)?;
+
                 Ok(Some(VoucherDetailResponse {
                     voucher,
                     mikrotik_group,
                     source,
                     sessions,
+                    queued_profiles,
                 }))
             })
+            .await
+    }
+
+    pub async fn list_queued_profiles(&self, voucher_id: i64) -> Result<Vec<QueuedProfileItem>> {
+        self.read_pool
+            .run(move |conn| query_queued_profiles(conn, voucher_id))
+            .await
+    }
+
+    pub async fn list_session_history(&self, filter: SessionHistoryFilter) -> Result<SessionHistoryResponse> {
+        self.read_pool
+            .run(move |conn| query_session_history(conn, &filter))
+            .await
+    }
+
+    pub async fn list_vouchers_for_export(
+        &self,
+        include_expired: bool,
+        batch_id: Option<i64>,
+        now: i64,
+    ) -> Result<(Vec<Profile>, Vec<ExportVoucherSpec>)> {
+        self.read_pool
+            .run(move |conn| query_vouchers_for_export(conn, include_expired, batch_id, now))
             .await
     }
 
@@ -1690,7 +1823,9 @@ const PROFILE_SELECT_COLS: &str =
      p.uptime_limit_sec, p.quota_limit_bytes, p.shared_users, p.kick_oldest_on_limit,
      p.lock_mac_on_first_login, p.custom_rate_limit, p.rate_down_kbps, p.rate_up_kbps,
      p.address_list, p.allowed_hours_json, p.time_window_enabled, p.stock_alert_enabled,
-     p.stock_warn_percent, p.stock_critical_percent, p.default_template_id, p.created_at";
+     p.stock_warn_percent, p.stock_critical_percent, p.default_template_id, p.created_at,
+     p.download_limit_bytes, p.upload_limit_bytes, p.framed_pool,
+     p.acct_interim_interval, p.allowed_nas_id";
 
 fn map_profile_from_offset(row: &rusqlite::Row<'_>, off: usize) -> rusqlite::Result<Profile> {
     Ok(Profile {
@@ -1720,6 +1855,11 @@ fn map_profile_from_offset(row: &rusqlite::Row<'_>, off: usize) -> rusqlite::Res
         stock_critical_percent: row.get(off + 23)?,
         default_template_id: row.get(off + 24)?,
         created_at: row.get(off + 25)?,
+        download_limit_bytes: row.get(off + 26)?,
+        upload_limit_bytes: row.get(off + 27)?,
+        framed_pool: row.get(off + 28)?,
+        acct_interim_interval: row.get(off + 29)?,
+        allowed_nas_id: row.get(off + 30)?,
     })
 }
 
@@ -1729,6 +1869,8 @@ fn map_voucher_list_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<VoucherLis
     let bytes_out: i64 = row.get(13)?;
     let uptime_limit_sec: i64 = row.get(16)?;
     let quota_limit_bytes: i64 = row.get(17)?;
+    let download_limit_bytes: i64 = row.get(30)?;
+    let upload_limit_bytes: i64 = row.get(31)?;
     let remaining_uptime_sec = if uptime_limit_sec > 0 {
         Some((uptime_limit_sec - uptime_used_sec).max(0))
     } else {
@@ -1736,6 +1878,16 @@ fn map_voucher_list_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<VoucherLis
     };
     let remaining_quota_bytes = if quota_limit_bytes > 0 {
         Some((quota_limit_bytes - bytes_in.saturating_add(bytes_out)).max(0))
+    } else {
+        None
+    };
+    let remaining_download_bytes = if download_limit_bytes > 0 {
+        Some((download_limit_bytes - bytes_out).max(0))
+    } else {
+        None
+    };
+    let remaining_upload_bytes = if upload_limit_bytes > 0 {
+        Some((upload_limit_bytes - bytes_in).max(0))
     } else {
         None
     };
@@ -1760,9 +1912,17 @@ fn map_voucher_list_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<VoucherLis
         quota_limit_bytes,
         remaining_uptime_sec,
         remaining_quota_bytes,
+        download_limit_bytes,
+        upload_limit_bytes,
+        remaining_download_bytes,
+        remaining_upload_bytes,
         validity_sec: row.get(18)?,
         lock_mac_override: row.get(19)?,
         locked_mac: row.get(20)?,
+        framed_ip_address: row.get(32)?,
+        framed_pool: row.get(33)?,
+        allowed_nas_id: row.get(34)?,
+        allowed_nas_name: row.get(35)?,
         is_free_promo: row.get::<_, i64>(21)? != 0,
         promo_code: row.get(22)?,
         is_archived: row.get::<_, i64>(23)? != 0,
@@ -1821,8 +1981,11 @@ fn query_persisted_active_sessions(conn: &Connection) -> Result<Vec<ActiveSessio
                 a.called_station_id, a.nas_port_id, a.sector_id, a.started_at,
                 a.last_interim_at, a.session_time_sec, a.bytes_in, a.bytes_out,
                 v.uptime_used_sec, (v.bytes_in + v.bytes_out),
+                v.bytes_in, v.bytes_out,
                 CASE WHEN p.uptime_limit_sec > 0 THEN p.uptime_limit_sec + v.extra_uptime_sec ELSE 0 END,
                 CASE WHEN p.quota_limit_bytes > 0 THEN p.quota_limit_bytes + v.extra_quota_bytes ELSE 0 END,
+                CASE WHEN v.download_limit_bytes > 0 THEN v.download_limit_bytes ELSE p.download_limit_bytes END,
+                CASE WHEN v.upload_limit_bytes > 0 THEN v.upload_limit_bytes ELSE p.upload_limit_bytes END,
                 v.expires_at
          FROM active_sessions a
          JOIN vouchers v ON v.id = a.voucher_id
@@ -1850,13 +2013,148 @@ fn query_persisted_active_sessions(conn: &Connection) -> Result<Vec<ActiveSessio
                 bytes_out: row.get(16)?,
                 base_uptime_used_sec: row.get(17)?,
                 base_bytes_used: row.get(18)?,
-                uptime_limit_sec: row.get(19)?,
-                quota_limit_bytes: row.get(20)?,
-                expires_at: row.get(21)?,
+                base_bytes_in: row.get(19)?,
+                base_bytes_out: row.get(20)?,
+                uptime_limit_sec: row.get(21)?,
+                quota_limit_bytes: row.get(22)?,
+                download_limit_bytes: row.get(23)?,
+                upload_limit_bytes: row.get(24)?,
+                expires_at: row.get(25)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+fn evaluate_voucher_expiry_full(
+    status: &str,
+    uptime_used: i64,
+    bytes_in: i64,
+    bytes_out: i64,
+    uptime_limit: i64,
+    quota_limit: i64,
+    download_limit: i64,
+    upload_limit: i64,
+    expires_at: Option<i64>,
+    now: i64,
+) -> (&'static str, Option<i64>) {
+    if status == "disabled" {
+        return ("disabled", None);
+    }
+    if let Some(exp) = expires_at {
+        if now >= exp {
+            return ("expired_validity", Some(now));
+        }
+    }
+    if uptime_limit > 0 && uptime_used >= uptime_limit {
+        return ("expired_uptime", Some(now));
+    }
+    let bytes_used = bytes_in.saturating_add(bytes_out);
+    if quota_limit > 0 && bytes_used >= quota_limit {
+        return ("expired_quota", Some(now));
+    }
+    if download_limit > 0 && bytes_out >= download_limit {
+        return ("expired_quota", Some(now));
+    }
+    if upload_limit > 0 && bytes_in >= upload_limit {
+        return ("expired_quota", Some(now));
+    }
+    ("active", None)
+}
+
+fn try_promote_queued_profile_tx(
+    tx: &rusqlite::Transaction<'_>,
+    voucher_id: i64,
+    now: i64,
+) -> Result<Option<QueuedProfileItem>> {
+    let next = tx
+        .query_row(
+            "SELECT vqp.id, vqp.profile_id, vqp.sort_order, vqp.created_at,
+                    v.username, p.name, p.validity_sec
+             FROM voucher_queued_profiles vqp
+             JOIN vouchers v ON v.id = vqp.voucher_id
+             JOIN profiles p ON p.id = vqp.profile_id
+             WHERE vqp.voucher_id = ?1 AND vqp.status = 'waiting'
+             ORDER BY vqp.sort_order ASC, vqp.id ASC
+             LIMIT 1",
+            params![voucher_id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    let Some((q_id, profile_id, sort_order, created_at, username, profile_name, validity_sec)) = next else {
+        return Ok(None);
+    };
+
+    tx.execute(
+        "UPDATE voucher_queued_profiles SET status = 'done'
+         WHERE voucher_id = ?1 AND status = 'active'",
+        params![voucher_id],
+    )?;
+    tx.execute(
+        "UPDATE voucher_queued_profiles SET status = 'active', activated_at = ?2
+         WHERE id = ?1",
+        params![q_id, now],
+    )?;
+
+    let new_expires_at = if validity_sec > 0 {
+        Some(now.saturating_add(validity_sec))
+    } else {
+        None
+    };
+
+    tx.execute(
+        "UPDATE vouchers
+         SET profile_id = ?2,
+             status = 'active',
+             uptime_used_sec = 0,
+             bytes_in = 0,
+             bytes_out = 0,
+             extra_uptime_sec = 0,
+             extra_quota_bytes = 0,
+             download_limit_bytes = 0,
+             upload_limit_bytes = 0,
+             first_login_at = ?3,
+             last_login_at = ?3,
+             expires_at = ?4,
+             expired_at = NULL
+         WHERE id = ?1",
+        params![voucher_id, profile_id, now, new_expires_at],
+    )?;
+
+    let details = serde_json::json!({
+        "voucher_id": voucher_id,
+        "queued_item_id": q_id,
+        "new_profile_id": profile_id,
+        "new_profile_name": profile_name,
+    })
+    .to_string();
+    let _ = tx.execute(
+        "INSERT INTO audit_logs (admin_id, action, target, details_json, created_at)
+         VALUES (NULL, 'queued_profile_activated', ?1, ?2, ?3)",
+        params![username, details, now],
+    );
+
+    Ok(Some(QueuedProfileItem {
+        id: q_id,
+        voucher_id,
+        profile_id,
+        profile_name,
+        sort_order,
+        status: "active".to_string(),
+        created_at,
+        activated_at: Some(now),
+    }))
 }
 
 fn evaluate_voucher_expiry(
@@ -1906,9 +2204,11 @@ fn migrate_voucher_after_session_tx(
 
     let info = tx
         .query_row(
-            "SELECT v.status, v.uptime_used_sec, (v.bytes_in + v.bytes_out),
+            "SELECT v.status, v.uptime_used_sec, v.bytes_in, v.bytes_out,
                     CASE WHEN p.uptime_limit_sec > 0 THEN p.uptime_limit_sec + v.extra_uptime_sec ELSE 0 END,
                     CASE WHEN p.quota_limit_bytes > 0 THEN p.quota_limit_bytes + v.extra_quota_bytes ELSE 0 END,
+                    CASE WHEN v.download_limit_bytes > 0 THEN v.download_limit_bytes ELSE p.download_limit_bytes END,
+                    CASE WHEN v.upload_limit_bytes > 0 THEN v.upload_limit_bytes ELSE p.upload_limit_bytes END,
                     v.expires_at, v.profile_id, v.reseller_id
              FROM vouchers v
              JOIN profiles p ON p.id = v.profile_id
@@ -1921,21 +2221,27 @@ fn migrate_voucher_after_session_tx(
                     row.get::<_, i64>(2)?,
                     row.get::<_, i64>(3)?,
                     row.get::<_, i64>(4)?,
-                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, i64>(5)?,
                     row.get::<_, i64>(6)?,
-                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, i64>(9)?,
+                    row.get::<_, Option<i64>>(10)?,
                 ))
             },
         )
         .optional()?;
 
-    if let Some((status, uptime_used, bytes_used, uptime_limit, quota_limit, expires_at, profile_id, reseller_id)) = info {
-        let (next_status, expired_at) = evaluate_voucher_expiry(
+    if let Some((status, uptime_used, bytes_in, bytes_out, uptime_limit, quota_limit, dl_limit, ul_limit, expires_at, profile_id, reseller_id)) = info {
+        let (next_status, expired_at) = evaluate_voucher_expiry_full(
             &status,
             uptime_used,
-            bytes_used,
+            bytes_in,
+            bytes_out,
             uptime_limit,
             quota_limit,
+            dl_limit,
+            ul_limit,
             expires_at,
             now,
         );
@@ -1961,6 +2267,17 @@ fn migrate_voucher_after_session_tx(
                     total_delta_bytes
                 ],
             )?;
+        }
+
+        if next_status.starts_with("expired_") {
+            let has_other_active: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM active_sessions WHERE voucher_id = ?1)",
+                params![voucher_id],
+                |r| r.get(0),
+            )?;
+            if !has_other_active {
+                let _ = try_promote_queued_profile_tx(tx, voucher_id, now)?;
+            }
         }
     }
     Ok(())
@@ -2111,6 +2428,8 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                     input.stock_critical_percent.clamp(1, 100)
                 };
 
+                let interim_val = input.acct_interim_interval.unwrap_or(300).clamp(0, 86400);
+
                 conn.execute(
                     "INSERT INTO profiles (
                         name, mikrotik_group, price, accounting_price, printed_price,
@@ -2119,8 +2438,9 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                         lock_mac_on_first_login, custom_rate_limit, rate_down_kbps, rate_up_kbps,
                         address_list, allowed_hours_json, time_window_enabled,
                         stock_alert_enabled, stock_warn_percent, stock_critical_percent,
-                        default_template_id, created_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+                        default_template_id, download_limit_bytes, upload_limit_bytes,
+                        framed_pool, acct_interim_interval, allowed_nas_id, created_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
                     params![
                         input.name,
                         input.mikrotik_group,
@@ -2146,6 +2466,11 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                         warn_pct,
                         crit_pct,
                         input.default_template_id,
+                        input.download_limit_bytes.max(0),
+                        input.upload_limit_bytes.max(0),
+                        input.framed_pool,
+                        interim_val,
+                        input.allowed_nas_id,
                         now
                     ],
                 )?;
@@ -2176,6 +2501,11 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                     stock_warn_percent: warn_pct,
                     stock_critical_percent: crit_pct,
                     default_template_id: input.default_template_id,
+                    download_limit_bytes: input.download_limit_bytes.max(0),
+                    upload_limit_bytes: input.upload_limit_bytes.max(0),
+                    framed_pool: input.framed_pool,
+                    acct_interim_interval: interim_val,
+                    allowed_nas_id: input.allowed_nas_id,
                     created_at: now,
                 })
             })();
@@ -2215,6 +2545,16 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                 } else {
                     input.stock_critical_percent.clamp(1, 100)
                 };
+                let interim_val = match input.acct_interim_interval {
+                    Some(v) => v.clamp(0, 86400),
+                    None => conn
+                        .query_row(
+                            "SELECT acct_interim_interval FROM profiles WHERE id = ?1",
+                            params![id],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .unwrap_or(300),
+                };
 
                 conn.execute(
                     "UPDATE profiles
@@ -2225,7 +2565,8 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                          custom_rate_limit = ?16, rate_down_kbps = ?17, rate_up_kbps = ?18,
                          address_list = ?19, allowed_hours_json = ?20, time_window_enabled = ?21,
                          stock_alert_enabled = ?22, stock_warn_percent = ?23, stock_critical_percent = ?24,
-                         default_template_id = ?25
+                         default_template_id = ?25, download_limit_bytes = ?26, upload_limit_bytes = ?27,
+                         framed_pool = ?28, acct_interim_interval = ?29, allowed_nas_id = ?30
                      WHERE id = ?1",
                     params![
                         id,
@@ -2253,6 +2594,11 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                         warn_pct,
                         crit_pct,
                         input.default_template_id,
+                        input.download_limit_bytes.max(0),
+                        input.upload_limit_bytes.max(0),
+                        input.framed_pool,
+                        interim_val,
+                        input.allowed_nas_id,
                     ],
                 )?;
                 let created_at: i64 = conn.query_row(
@@ -2286,6 +2632,11 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                     stock_warn_percent: warn_pct,
                     stock_critical_percent: crit_pct,
                     default_template_id: input.default_template_id,
+                    download_limit_bytes: input.download_limit_bytes.max(0),
+                    upload_limit_bytes: input.upload_limit_bytes.max(0),
+                    framed_pool: input.framed_pool,
+                    acct_interim_interval: interim_val,
+                    allowed_nas_id: input.allowed_nas_id,
                     created_at,
                 })
             })();
@@ -2850,16 +3201,46 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
             profile_id,
             lock_mac_override,
             expires_at,
+            download_limit_bytes,
+            upload_limit_bytes,
+            framed_ip_address,
+            framed_pool,
+            allowed_nas_id,
             now,
             reply,
         } => {
             let res = (|| -> Result<i64> {
                 let tx = conn.transaction()?;
+                let is_retired: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM retired_voucher_codes WHERE code = ?1)",
+                    params![username_norm],
+                    |r| r.get(0),
+                )?;
+                if is_retired {
+                    anyhow::bail!("رقم الكرت مستخدم ومحذوف مسبقاً ولا يمكن إعادة استخدامه لمنع التكرار");
+                }
                 let serial_no = allocate_serials_tx(&tx, 1)?;
                 tx.execute(
-                    "INSERT INTO vouchers (username, username_norm, password, profile_id, status, lock_mac_override, created_at, expires_at, serial_no, source)
-                     VALUES (?1, ?2, ?3, ?4, 'unused', ?5, ?6, ?7, ?8, 'local')",
-                    params![username, username_norm, password, profile_id, lock_mac_override, now, expires_at, serial_no],
+                    "INSERT INTO vouchers (
+                        username, username_norm, password, profile_id, status, lock_mac_override,
+                        download_limit_bytes, upload_limit_bytes, framed_ip_address, framed_pool, allowed_nas_id,
+                        created_at, expires_at, serial_no, source
+                     ) VALUES (?1, ?2, ?3, ?4, 'unused', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'local')",
+                    params![
+                        username,
+                        username_norm,
+                        password,
+                        profile_id,
+                        lock_mac_override,
+                        download_limit_bytes.max(0),
+                        upload_limit_bytes.max(0),
+                        framed_ip_address,
+                        framed_pool,
+                        allowed_nas_id,
+                        now,
+                        expires_at,
+                        serial_no
+                    ],
                 )?;
                 let id = tx.last_insert_rowid();
                 tx.commit()?;
@@ -2872,15 +3253,174 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
             password,
             profile_id,
             lock_mac_override,
+            download_limit_bytes,
+            upload_limit_bytes,
+            framed_ip_address,
+            framed_pool,
+            allowed_nas_id,
             reply,
         } => {
             let res = conn
                 .execute(
-                    "UPDATE vouchers SET password = ?2, profile_id = ?3, lock_mac_override = ?4 WHERE id = ?1",
-                    params![voucher_id, password, profile_id, lock_mac_override],
+                    "UPDATE vouchers
+                     SET password = ?2, profile_id = ?3, lock_mac_override = ?4,
+                         download_limit_bytes = ?5, upload_limit_bytes = ?6,
+                         framed_ip_address = ?7, framed_pool = ?8, allowed_nas_id = ?9
+                     WHERE id = ?1",
+                    params![
+                        voucher_id,
+                        password,
+                        profile_id,
+                        lock_mac_override,
+                        download_limit_bytes.max(0),
+                        upload_limit_bytes.max(0),
+                        framed_ip_address,
+                        framed_pool,
+                        allowed_nas_id,
+                    ],
                 )
                 .map(|n| n > 0)
                 .map_err(Into::into);
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::ResetVoucherCounters {
+            voucher_id,
+            clear_mac,
+            reply,
+        } => {
+            let res = (|| -> Result<(String, String)> {
+                let tx = conn.transaction()?;
+                let username: String = tx
+                    .query_row(
+                        "SELECT username FROM vouchers WHERE id = ?1",
+                        params![voucher_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| anyhow!("الكرت غير موجود"))?;
+
+                tx.execute(
+                    "DELETE FROM active_sessions WHERE voucher_id = ?1",
+                    params![voucher_id],
+                )?;
+
+                if clear_mac {
+                    tx.execute(
+                        "UPDATE vouchers
+                         SET status = 'unused',
+                             uptime_used_sec = 0,
+                             bytes_in = 0,
+                             bytes_out = 0,
+                             first_login_at = NULL,
+                             last_login_at = NULL,
+                             expires_at = NULL,
+                             expired_at = NULL,
+                             locked_mac = NULL
+                         WHERE id = ?1",
+                        params![voucher_id],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE vouchers
+                         SET status = 'unused',
+                             uptime_used_sec = 0,
+                             bytes_in = 0,
+                             bytes_out = 0,
+                             first_login_at = NULL,
+                             last_login_at = NULL,
+                             expires_at = NULL,
+                             expired_at = NULL
+                         WHERE id = ?1",
+                        params![voucher_id],
+                    )?;
+                }
+                tx.commit()?;
+                Ok((username, "unused".to_string()))
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::AddQueuedProfile {
+            voucher_id,
+            profile_id,
+            sort_order,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<QueuedProfileItem> {
+                let tx = conn.transaction()?;
+                let exists_v: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = ?1)",
+                    params![voucher_id],
+                    |r| r.get(0),
+                )?;
+                if !exists_v {
+                    anyhow::bail!("الكرت غير موجود");
+                }
+                let profile_name: String = tx
+                    .query_row(
+                        "SELECT name FROM profiles WHERE id = ?1",
+                        params![profile_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| anyhow!("الباقة غير موجودة"))?;
+
+                let next_order = match sort_order {
+                    Some(o) => o,
+                    None => {
+                        tx.query_row(
+                            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM voucher_queued_profiles WHERE voucher_id = ?1",
+                            params![voucher_id],
+                            |r| r.get(0),
+                        )?
+                    }
+                };
+
+                tx.execute(
+                    "INSERT INTO voucher_queued_profiles (voucher_id, profile_id, sort_order, status, created_at)
+                     VALUES (?1, ?2, ?3, 'waiting', ?4)",
+                    params![voucher_id, profile_id, next_order, now],
+                )?;
+                let id = tx.last_insert_rowid();
+                tx.commit()?;
+                Ok(QueuedProfileItem {
+                    id,
+                    voucher_id,
+                    profile_id,
+                    profile_name,
+                    sort_order: next_order,
+                    status: "waiting".to_string(),
+                    created_at: now,
+                    activated_at: None,
+                })
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::DeleteQueuedProfile {
+            voucher_id,
+            item_id,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "DELETE FROM voucher_queued_profiles WHERE id = ?1 AND voucher_id = ?2",
+                    params![item_id, voucher_id],
+                )
+                .map(|n| n > 0)
+                .map_err(Into::into);
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::TryPromoteQueuedProfile {
+            voucher_id,
+            now,
+            reply,
+        } => {
+            let res = (|| -> Result<Option<QueuedProfileItem>> {
+                let tx = conn.transaction()?;
+                let promoted = try_promote_queued_profile_tx(&tx, voucher_id, now)?;
+                tx.commit()?;
+                Ok(promoted)
+            })();
             let _ = reply.send(res);
         }
         DbWriteCmd::DeleteSingleVoucher { voucher_id, reply } => {
@@ -3881,8 +4421,447 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                 .map_err(Into::into);
             let _ = reply.send(res);
         }
+        DbWriteCmd::ExecuteSqldbImport {
+            source,
+            bundle,
+            duplicate_policy,
+            profile_map,
+            batch_code,
+            options,
+            profile_extras,
+            voucher_extras,
+            historical_sessions,
+            now,
+            reply,
+        } => {
+            let res = execute_sqldb_import_tx(
+                conn,
+                &source,
+                bundle,
+                &duplicate_policy,
+                &profile_map,
+                &batch_code,
+                &options,
+                &profile_extras,
+                &voucher_extras,
+                &historical_sessions,
+                now,
+            );
+            let _ = reply.send(res);
+        }
         DbWriteCmd::Shutdown(_) => unreachable!(),
     }
+}
+
+fn query_queued_profiles(conn: &Connection, voucher_id: i64) -> Result<Vec<QueuedProfileItem>> {
+    let mut stmt = conn.prepare(
+        "SELECT vqp.id, vqp.voucher_id, vqp.profile_id, p.name, vqp.sort_order,
+                vqp.status, vqp.created_at, vqp.activated_at
+         FROM voucher_queued_profiles vqp
+         JOIN profiles p ON p.id = vqp.profile_id
+         WHERE vqp.voucher_id = ?1
+         ORDER BY vqp.sort_order ASC, vqp.id ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![voucher_id], |r| {
+            Ok(QueuedProfileItem {
+                id: r.get(0)?,
+                voucher_id: r.get(1)?,
+                profile_id: r.get(2)?,
+                profile_name: r.get(3)?,
+                sort_order: r.get(4)?,
+                status: r.get(5)?,
+                created_at: r.get(6)?,
+                activated_at: r.get(7)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn query_session_history(
+    conn: &Connection,
+    f: &SessionHistoryFilter,
+) -> Result<SessionHistoryResponse> {
+    let mut where_parts = Vec::new();
+    let mut dyn_params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+
+    if let Some(raw_q) = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let idx = dyn_params.len() + 1;
+        dyn_params.push(Box::new(format!("%{}%", raw_q.to_lowercase())));
+        where_parts.push(format!(
+            "(LOWER(COALESCE(h.username, '')) LIKE ?{idx}
+              OR LOWER(COALESCE(h.calling_station_id, '')) LIKE ?{idx}
+              OR LOWER(COALESCE(h.framed_ip, '')) LIKE ?{idx}
+              OR LOWER(COALESCE(h.acct_session_id, '')) LIKE ?{idx})"
+        ));
+    }
+    if let Some(ref nas_ip) = f.nas_ip.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let idx = dyn_params.len() + 1;
+        dyn_params.push(Box::new(nas_ip.to_string()));
+        where_parts.push(format!("h.nas_ip = ?{idx}"));
+    }
+    if let Some(ref port_id) = f.nas_port_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let idx = dyn_params.len() + 1;
+        dyn_params.push(Box::new(format!("%{}%", port_id.to_lowercase())));
+        where_parts.push(format!("(LOWER(COALESCE(h.nas_port_id, '')) LIKE ?{idx} OR LOWER(COALESCE(s.name, '')) LIKE ?{idx})"));
+    }
+    if let Some(ref cause) = f.terminate_cause.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let idx = dyn_params.len() + 1;
+        dyn_params.push(Box::new(format!("%{}%", cause.to_lowercase())));
+        where_parts.push(format!("LOWER(COALESCE(h.terminate_cause, '')) LIKE ?{idx}"));
+    }
+    if let Some(from_ts) = f.from_ts {
+        let idx = dyn_params.len() + 1;
+        dyn_params.push(Box::new(from_ts));
+        where_parts.push(format!("h.stopped_at >= ?{idx}"));
+    }
+    if let Some(to_ts) = f.to_ts {
+        let idx = dyn_params.len() + 1;
+        dyn_params.push(Box::new(to_ts));
+        where_parts.push(format!("h.stopped_at <= ?{idx}"));
+    }
+
+    let where_sql = if where_parts.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", where_parts.join(" AND "))
+    };
+
+    let param_refs: Vec<&dyn rusqlite::ToSql> = dyn_params.iter().map(|b| b.as_ref()).collect();
+    let agg_sql = format!(
+        "SELECT COUNT(*), COALESCE(SUM(h.duration_sec), 0), COALESCE(SUM(h.bytes_in), 0), COALESCE(SUM(h.bytes_out), 0)
+         FROM session_history h
+         LEFT JOIN sectors s ON s.id = h.sector_id
+         {where_sql}"
+    );
+    let (total, total_duration_sec, total_bytes_in, total_bytes_out): (i64, i64, i64, i64) =
+        conn.query_row(&agg_sql, param_refs.as_slice(), |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+
+    let lim = if f.limit <= 0 { 50 } else { f.limit.clamp(1, 200) };
+    let pages = ((total + lim - 1) / lim).max(1);
+    let page = f.page.max(1).min(pages);
+    let offset = (page - 1) * lim;
+
+    let lim_idx = dyn_params.len() + 1;
+    let off_idx = dyn_params.len() + 2;
+    let list_sql = format!(
+        "SELECT h.id, h.acct_session_id, h.nas_id, h.nas_ip, h.username, h.voucher_id,
+                h.sector_id, s.name, h.framed_ip, h.calling_station_id,
+                h.called_station_id, h.nas_port_id, h.started_at, h.stopped_at,
+                h.duration_sec, h.bytes_in, h.bytes_out, h.terminate_cause
+         FROM session_history h
+         LEFT JOIN sectors s ON s.id = h.sector_id
+         {where_sql}
+         ORDER BY h.stopped_at DESC, h.id DESC
+         LIMIT ?{lim_idx} OFFSET ?{off_idx}"
+    );
+    dyn_params.push(Box::new(lim));
+    dyn_params.push(Box::new(offset));
+    let full_refs: Vec<&dyn rusqlite::ToSql> = dyn_params.iter().map(|b| b.as_ref()).collect();
+
+    let mut stmt = conn.prepare(&list_sql)?;
+    let items = stmt
+        .query_map(full_refs.as_slice(), |r| {
+            Ok(SessionHistoryRow {
+                id: r.get(0)?,
+                acct_session_id: r.get(1)?,
+                nas_id: r.get(2)?,
+                nas_ip: r.get(3)?,
+                username: r.get(4)?,
+                voucher_id: r.get(5)?,
+                sector_id: r.get(6)?,
+                sector_name: r.get(7)?,
+                framed_ip: r.get(8)?,
+                calling_station_id: r.get(9)?,
+                called_station_id: r.get(10)?,
+                nas_port_id: r.get(11)?,
+                started_at: r.get(12)?,
+                stopped_at: r.get(13)?,
+                duration_sec: r.get(14)?,
+                bytes_in: r.get(15)?,
+                bytes_out: r.get(16)?,
+                terminate_cause: r.get(17)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    Ok(SessionHistoryResponse {
+        items,
+        total,
+        page,
+        limit: lim,
+        pages,
+        totals: SessionHistoryTotals {
+            sessions_count: total,
+            total_duration_sec,
+            total_bytes_in,
+            total_bytes_out,
+            total_bytes: total_bytes_in.saturating_add(total_bytes_out),
+        },
+    })
+}
+
+fn query_vouchers_for_export(
+    conn: &Connection,
+    include_expired: bool,
+    batch_id: Option<i64>,
+    now: i64,
+) -> Result<(Vec<Profile>, Vec<ExportVoucherSpec>)> {
+    let profiles = query_all_profiles(conn)?;
+
+    let mut where_parts = Vec::new();
+    let mut dyn_params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    if !include_expired {
+        where_parts.push("v.status IN ('unused', 'active')".to_string());
+    } else {
+        where_parts.push("v.status != 'disabled'".to_string());
+    }
+    if let Some(bid) = batch_id {
+        let idx = dyn_params.len() + 1;
+        dyn_params.push(Box::new(bid));
+        where_parts.push(format!("v.batch_id = ?{idx}"));
+    }
+    let where_sql = format!("WHERE {}", where_parts.join(" AND "));
+    let sql = format!(
+        "SELECT v.id, v.username, v.password, v.status, v.profile_id,
+                p.name, p.mikrotik_group, p.price, p.validity_sec, p.shared_users,
+                p.uptime_limit_sec, v.extra_uptime_sec,
+                p.quota_limit_bytes, v.extra_quota_bytes,
+                CASE WHEN v.download_limit_bytes > 0 THEN v.download_limit_bytes ELSE p.download_limit_bytes END,
+                CASE WHEN v.upload_limit_bytes > 0 THEN v.upload_limit_bytes ELSE p.upload_limit_bytes END,
+                v.uptime_used_sec, v.bytes_in, v.bytes_out, v.expires_at,
+                v.locked_mac, p.custom_rate_limit, p.rate_down_kbps, p.rate_up_kbps,
+                COALESCE(NULLIF(TRIM(v.framed_pool), ''), p.framed_pool),
+                p.address_list, v.note
+         FROM vouchers v
+         JOIN profiles p ON p.id = v.profile_id
+         {where_sql}
+         ORDER BY v.id ASC"
+    );
+    let refs: Vec<&dyn rusqlite::ToSql> = dyn_params.iter().map(|b| b.as_ref()).collect();
+    let mut stmt = conn.prepare(&sql)?;
+    let vouchers = stmt
+        .query_map(refs.as_slice(), |r| {
+            let status: String = r.get(3)?;
+            let validity_sec: i64 = r.get(8)?;
+            let p_uptime: i64 = r.get(10)?;
+            let v_ex_up: i64 = r.get(11)?;
+            let p_quota: i64 = r.get(12)?;
+            let v_ex_q: i64 = r.get(13)?;
+            let dl_limit: i64 = r.get(14)?;
+            let ul_limit: i64 = r.get(15)?;
+            let up_used: i64 = r.get(16)?;
+            let bytes_in: i64 = r.get(17)?;
+            let bytes_out: i64 = r.get(18)?;
+            let expires_at: Option<i64> = r.get(19)?;
+            let custom_rl: Option<String> = r.get(21)?;
+            let rate_down_kbps: i64 = r.get(22)?;
+            let rate_up_kbps: i64 = r.get(23)?;
+
+            let eff_uptime = if p_uptime > 0 { p_uptime.saturating_add(v_ex_up) } else { 0 };
+            let eff_quota = if p_quota > 0 { p_quota.saturating_add(v_ex_q) } else { 0 };
+
+            let (rem_up, rem_tr, rem_dl, rem_ul, rem_val) = if status == "unused" {
+                (
+                    if eff_uptime > 0 { Some(eff_uptime) } else { None },
+                    if eff_quota > 0 { Some(eff_quota) } else { None },
+                    if dl_limit > 0 { Some(dl_limit) } else { None },
+                    if ul_limit > 0 { Some(ul_limit) } else { None },
+                    if validity_sec > 0 { Some(validity_sec) } else { None },
+                )
+            } else {
+                (
+                    if eff_uptime > 0 { Some((eff_uptime - up_used).max(0)) } else { None },
+                    if eff_quota > 0 { Some((eff_quota - bytes_in.saturating_add(bytes_out)).max(0)) } else { None },
+                    if dl_limit > 0 { Some((dl_limit - bytes_out).max(0)) } else { None },
+                    if ul_limit > 0 { Some((ul_limit - bytes_in).max(0)) } else { None },
+                    match expires_at {
+                        Some(exp) => Some((exp - now).max(0)),
+                        None if validity_sec > 0 => Some(validity_sec),
+                        None => None,
+                    },
+                )
+            };
+
+            let rate_limit = custom_rl
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    if rate_down_kbps > 0 || rate_up_kbps > 0 {
+                        let rx = if rate_up_kbps > 0 { format!("{rate_up_kbps}k") } else { "0".to_string() };
+                        let tx = if rate_down_kbps > 0 { format!("{rate_down_kbps}k") } else { "0".to_string() };
+                        Some(format!("{rx}/{tx}"))
+                    } else {
+                        None
+                    }
+                });
+
+            Ok(ExportVoucherSpec {
+                id: r.get(0)?,
+                username: r.get(1)?,
+                password: r.get(2)?,
+                status,
+                profile_id: r.get(4)?,
+                profile_name: r.get(5)?,
+                mikrotik_group: r.get(6)?,
+                price: r.get(7)?,
+                validity_sec,
+                shared_users: r.get(9)?,
+                uptime_limit_sec: eff_uptime,
+                quota_limit_bytes: eff_quota,
+                download_limit_bytes: dl_limit,
+                upload_limit_bytes: ul_limit,
+                remaining_uptime_sec: rem_up,
+                remaining_transfer_bytes: rem_tr,
+                remaining_download_bytes: rem_dl,
+                remaining_upload_bytes: rem_ul,
+                remaining_validity_sec: rem_val,
+                expires_at,
+                locked_mac: r.get(20)?,
+                rate_limit,
+                framed_pool: r.get(24)?,
+                address_list: r.get(25)?,
+                note: r.get(26)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    Ok((profiles, vouchers))
+}
+
+fn execute_sqldb_import_tx(
+    conn: &mut Connection,
+    source: &str,
+    bundle: ParsedImportBundle,
+    duplicate_policy: &str,
+    profile_map: &HashMap<String, i64>,
+    batch_code: &str,
+    options: &ImportOptions,
+    profile_extras: &HashMap<String, ProfileUmExtras>,
+    voucher_extras: &HashMap<String, VoucherUmExtras>,
+    historical_sessions: &[HistoricalSessionInsert],
+    now: i64,
+) -> Result<(ImportExecuteResponse, Vec<Profile>, usize)> {
+    let (mut resp, mut created_profiles) = execute_import_tx(
+        conn,
+        source,
+        bundle,
+        duplicate_policy,
+        profile_map,
+        batch_code,
+        options,
+        now,
+    )?;
+
+    if !profile_extras.is_empty() || !voucher_extras.is_empty() || !historical_sessions.is_empty() {
+        let tx = conn.transaction()?;
+
+        for (pname_lower, ex) in profile_extras {
+            tx.execute(
+                "UPDATE profiles
+                 SET download_limit_bytes = CASE WHEN download_limit_bytes = 0 THEN ?2 ELSE download_limit_bytes END,
+                     upload_limit_bytes = CASE WHEN upload_limit_bytes = 0 THEN ?3 ELSE upload_limit_bytes END,
+                     custom_rate_limit = COALESCE(custom_rate_limit, ?4),
+                     framed_pool = COALESCE(framed_pool, ?5),
+                     address_list = COALESCE(address_list, ?6),
+                     time_window_enabled = CASE WHEN ?7 != 0 THEN 1 ELSE time_window_enabled END,
+                     allowed_hours_json = COALESCE(allowed_hours_json, ?8)
+                 WHERE LOWER(TRIM(name)) = ?1",
+                params![
+                    pname_lower,
+                    ex.download_limit_bytes.max(0),
+                    ex.upload_limit_bytes.max(0),
+                    ex.rate_limit,
+                    ex.framed_pool,
+                    ex.address_list,
+                    if ex.time_window_enabled { 1 } else { 0 },
+                    ex.allowed_hours_json,
+                ],
+            )?;
+            for cp in &mut created_profiles {
+                if cp.name.trim().to_lowercase() == *pname_lower {
+                    cp.download_limit_bytes = ex.download_limit_bytes.max(0);
+                    cp.upload_limit_bytes = ex.upload_limit_bytes.max(0);
+                    cp.custom_rate_limit = cp.custom_rate_limit.clone().or_else(|| ex.rate_limit.clone());
+                    cp.framed_pool = cp.framed_pool.clone().or_else(|| ex.framed_pool.clone());
+                    cp.address_list = cp.address_list.clone().or_else(|| ex.address_list.clone());
+                    cp.time_window_enabled = ex.time_window_enabled;
+                    cp.allowed_hours_json = cp.allowed_hours_json.clone().or_else(|| ex.allowed_hours_json.clone());
+                }
+            }
+        }
+
+        if !voucher_extras.is_empty() {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE vouchers
+                 SET download_limit_bytes = CASE WHEN download_limit_bytes = 0 THEN ?2 ELSE download_limit_bytes END,
+                     upload_limit_bytes = CASE WHEN upload_limit_bytes = 0 THEN ?3 ELSE upload_limit_bytes END,
+                     framed_ip_address = COALESCE(framed_ip_address, ?4),
+                     framed_pool = COALESCE(framed_pool, ?5),
+                     first_login_at = COALESCE(?6, first_login_at)
+                 WHERE username_norm = ?1",
+            )?;
+            for (uname_norm, ex) in voucher_extras {
+                stmt.execute(params![
+                    uname_norm,
+                    ex.download_limit_bytes.max(0),
+                    ex.upload_limit_bytes.max(0),
+                    ex.framed_ip_address,
+                    ex.framed_pool,
+                    ex.first_login_at,
+                ])?;
+            }
+        }
+
+        let mut sessions_imported = 0usize;
+        if !historical_sessions.is_empty() {
+            let mut user_map: HashMap<String, i64> = HashMap::new();
+            {
+                let mut u_stmt = tx.prepare("SELECT username_norm, id FROM vouchers")?;
+                let rows = u_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+                for (un, id) in rows.flatten() {
+                    user_map.insert(un, id);
+                }
+            }
+            let mut ins_stmt = tx.prepare_cached(
+                "INSERT INTO session_history (
+                    acct_session_id, nas_id, username, voucher_id, nas_ip, sector_id,
+                    framed_ip, calling_station_id, called_station_id, nas_port_id,
+                    started_at, stopped_at, duration_sec, bytes_in, bytes_out, terminate_cause
+                 ) VALUES (?1, NULL, ?2, ?3, ?4, NULL, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            )?;
+            for chunk in historical_sessions.chunks(1000) {
+                for s in chunk {
+                    let vid = user_map.get(&s.username_norm).copied();
+                    ins_stmt.execute(params![
+                        s.acct_session_id,
+                        s.username_norm,
+                        vid,
+                        s.nas_ip,
+                        s.framed_ip,
+                        s.calling_station_id,
+                        s.nas_port_id,
+                        s.started_at,
+                        s.stopped_at,
+                        s.duration_sec.max(0),
+                        s.bytes_in.max(0),
+                        s.bytes_out.max(0),
+                        s.terminate_cause,
+                    ])?;
+                    sessions_imported += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        if sessions_imported > 0 {
+            resp.warnings.push(format!("تم استيراد {sessions_imported} جلسة تاريخية إلى سجل الجلسات."));
+        }
+        return Ok((resp, created_profiles, sessions_imported));
+    }
+
+    Ok((resp, created_profiles, 0))
 }
 
 fn migrate_session_list_tx(
@@ -3930,8 +4909,12 @@ fn migrate_session_list_tx(
                 bytes_out: row.get(16)?,
                 base_uptime_used_sec: 0,
                 base_bytes_used: 0,
+                base_bytes_in: 0,
+                base_bytes_out: 0,
                 uptime_limit_sec: 0,
                 quota_limit_bytes: 0,
+                download_limit_bytes: 0,
+                upload_limit_bytes: 0,
                 expires_at: None,
             })
         })?;
@@ -4363,6 +5346,11 @@ fn execute_import_tx(
             stock_warn_percent: 70,
             stock_critical_percent: 95,
             default_template_id: options.template_id,
+            download_limit_bytes: 0,
+            upload_limit_bytes: 0,
+            framed_pool: None,
+            acct_interim_interval: 300,
+            allowed_nas_id: None,
             created_at: now,
         });
     }

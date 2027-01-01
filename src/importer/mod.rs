@@ -1,5 +1,6 @@
 pub mod flexible;
 pub mod um_v6;
+pub mod um_v6_sqldb;
 pub mod um_v7;
 
 use serde::{Deserialize, Serialize};

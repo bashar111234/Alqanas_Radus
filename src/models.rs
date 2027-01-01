@@ -149,6 +149,16 @@ pub struct Profile {
     #[serde(default = "default_crit_pct")]
     pub stock_critical_percent: i64,
     pub default_template_id: Option<i64>,
+    #[serde(default)]
+    pub download_limit_bytes: i64,
+    #[serde(default)]
+    pub upload_limit_bytes: i64,
+    #[serde(default)]
+    pub framed_pool: Option<String>,
+    #[serde(default = "default_interim_interval")]
+    pub acct_interim_interval: i64,
+    #[serde(default)]
+    pub allowed_nas_id: Option<i64>,
     pub created_at: i64,
 }
 
@@ -160,6 +170,9 @@ fn default_warn_pct() -> i64 {
 }
 fn default_crit_pct() -> i64 {
     95
+}
+fn default_interim_interval() -> i64 {
+    300
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -225,7 +238,57 @@ pub struct VoucherLookupRow {
     pub expired_at: Option<i64>,
     pub activation_sector_id: Option<i64>,
     pub batch_is_frozen: bool,
+    #[serde(default)]
+    pub download_limit_bytes: i64,
+    #[serde(default)]
+    pub upload_limit_bytes: i64,
+    #[serde(default)]
+    pub framed_ip_address: Option<String>,
+    #[serde(default)]
+    pub framed_pool: Option<String>,
+    #[serde(default)]
+    pub allowed_nas_id: Option<i64>,
     pub profile: Profile,
+}
+
+impl VoucherLookupRow {
+    pub fn effective_download_limit(&self) -> i64 {
+        if self.download_limit_bytes > 0 {
+            self.download_limit_bytes
+        } else {
+            self.profile.download_limit_bytes
+        }
+    }
+
+    pub fn effective_upload_limit(&self) -> i64 {
+        if self.upload_limit_bytes > 0 {
+            self.upload_limit_bytes
+        } else {
+            self.profile.upload_limit_bytes
+        }
+    }
+
+    pub fn effective_framed_pool(&self) -> Option<&str> {
+        self.framed_pool
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.profile.framed_pool.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    }
+
+    pub fn effective_allowed_nas_id(&self) -> Option<i64> {
+        self.allowed_nas_id.or(self.profile.allowed_nas_id)
+    }
+
+    pub fn effective_interim_interval(&self, global_default: i64) -> i64 {
+        if self.profile.acct_interim_interval != 300 {
+            self.profile.acct_interim_interval.max(0)
+        } else if global_default >= 0 {
+            global_default
+        } else {
+            self.profile.acct_interim_interval.max(0)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -250,9 +313,25 @@ pub struct VoucherListItem {
     pub quota_limit_bytes: i64,
     pub remaining_uptime_sec: Option<i64>,
     pub remaining_quota_bytes: Option<i64>,
+    #[serde(default)]
+    pub download_limit_bytes: i64,
+    #[serde(default)]
+    pub upload_limit_bytes: i64,
+    #[serde(default)]
+    pub remaining_download_bytes: Option<i64>,
+    #[serde(default)]
+    pub remaining_upload_bytes: Option<i64>,
     pub validity_sec: i64,
     pub lock_mac_override: Option<i64>,
     pub locked_mac: Option<String>,
+    #[serde(default)]
+    pub framed_ip_address: Option<String>,
+    #[serde(default)]
+    pub framed_pool: Option<String>,
+    #[serde(default)]
+    pub allowed_nas_id: Option<i64>,
+    #[serde(default)]
+    pub allowed_nas_name: Option<String>,
     pub is_free_promo: bool,
     pub promo_code: Option<String>,
     pub is_archived: bool,
@@ -284,6 +363,7 @@ pub struct VoucherDetailResponse {
     pub mikrotik_group: String,
     pub source: String,
     pub sessions: Vec<VoucherSessionHistoryItem>,
+    pub queued_profiles: Vec<QueuedProfileItem>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -450,7 +530,7 @@ pub struct CleanupResultResponse {
     pub deleted_auth_logs: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ActiveSession {
     pub acct_session_id: String,
     pub nas_id: i64,
@@ -474,10 +554,22 @@ pub struct ActiveSession {
     pub base_uptime_used_sec: i64,
     #[serde(default)]
     pub base_bytes_used: i64,
+    /// Persisted upload (Acct-Input-Octets) at session start/load
+    #[serde(default)]
+    pub base_bytes_in: i64,
+    /// Persisted download (Acct-Output-Octets) at session start/load
+    #[serde(default)]
+    pub base_bytes_out: i64,
     #[serde(default)]
     pub uptime_limit_sec: i64,
     #[serde(default)]
     pub quota_limit_bytes: i64,
+    /// Separate download (Xmit / bytes_out) limit in bytes (0 = unlimited)
+    #[serde(default)]
+    pub download_limit_bytes: i64,
+    /// Separate upload (Recv / bytes_in) limit in bytes (0 = unlimited)
+    #[serde(default)]
+    pub upload_limit_bytes: i64,
     #[serde(default)]
     pub expires_at: Option<i64>,
 }
@@ -568,6 +660,7 @@ pub struct SystemSettings {
     pub telegram_last_backup_date: String,
     pub telegram_api_base: String,
     pub mass_outage_min_sessions: i64,
+    pub acct_interim_interval: i64,
 }
 
 impl Default for SystemSettings {
@@ -610,6 +703,7 @@ impl Default for SystemSettings {
             telegram_last_backup_date: String::new(),
             telegram_api_base: "https://api.telegram.org".to_string(),
             mass_outage_min_sessions: 5,
+            acct_interim_interval: 300,
         }
     }
 }
@@ -692,6 +786,7 @@ impl SystemSettings {
             }
         }
         s.mass_outage_min_sessions = i("mass_outage_min_sessions", s.mass_outage_min_sessions).clamp(2, 500);
+        s.acct_interim_interval = i("acct_interim_interval", s.acct_interim_interval).clamp(0, 86400);
         s
     }
 }
@@ -1024,4 +1119,142 @@ pub struct AuditLogItem {
     pub target: Option<String>,
     pub details_json: Option<String>,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueuedProfileItem {
+    pub id: i64,
+    pub voucher_id: i64,
+    pub profile_id: i64,
+    pub profile_name: String,
+    pub sort_order: i64,
+    pub status: String,
+    pub created_at: i64,
+    pub activated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResetVoucherResponse {
+    pub voucher_id: i64,
+    pub username: String,
+    pub status: String,
+    pub coa_results: Vec<CoaResultItem>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SessionHistoryFilter {
+    pub q: Option<String>,
+    pub nas_ip: Option<String>,
+    pub nas_port_id: Option<String>,
+    pub terminate_cause: Option<String>,
+    pub from_ts: Option<i64>,
+    pub to_ts: Option<i64>,
+    pub page: i64,
+    pub limit: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionHistoryRow {
+    pub id: i64,
+    pub acct_session_id: Option<String>,
+    pub nas_id: Option<i64>,
+    pub nas_ip: String,
+    pub username: String,
+    pub voucher_id: Option<i64>,
+    pub sector_id: Option<i64>,
+    pub sector_name: Option<String>,
+    pub framed_ip: Option<String>,
+    pub calling_station_id: Option<String>,
+    pub called_station_id: Option<String>,
+    pub nas_port_id: Option<String>,
+    pub started_at: i64,
+    pub stopped_at: i64,
+    pub duration_sec: i64,
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    pub terminate_cause: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionHistoryTotals {
+    pub sessions_count: i64,
+    pub total_duration_sec: i64,
+    pub total_bytes_in: i64,
+    pub total_bytes_out: i64,
+    pub total_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionHistoryResponse {
+    pub items: Vec<SessionHistoryRow>,
+    pub total: i64,
+    pub page: i64,
+    pub limit: i64,
+    pub pages: i64,
+    pub totals: SessionHistoryTotals,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProfileUmExtras {
+    pub download_limit_bytes: i64,
+    pub upload_limit_bytes: i64,
+    pub rate_limit: Option<String>,
+    pub framed_pool: Option<String>,
+    pub address_list: Option<String>,
+    pub time_window_enabled: bool,
+    pub allowed_hours_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct VoucherUmExtras {
+    pub download_limit_bytes: i64,
+    pub upload_limit_bytes: i64,
+    pub framed_ip_address: Option<String>,
+    pub framed_pool: Option<String>,
+    pub first_login_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HistoricalSessionInsert {
+    pub acct_session_id: Option<String>,
+    pub username_norm: String,
+    pub nas_ip: String,
+    pub nas_port_id: Option<String>,
+    pub framed_ip: Option<String>,
+    pub calling_station_id: Option<String>,
+    pub started_at: i64,
+    pub stopped_at: i64,
+    pub duration_sec: i64,
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    pub terminate_cause: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportVoucherSpec {
+    pub id: i64,
+    pub username: String,
+    pub password: Option<String>,
+    pub status: String,
+    pub profile_id: i64,
+    pub profile_name: String,
+    pub mikrotik_group: String,
+    pub price: f64,
+    pub validity_sec: i64,
+    pub shared_users: i64,
+    pub uptime_limit_sec: i64,
+    pub quota_limit_bytes: i64,
+    pub download_limit_bytes: i64,
+    pub upload_limit_bytes: i64,
+    pub remaining_uptime_sec: Option<i64>,
+    pub remaining_transfer_bytes: Option<i64>,
+    pub remaining_download_bytes: Option<i64>,
+    pub remaining_upload_bytes: Option<i64>,
+    pub remaining_validity_sec: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub locked_mac: Option<String>,
+    pub rate_limit: Option<String>,
+    pub framed_pool: Option<String>,
+    pub address_list: Option<String>,
+    pub note: Option<String>,
 }

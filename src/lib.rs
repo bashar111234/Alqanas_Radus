@@ -2,6 +2,7 @@ pub mod config;
 pub mod db;
 pub mod finance;
 pub mod importer;
+pub mod mikrotik_api;
 pub mod models;
 pub mod radius;
 pub mod security;

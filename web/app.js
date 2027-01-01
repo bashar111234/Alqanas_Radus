@@ -40,6 +40,10 @@ const state = {
   ctxVoucher: null,
   lastDetailVoucher: null,
   dragCtx: null,
+  sessTab: 'live',
+  shPage: 1,
+  shTotal: 0,
+  hsLastBatch: null,
 };
 
 const VIEW_TITLES = {
@@ -355,8 +359,11 @@ async function refreshCurrentView() {
       case 'templates': await loadTemplates(); renderTemplateDesigner(); break;
       case 'vouchers': await Promise.all([loadProfiles(), loadPos(), loadBatches()]); await loadVouchersTab(); break;
       case 'importer': await loadImporterView(); break;
-      case 'sessions': await loadSessions(); break;
-      case 'profiles': await Promise.all([loadTemplates(), loadProfiles()]); break;
+      case 'sessions':
+        await loadSessions();
+        if (state.sessTab === 'history') await loadSessionHistory();
+        break;
+      case 'profiles': await Promise.all([loadNas(), loadTemplates(), loadProfiles()]); break;
       case 'pos': await loadPosView(); break;
       case 'nas': await Promise.all([loadNas(), loadSectors()]); break;
       case 'logs': await loadAuthLogs(); break;
@@ -481,13 +488,17 @@ async function loadProfiles() {
       const limits = [
         p.validity_sec ? `صلاحية: ${fmtDuration(p.validity_sec)}` : 'صلاحية: مفتوحة',
         p.uptime_limit_sec ? `وقت: ${fmtDuration(p.uptime_limit_sec)}` : 'وقت: مفتوح',
-        p.quota_limit_bytes ? `كوتا: ${fmtBytes(p.quota_limit_bytes)}` : 'كوتا: مفتوحة',
-      ].join(' | ');
+        p.quota_limit_bytes ? `إجمالي: ${fmtBytes(p.quota_limit_bytes)}` : 'إجمالي: مفتوح',
+        p.download_limit_bytes > 0 ? `تنزيل: ${fmtBytes(p.download_limit_bytes)}` : '',
+        p.upload_limit_bytes > 0 ? `رفع: ${fmtBytes(p.upload_limit_bytes)}` : '',
+      ].filter(Boolean).join(' | ');
       const speed = p.custom_rate_limit || ((p.rate_down_kbps > 0 || p.rate_up_kbps > 0) ? `${p.rate_up_kbps}k/${p.rate_down_kbps}k` : 'حسب المجموعة');
       const badges = [
         p.time_window_enabled ? '<span class="badge badge-warn">فترة زمنية</span>' : '',
         p.stock_alert_enabled ? `<span class="badge badge-unused">تنبيه ${p.stock_warn_percent}%/${p.stock_critical_percent}%</span>` : '',
         p.lock_mac_on_first_login ? '<span class="badge badge-disabled">قفل MAC</span>' : '',
+        p.framed_pool ? `<span class="badge badge-unused mono">Pool: ${esc(p.framed_pool)}</span>` : '',
+        p.allowed_nas_id ? `<span class="badge badge-warn">NAS #${p.allowed_nas_id}</span>` : '',
       ].filter(Boolean).join(' ') || '-';
       return `
         <tr>
@@ -521,6 +532,11 @@ function editProfile(id) {
   document.getElementById('p-val-mode').value = p.validity_mode || 'first_auth';
   document.getElementById('p-up-mins').value = Math.round((p.uptime_limit_sec || 0) / 60);
   document.getElementById('p-quota-mb').value = Math.round((p.quota_limit_bytes || 0) / 1048576);
+  document.getElementById('p-dl-mb').value = Math.round((p.download_limit_bytes || 0) / 1048576);
+  document.getElementById('p-ul-mb').value = Math.round((p.upload_limit_bytes || 0) / 1048576);
+  document.getElementById('p-pool').value = p.framed_pool || '';
+  document.getElementById('p-interim').value = p.acct_interim_interval ?? 300;
+  document.getElementById('p-allowed-nas').value = p.allowed_nas_id || '';
   document.getElementById('p-shared').value = p.shared_users || 1;
   document.getElementById('p-rate').value = p.custom_rate_limit || '';
   document.getElementById('p-addrlist').value = p.address_list || '';
@@ -580,6 +596,11 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
     validity_mode: document.getElementById('p-val-mode').value,
     uptime_limit_sec: Math.round(Number(document.getElementById('p-up-mins').value || 0) * 60),
     quota_limit_bytes: Math.round(Number(document.getElementById('p-quota-mb').value || 0) * 1048576),
+    download_limit_bytes: Math.round(Number(document.getElementById('p-dl-mb').value || 0) * 1048576),
+    upload_limit_bytes: Math.round(Number(document.getElementById('p-ul-mb').value || 0) * 1048576),
+    framed_pool: document.getElementById('p-pool').value.trim() || null,
+    acct_interim_interval: Number(document.getElementById('p-interim').value ?? 300),
+    allowed_nas_id: Number(document.getElementById('p-allowed-nas').value || 0) || null,
     shared_users: Number(document.getElementById('p-shared').value || 1),
     rate_down_kbps: downKbps,
     rate_up_kbps: upKbps,
@@ -893,8 +914,14 @@ async function loadBatches() {
     }
   });
   const filterB = '<option value="">كل الدفعات</option>' + state.batches.map((b) => `<option value="${b.id}">${esc(b.batch_code)}</option>`).join('');
-  const vfb = document.getElementById('v-filter-batch');
-  if (vfb) vfb.innerHTML = filterB;
+  ['v-filter-batch', 'exp-batch'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = filterB;
+      if (prev) el.value = prev;
+    }
+  });
 
   const renderRows = (targetId) => {
     const body = document.getElementById(targetId);
@@ -1161,6 +1188,8 @@ async function loadTemplates() {
   }
   const impTpl = document.getElementById('imp-tpl');
   if (impTpl) impTpl.innerHTML = '<option value="">-- قالب افتراضي --</option>' + tplOpts;
+  const hsTpl = document.getElementById('hs-tpl');
+  if (hsTpl) hsTpl.innerHTML = tplOpts || '<option value="">-- أنشئ قالباً أولاً --</option>';
 
   const curId = document.getElementById('tpl-id')?.value;
   if (state.templates.length && !curId) {
@@ -2677,7 +2706,9 @@ document.getElementById('ctx-menu').querySelectorAll('.ctx-item').forEach((item)
     if (!v) return;
     switch (item.dataset.ctx) {
       case 'details': await openVoucherDetails(v.id); break;
+      case 'edit': openEditSingleVoucher(v); break;
       case 'extend': openExtendModal(v.id); break;
+      case 'reset': await resetVoucherCounters(v.id, false); break;
       case 'print1': printSingleVoucherCard(v); break;
       case 'toggle': await setVoucherStatus(v.id, v.status === 'disabled' ? 'active' : 'disabled'); break;
       case 'unlock': await unlockMac(v.id); break;
@@ -2755,15 +2786,56 @@ async function openVoucherDetails(id) {
           <td data-label="السبب">${esc(s.terminate_cause || '-')}</td>
         </tr>
       `).join('');
+    const dlLimitTxt = v.download_limit_bytes > 0 ? `${fmtBytes(v.bytes_out)} / ${fmtBytes(v.remaining_download_bytes ?? 0)}` : 'مفتوح';
+    const ulLimitTxt = v.upload_limit_bytes > 0 ? `${fmtBytes(v.bytes_in)} / ${fmtBytes(v.remaining_upload_bytes ?? 0)}` : 'مفتوح';
+    const queuedList = det.queued_profiles || [];
+    const qpRows = !queuedList.length
+      ? '<div class="field-hint">لا توجد باقات منتظرة في قائمة الانتظار لهذا الكرت.</div>'
+      : queuedList.map((qp) => {
+        const stBadge = qp.status === 'active'
+          ? '<span class="badge badge-active">مفعّلة</span>'
+          : qp.status === 'done'
+            ? '<span class="badge badge-expired">منتهية</span>'
+            : '<span class="badge badge-unused">في الانتظار</span>';
+        return `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);gap:8px;">
+          <div><strong>${esc(qp.profile_name)}</strong> ${stBadge} <span class="field-hint mono">#${fmtNum(qp.sort_order)}</span></div>
+          <button type="button" class="btn btn-danger btn-sm" onclick="removeQueuedProfile(${v.id}, ${qp.id})">حذف</button>
+        </div>`;
+      }).join('');
+    const profOpts = state.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+
     document.getElementById('vd-body').innerHTML = `
       <div class="form-grid" style="grid-template-columns:repeat(3,1fr);margin-bottom:14px;">
         <div class="sub-card"><div class="field-hint">الحالة</div><strong>${statusBadge(v.status)}</strong></div>
         <div class="sub-card"><div class="field-hint">الباقة / المجموعة</div><strong>${esc(v.profile_name)}</strong> <span class="mono">(${esc(det.mikrotik_group)})</span></div>
         <div class="sub-card"><div class="field-hint">نقطة البيع / الدفعة</div><strong>${esc(v.pos_name || 'عام')}</strong> / <span class="mono">${esc(v.batch_code || '-')}</span></div>
         <div class="sub-card"><div class="field-hint">الوقت المستخدم / المتبقي</div><strong class="num">${fmtDuration(v.uptime_used_sec)} / ${v.remaining_uptime_sec != null ? fmtDuration(v.remaining_uptime_sec) : 'مفتوح'}</strong></div>
-        <div class="sub-card"><div class="field-hint">البيانات المستخدمة / المتبقية</div><strong class="num">${fmtBytes(Number(v.bytes_in) + Number(v.bytes_out))} / ${v.remaining_quota_bytes != null ? fmtBytes(v.remaining_quota_bytes) : 'مفتوح'}</strong></div>
+        <div class="sub-card"><div class="field-hint">الإجمالي المستخدم / المتبقي</div><strong class="num">${fmtBytes(Number(v.bytes_in) + Number(v.bytes_out))} / ${v.remaining_quota_bytes != null ? fmtBytes(v.remaining_quota_bytes) : 'مفتوح'}</strong></div>
+        <div class="sub-card"><div class="field-hint">التحميل DL / الرفع UL</div><div class="num" style="font-size:12px;">DL: ${dlLimitTxt}<br>UL: ${ulLimitTxt}</div></div>
+        <div class="sub-card"><div class="field-hint">IP / Pool / تقييد الراوتر</div><div class="mono" style="font-size:12px;">IP: ${esc(v.framed_ip_address || '-')}<br>Pool: ${esc(v.framed_pool || '-')}<br>NAS: ${esc(v.allowed_nas_name || 'الكل')}</div></div>
         <div class="sub-card"><div class="field-hint">أول دخول / آخر دخول / انتهاء</div><div class="num" style="font-size:12px;">${fmtTime(v.first_login_at)}<br>${fmtTime(v.last_login_at)}<br>${fmtTime(v.expires_at)}</div></div>
+        <div class="sub-card"><div class="field-hint">MAC المقيد</div><strong class="mono">${esc(v.locked_mac || 'غير مقيد')}</strong></div>
       </div>
+
+      <div class="sub-card" style="margin-bottom:14px;">
+        <div class="toolbar-group" style="justify-content:space-between;flex-wrap:wrap;">
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="editVoucherById(${v.id})">تعديل الكرت / القيود</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="resetVoucherCounters(${v.id}, document.getElementById('vd-clear-mac')?.checked)">تصفير العدادات (Reset)</button>
+            <label class="check-row"><input id="vd-clear-mac" type="checkbox"><span>فك MAC مع التصفير</span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="sub-card" style="margin-bottom:14px;">
+        <strong style="display:block;font-size:13px;margin-bottom:8px;">الباقات المنتظرة (Queued / Waiting Profiles)</strong>
+        <div class="input-with-btn" style="margin-bottom:8px;">
+          <select id="vd-qp-profile">${profOpts}</select>
+          <button type="button" class="btn btn-primary btn-sm" onclick="addQueuedProfileToVoucher(${v.id})">+ إضافة للانتظار</button>
+        </div>
+        <div id="vd-qp-list">${qpRows}</div>
+      </div>
+
       <div class="table-wrap"><table class="responsive-cards"><thead><tr><th>الراوتر</th><th>MAC</th><th>المدة</th><th>الاستهلاك</th><th>الإنهاء</th></tr></thead><tbody>${histRows}</tbody></table></div>
     `;
     document.getElementById('voucher-detail-modal').classList.add('open');
@@ -2812,9 +2884,62 @@ function printSingleVoucherCard(v) {
 document.getElementById('v-new-btn').addEventListener('click', () => {
   document.getElementById('sv-form').reset();
   document.getElementById('sv-id').value = '';
+  document.getElementById('sv-title').textContent = 'إنشاء كرت فردي';
   document.getElementById('sv-username').disabled = false;
+  document.getElementById('sv-dl-mb').value = 0;
+  document.getElementById('sv-ul-mb').value = 0;
+  document.getElementById('sv-framed-ip').value = '';
+  document.getElementById('sv-framed-pool').value = '';
+  document.getElementById('sv-allowed-nas').value = '';
   document.getElementById('single-voucher-modal').classList.add('open');
 });
+function openEditSingleVoucher(v) {
+  if (!v) return;
+  document.getElementById('sv-id').value = v.id;
+  document.getElementById('sv-title').textContent = `تعديل الكرت: ${v.username}`;
+  document.getElementById('sv-username').value = v.username;
+  document.getElementById('sv-username').disabled = true;
+  document.getElementById('sv-password').value = v.password || '';
+  document.getElementById('sv-profile').value = v.profile_id;
+  document.getElementById('sv-lockmac').value = v.lock_mac_override == null ? '' : String(v.lock_mac_override);
+  document.getElementById('sv-dl-mb').value = Math.round((v.download_limit_bytes || 0) / 1048576);
+  document.getElementById('sv-ul-mb').value = Math.round((v.upload_limit_bytes || 0) / 1048576);
+  document.getElementById('sv-framed-ip').value = v.framed_ip_address || '';
+  document.getElementById('sv-framed-pool').value = v.framed_pool || '';
+  document.getElementById('sv-allowed-nas').value = v.allowed_nas_id || '';
+  document.getElementById('single-voucher-modal').classList.add('open');
+}
+window.editVoucherById = function (id) {
+  const v = state.vouchers.find((x) => x.id === id) || (state.lastDetailVoucher?.voucher?.id === id ? state.lastDetailVoucher.voucher : null);
+  if (v) openEditSingleVoucher(v);
+};
+window.resetVoucherCounters = async function (id, clearMac) {
+  if (!confirm('تصفير كافة العدادات وفصل الجلسات النشطة لهذا الكرت؟')) return;
+  try {
+    const res = await api(`/api/vouchers/${id}/reset-counters`, { method: 'POST', body: JSON.stringify({ clear_mac: !!clearMac }) });
+    toast(`تم تصفير عدادات الكرت ${res.username} بنجاح`);
+    await Promise.all([loadVouchers(), loadSessions()]);
+    if (document.getElementById('voucher-detail-modal').classList.contains('open')) {
+      await openVoucherDetails(id);
+    }
+  } catch (err) { toast(err.message, true); }
+};
+window.addQueuedProfileToVoucher = async function (voucherId) {
+  const profileId = Number(document.getElementById('vd-qp-profile')?.value || 0);
+  if (!profileId) return;
+  try {
+    await api(`/api/vouchers/${voucherId}/queued-profiles`, { method: 'POST', body: JSON.stringify({ profile_id: profileId }) });
+    toast('تمت إضافة الباقة إلى قائمة الانتظار');
+    await openVoucherDetails(voucherId);
+  } catch (err) { toast(err.message, true); }
+};
+window.removeQueuedProfile = async function (voucherId, itemId) {
+  try {
+    await api(`/api/vouchers/${voucherId}/queued-profiles/${itemId}`, { method: 'DELETE' });
+    toast('تمت إزالة الباقة المنتظرة');
+    await openVoucherDetails(voucherId);
+  } catch (err) { toast(err.message, true); }
+};
 document.getElementById('sv-close').addEventListener('click', () => document.getElementById('single-voucher-modal').classList.remove('open'));
 document.getElementById('sv-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -2825,6 +2950,11 @@ document.getElementById('sv-form').addEventListener('submit', async (e) => {
     password: document.getElementById('sv-password').value.trim() || null,
     profile_id: Number(document.getElementById('sv-profile').value),
     lock_mac_override: lmRaw === '' ? null : Number(lmRaw),
+    download_limit_bytes: Math.round(Number(document.getElementById('sv-dl-mb').value || 0) * 1048576),
+    upload_limit_bytes: Math.round(Number(document.getElementById('sv-ul-mb').value || 0) * 1048576),
+    framed_ip_address: document.getElementById('sv-framed-ip').value.trim() || null,
+    framed_pool: document.getElementById('sv-framed-pool').value.trim() || null,
+    allowed_nas_id: Number(document.getElementById('sv-allowed-nas').value || 0) || null,
   };
   try {
     if (id) await api(`/api/vouchers/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
@@ -3015,9 +3145,18 @@ async function loadImporterView() {
 
 function updateImporterModeUI() {
   const m = state.importMode;
+  const isImportMode = ['um7-sqlite', 'um6-sqldb', 'api-import', 'um7-csv', 'um6-csv', 'flexible'].includes(m);
+  const needsApiCreds = ['api-import', 'hotspot-local', 'reverse-export'].includes(m);
+  document.getElementById('imp-common-fields').style.display = isImportMode ? 'grid' : 'none';
+  document.getElementById('imp-action-bar').style.display = isImportMode ? 'flex' : 'none';
   document.getElementById('imp-sqlite-box').style.display = m === 'um7-sqlite' ? 'flex' : 'none';
+  document.getElementById('imp-sqldb-box').style.display = m === 'um6-sqldb' ? 'block' : 'none';
+  document.getElementById('imp-api-box').style.display = needsApiCreds ? 'block' : 'none';
+  document.getElementById('mt-api-source-wrap').style.display = m === 'api-import' ? 'flex' : 'none';
   document.getElementById('imp-text-box').style.display = (m === 'um7-csv' || m === 'um6-csv') ? 'block' : 'none';
   document.getElementById('imp-flex-box').style.display = m === 'flexible' ? 'block' : 'none';
+  document.getElementById('imp-hotspot-box').style.display = m === 'hotspot-local' ? 'block' : 'none';
+  document.getElementById('imp-export-box').style.display = m === 'reverse-export' ? 'block' : 'none';
   if (m === 'um7-csv') document.getElementById('imp-script-box').textContent = state.importScripts.v7_script || '';
   if (m === 'um6-csv') document.getElementById('imp-script-box').textContent = state.importScripts.v6_script || '';
 }
@@ -3154,6 +3293,47 @@ async function runImportRequest(dryRun) {
     return data;
   }
 
+  if (m === 'um6-sqldb') {
+    const file = document.getElementById('imp-sqldb-file').files[0];
+    if (!file) throw new Error('اختر ملف sqldb الخاص بـ User Manager v6 أولاً');
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('dry_run', String(dryRun));
+    fd.append('duplicate_policy', common.duplicate_policy);
+    fd.append('default_profile', common.default_profile);
+    fd.append('import_sessions', document.getElementById('imp-sqldb-sessions').checked ? '1' : '0');
+    if (common.batch_code) fd.append('batch_code', common.batch_code);
+    if (common.reseller_id) fd.append('reseller_id', String(common.reseller_id));
+    if (common.template_id) fd.append('template_id', String(common.template_id));
+    if (common.append_batch_id) fd.append('append_batch_id', String(common.append_batch_id));
+    if (common.lock_mac_on_first_login) fd.append('lock_mac_on_first_login', '1');
+    if (common.default_shared_users) fd.append('default_shared_users', String(common.default_shared_users));
+    if (Object.keys(profileMap).length) fd.append('profile_map_json', JSON.stringify(profileMap));
+    const res = await fetch('/api/import/v6/sqldb', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'فشل تحليل قاعدة sqldb');
+    return data;
+  }
+
+  if (m === 'api-import') {
+    const host = document.getElementById('mt-api-host').value.trim();
+    const user = document.getElementById('mt-api-user').value.trim();
+    if (!host || !user) throw new Error('أدخل IP الراوتر ومستخدم API');
+    return await api('/api/import/mikrotik/api', {
+      method: 'POST',
+      body: JSON.stringify({
+        host,
+        port: Number(document.getElementById('mt-api-port').value || 8728),
+        username: user,
+        password: document.getElementById('mt-api-pass').value,
+        source: document.getElementById('mt-api-source').value,
+        ...common,
+        dry_run: dryRun,
+        profile_map: profileMap,
+      }),
+    });
+  }
+
   if (m === 'um7-sqlite') {
     const file = document.getElementById('imp-sqlite-file').files[0];
     if (!file) throw new Error('اختر ملف um5.sqlite أولاً');
@@ -3236,6 +3416,184 @@ document.getElementById('imp-print-after-btn').addEventListener('click', () => {
   if (state.importLastBatchId) reprintBatch(state.importLastBatchId);
 });
 
+function readMtApiConn() {
+  const host = document.getElementById('mt-api-host').value.trim();
+  const username = document.getElementById('mt-api-user').value.trim();
+  const password = document.getElementById('mt-api-pass').value;
+  const port = Number(document.getElementById('mt-api-port').value || 8728);
+  if (!host || !username) throw new Error('أدخل IP الراوتر واسم مستخدم API أولاً');
+  return { host, port, username, password };
+}
+
+document.getElementById('mt-api-test-btn')?.addEventListener('click', async () => {
+  const out = document.getElementById('mt-api-test-res');
+  try {
+    const conn = readMtApiConn();
+    out.textContent = 'جاري الاتصال بالراوتر عبر المنفذ ' + conn.port + '...';
+    const info = await api('/api/mikrotik/api/test', { method: 'POST', body: JSON.stringify(conn) });
+    out.innerHTML = `<span style="color:var(--ok-text);">متصل: <strong>${esc(info.identity)}</strong> (${esc(info.board_name)}) — RouterOS <strong>${esc(info.version)}</strong> [${info.is_v7 ? 'v7' : 'v6'}]</span>`;
+  } catch (err) {
+    out.innerHTML = `<span style="color:var(--err-text);">${esc(err.message)}</span>`;
+    toast(err.message, true);
+  }
+});
+
+document.getElementById('hs-load-prof-btn')?.addEventListener('click', async () => {
+  try {
+    const conn = readMtApiConn();
+    const res = await api('/api/hotspot/profiles', { method: 'POST', body: JSON.stringify(conn) });
+    const dl = document.getElementById('hs-profile-list');
+    dl.innerHTML = (res.profiles || []).map((p) => `<option value="${esc(p)}">`).join('');
+    if (res.profiles?.length && !document.getElementById('hs-profile').value) {
+      document.getElementById('hs-profile').value = res.profiles[0];
+    }
+    toast(`تم جلب ${fmtNum((res.profiles || []).length)} بروفايل هوتسبوت`);
+  } catch (err) { toast(err.message, true); }
+});
+
+document.getElementById('hs-create-btn')?.addEventListener('click', async () => {
+  try {
+    const conn = readMtApiConn();
+    const prof = document.getElementById('hs-profile').value.trim();
+    if (!prof) throw new Error('أدخل اسم بروفايل الهوتسبوت');
+    const res = await api('/api/hotspot/users/batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...conn,
+        hotspot_profile: prof,
+        quantity: Number(document.getElementById('hs-qty').value || 50),
+        prefix: document.getElementById('hs-prefix').value.trim() || null,
+        suffix: document.getElementById('hs-suffix').value.trim() || null,
+        username_len: Number(document.getElementById('hs-ulen').value || 6),
+        username_charset: document.getElementById('hs-uchar').value,
+        password_mode: document.getElementById('hs-pmode').value,
+        password_len: Number(document.getElementById('hs-plen').value || 4),
+        limit_uptime_sec: Math.round(Number(document.getElementById('hs-up-mins').value || 0) * 60),
+        limit_bytes_total: Math.round(Number(document.getElementById('hs-mb').value || 0) * 1048576),
+        price: Number(document.getElementById('hs-price').value || 0),
+      }),
+    });
+    state.hsLastBatch = res;
+    document.getElementById('hs-print-btn').style.display = res.cards?.length ? 'inline-flex' : 'none';
+    toast(`تم إنشاء ${fmtNum(res.created)} كرت هوتسبوت مباشرة على الراوتر`);
+  } catch (err) { toast(err.message, true); }
+});
+
+document.getElementById('hs-print-btn')?.addEventListener('click', () => {
+  const b = state.hsLastBatch;
+  if (!b?.cards?.length) return;
+  const tplId = Number(document.getElementById('hs-tpl')?.value || 0) || state.templates[0]?.id;
+  openPrintPreview({
+    batch_id: 0,
+    batch_code: b.batch_code,
+    profile_name: b.profile_name,
+    pos_name: 'Hotspot Local',
+    template_id: tplId,
+    created_at: Math.floor(Date.now() / 1000),
+    print_count: 1,
+    cards: b.cards,
+  }, 'hotspot');
+});
+
+document.getElementById('exp-rsc-btn')?.addEventListener('click', () => {
+  const qs = new URLSearchParams({
+    target: document.getElementById('exp-target').value,
+    include_expired: String(document.getElementById('exp-inc-exp').checked),
+    customer: document.getElementById('exp-customer').value.trim() || 'admin',
+  });
+  const bid = document.getElementById('exp-batch').value;
+  if (bid) qs.set('batch_id', bid);
+  window.open(`/api/export/mikrotik/rsc?${qs.toString()}`, '_blank');
+});
+
+document.getElementById('exp-push-btn')?.addEventListener('click', async () => {
+  const out = document.getElementById('exp-push-res');
+  try {
+    const conn = readMtApiConn();
+    out.textContent = 'جاري دفع الباقات والكروت بالرصيد المتبقي إلى الراوتر...';
+    const rep = await api('/api/export/mikrotik/push', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...conn,
+        target: document.getElementById('exp-target').value,
+        include_expired: document.getElementById('exp-inc-exp').checked,
+        batch_id: Number(document.getElementById('exp-batch').value || 0) || null,
+        customer: document.getElementById('exp-customer').value.trim() || 'admin',
+      }),
+    });
+    out.innerHTML = `<span style="color:var(--ok-text);">تم التصدير إلى <strong>${esc(rep.target)}</strong>: باقات (${fmtNum(rep.profiles_pushed)}) / قيود (${fmtNum(rep.limitations_created)}) / كروت (${fmtNum(rep.vouchers_pushed)})${rep.errors?.length ? ` — أخطاء: ${fmtNum(rep.errors.length)}` : ''}</span>`;
+    toast('اكتمل التصدير العكسي عبر RouterOS API');
+  } catch (err) {
+    out.innerHTML = `<span style="color:var(--err-text);">${esc(err.message)}</span>`;
+    toast(err.message, true);
+  }
+});
+
+// ---- Sessions & Full Session History ----
+function buildSessionHistoryQuery(page) {
+  const qs = new URLSearchParams({ page: String(page || 1), limit: '50' });
+  const q = document.getElementById('sh-q')?.value.trim();
+  const nas = document.getElementById('sh-nas')?.value.trim();
+  const port = document.getElementById('sh-port')?.value.trim();
+  const cause = document.getElementById('sh-cause')?.value.trim();
+  const from = document.getElementById('sh-from')?.value;
+  const to = document.getElementById('sh-to')?.value;
+  if (q) qs.set('q', q);
+  if (nas) qs.set('nas_ip', nas);
+  if (port) qs.set('nas_port_id', port);
+  if (cause) qs.set('terminate_cause', cause);
+  if (from) qs.set('from_date', from);
+  if (to) qs.set('to_date', to);
+  return qs;
+}
+
+async function loadSessionHistory() {
+  const qs = buildSessionHistoryQuery(state.shPage);
+  const res = await api(`/api/sessions/history?${qs.toString()}`);
+  state.shPage = res.page;
+  state.shTotal = res.total;
+  const tot = res.totals || {};
+  document.getElementById('sh-totals-bar').textContent =
+    `الجلسات: ${fmtNum(tot.sessions_count || 0)} | المدة: ${fmtDuration(tot.total_duration_sec || 0)} | الرفع: ${fmtBytes(tot.total_bytes_in || 0)} | التحميل: ${fmtBytes(tot.total_bytes_out || 0)}`;
+  document.getElementById('sh-pg-info').textContent = `إجمالي ${fmtNum(res.total)} جلسة`;
+  document.getElementById('sh-pg-label').textContent = `${fmtNum(res.page)} / ${fmtNum(res.pages)}`;
+  document.getElementById('sh-pg-prev').disabled = res.page <= 1;
+  document.getElementById('sh-pg-next').disabled = res.page >= res.pages;
+
+  const body = document.getElementById('sessions-history-body');
+  body.innerHTML = !res.items.length
+    ? '<tr><td colspan="7" class="empty-state">لا توجد جلسات تاريخية مطابقة</td></tr>'
+    : res.items.map((r) => `
+      <tr>
+        <td data-label="الكرت" class="mono"><strong>${esc(r.username)}</strong><div class="field-hint mono">${esc(r.acct_session_id || '-')}</div></td>
+        <td data-label="الراوتر / القطاع"><span class="mono">${esc(r.nas_ip)}</span><div class="field-hint">${esc(r.sector_name || r.nas_port_id || '-')}</div></td>
+        <td data-label="IP / MAC" class="mono">${esc(r.framed_ip || '-')}<div class="field-hint mono">${esc(r.calling_station_id || '-')}</div></td>
+        <td data-label="الوقت" class="num" style="font-size:12px;">${fmtTime(r.started_at)}<br>${fmtTime(r.stopped_at)}</td>
+        <td data-label="المدة" class="num">${fmtDuration(r.duration_sec)}</td>
+        <td data-label="الرفع / التحميل" class="num">${fmtBytes(r.bytes_in)} / ${fmtBytes(r.bytes_out)}</td>
+        <td data-label="سبب الإنهاء">${esc(r.terminate_cause || '-')}</td>
+      </tr>
+    `).join('');
+}
+
+document.querySelectorAll('.sess-tab-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    document.querySelectorAll('.sess-tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    state.sessTab = btn.dataset.sesstab;
+    document.getElementById('sess-panel-live').style.display = state.sessTab === 'live' ? 'block' : 'none';
+    document.getElementById('sess-panel-history').style.display = state.sessTab === 'history' ? 'block' : 'none';
+    if (state.sessTab === 'history') await loadSessionHistory();
+    else await loadSessions();
+  });
+});
+document.getElementById('sh-search-btn')?.addEventListener('click', () => { state.shPage = 1; loadSessionHistory(); });
+document.getElementById('sh-pg-prev')?.addEventListener('click', () => { state.shPage = Math.max(1, state.shPage - 1); loadSessionHistory(); });
+document.getElementById('sh-pg-next')?.addEventListener('click', () => { state.shPage += 1; loadSessionHistory(); });
+document.getElementById('sh-export-btn')?.addEventListener('click', () => {
+  const qs = buildSessionHistoryQuery(1);
+  window.open(`/api/sessions/history/export?${qs.toString()}`, '_blank');
+});
+
 // ---- Sessions, NAS, Sectors, Logs, MikroTik Script, Settings ----
 async function loadSessions() {
   state.sessions = await api('/api/sessions');
@@ -3273,6 +3631,18 @@ async function loadNas() {
   state.nas = await api('/api/nas');
   const mkSel = document.getElementById('mk-nas');
   if (mkSel) mkSel.innerHTML = state.nas.map((n) => `<option value="${n.id}">${esc(n.name)} (${esc(n.ip_address)})</option>`).join('') || '<option value="">لا يوجد راوتر</option>';
+  const pAllowed = document.getElementById('p-allowed-nas');
+  if (pAllowed) {
+    const prev = pAllowed.value;
+    pAllowed.innerHTML = '<option value="">كل الراوترات</option>' + state.nas.map((n) => `<option value="${n.id}">${esc(n.name)} (${esc(n.ip_address)})</option>`).join('');
+    if (prev) pAllowed.value = prev;
+  }
+  const svAllowed = document.getElementById('sv-allowed-nas');
+  if (svAllowed) {
+    const prev = svAllowed.value;
+    svAllowed.innerHTML = '<option value="">حسب الباقة</option>' + state.nas.map((n) => `<option value="${n.id}">${esc(n.name)} (${esc(n.ip_address)})</option>`).join('');
+    if (prev) svAllowed.value = prev;
+  }
   const body = document.getElementById('nas-body');
   if (!body) return;
   body.innerHTML = !state.nas.length
@@ -3397,6 +3767,8 @@ async function loadSettings() {
   document.getElementById('s-tz').value = s.timezone;
   document.getElementById('s-stale').value = s.stale_session_minutes;
   document.getElementById('s-flush').value = s.flush_interval_sec;
+  const sInterim = document.getElementById('s-interim');
+  if (sInterim) sInterim.value = s.acct_interim_interval ?? 300;
   document.getElementById('s-bf-max').value = s.brute_force_max_attempts;
   document.getElementById('s-bf-block').value = s.brute_force_block_sec;
   document.getElementById('s-theme').value = s.ui_theme || 'dark';
@@ -3452,6 +3824,7 @@ document.getElementById('settings-form').addEventListener('submit', async (e) =>
         timezone: document.getElementById('s-tz').value.trim(),
         stale_session_minutes: Number(document.getElementById('s-stale').value),
         flush_interval_sec: Number(document.getElementById('s-flush').value),
+        acct_interim_interval: Number(document.getElementById('s-interim')?.value ?? 300),
         brute_force_max_attempts: Number(document.getElementById('s-bf-max').value),
         brute_force_block_sec: Number(document.getElementById('s-bf-block').value),
         ui_theme: document.getElementById('s-theme').value,

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>القناص RADIUS — وحدة التحكم</title>
-  <link rel="stylesheet" href="/styles.css?v=3.0">
+  <link rel="stylesheet" href="/styles.css?v=4.0">
 </head>
 <body>
   <!-- شاشة تسجيل الدخول -->
@@ -1003,21 +1003,25 @@
           </div>
         </section>
 
-        <!-- 5. المستورد الشامل (UM v6/v7 + Excel/CSV/TXT) -->
+        <!-- 5. مركز الهجرة والتكامل مع مايكروتيك (UM v6/v7 + sqldb + API + Hotspot + التصدير العكسي) -->
         <section id="view-importer" class="view-panel">
           <div class="panel">
             <div class="panel-header">
-              <h2 class="panel-title">استيراد الكروت (MikroTik User Manager + Excel / CSV / TXT)</h2>
+              <h2 class="panel-title">مركز الهجرة والتكامل (UM v6/v7 + sqldb + API + Hotspot + التصدير العكسي)</h2>
             </div>
             <div class="panel-body">
               <div class="tab-strip">
-                <button type="button" class="tab-btn active" data-imp-tab="um7-sqlite">RouterOS v7 (um5.sqlite)</button>
-                <button type="button" class="tab-btn" data-imp-tab="um7-csv">RouterOS v7 (سكربت/CSV)</button>
-                <button type="button" class="tab-btn" data-imp-tab="um6-csv">RouterOS v6 (print detail / CSV)</button>
-                <button type="button" class="tab-btn" data-imp-tab="flexible">ملف Excel / CSV / TXT مرن</button>
+                <button type="button" class="tab-btn active" data-imp-tab="um7-sqlite">v7 (um5.sqlite)</button>
+                <button type="button" class="tab-btn" data-imp-tab="um6-sqldb">v6 مباشر (sqldb)</button>
+                <button type="button" class="tab-btn" data-imp-tab="api-import">استيراد RouterOS API</button>
+                <button type="button" class="tab-btn" data-imp-tab="um7-csv">v7 (CSV)</button>
+                <button type="button" class="tab-btn" data-imp-tab="um6-csv">v6 (Text/CSV)</button>
+                <button type="button" class="tab-btn" data-imp-tab="flexible">Excel / CSV / TXT مرن</button>
+                <button type="button" class="tab-btn" data-imp-tab="hotspot-local">هوتسبوت محلي (API)</button>
+                <button type="button" class="tab-btn" data-imp-tab="reverse-export">التصدير العكسي (.rsc / API)</button>
               </div>
 
-              <div class="form-grid" style="margin-bottom:14px;">
+              <div id="imp-common-fields" class="form-grid" style="margin-bottom:14px;">
                 <div class="field">
                   <label for="imp-default-prof">الباقة الافتراضية</label>
                   <input id="imp-default-prof" type="text" value="UM-Imported">
@@ -1057,6 +1061,90 @@
               <div id="imp-sqlite-box" class="field" style="margin-bottom:14px;">
                 <label for="imp-sqlite-file">اختر ملف قاعدة بيانات User Manager v7 (`um5.sqlite`)</label>
                 <input id="imp-sqlite-file" type="file" accept=".sqlite,.db,.sqlite3">
+              </div>
+
+              <div id="imp-sqldb-box" class="sub-card" style="display:none;margin-bottom:14px;">
+                <div class="form-grid" style="grid-template-columns:1fr 1fr;">
+                  <div class="field">
+                    <label for="imp-sqldb-file">اختر ملف قاعدة بيانات User Manager v6 (`sqldb` حتى 256MB)</label>
+                    <input id="imp-sqldb-file" type="file">
+                  </div>
+                  <div class="field" style="justify-content:flex-end;">
+                    <label class="check-row"><input id="imp-sqldb-sessions" type="checkbox"><span>استيراد سجل الجلسات التاريخي إلى session_history</span></label>
+                  </div>
+                </div>
+                <span class="field-hint">يدعم فك BLOBs، الأسعار ×100، الكروت المنتهية عبر `userprofile`، وعناوين IPv4 الثنائية.</span>
+              </div>
+
+              <div id="imp-api-box" class="sub-card" style="display:none;margin-bottom:14px;">
+                <div class="form-grid" style="grid-template-columns:repeat(auto-fit, minmax(170px, 1fr));">
+                  <div class="field"><label for="mt-api-host">IP الراوتر *</label><input id="mt-api-host" type="text" class="mono" placeholder="192.168.88.1"></div>
+                  <div class="field"><label for="mt-api-port">منفذ API</label><input id="mt-api-port" type="number" value="8728"></div>
+                  <div class="field"><label for="mt-api-user">مستخدم API *</label><input id="mt-api-user" type="text" class="mono" value="admin"></div>
+                  <div class="field"><label for="mt-api-pass">كلمة المرور</label><input id="mt-api-pass" type="password"></div>
+                  <div id="mt-api-source-wrap" class="field">
+                    <label for="mt-api-source">مصدر البيانات</label>
+                    <select id="mt-api-source">
+                      <option value="auto">كشف تلقائي (UM v6 / v7)</option>
+                      <option value="um_v6">User Manager v6</option>
+                      <option value="um_v7">User Manager v7</option>
+                      <option value="hotspot">كروت الهوتسبوت المحلية</option>
+                    </select>
+                  </div>
+                  <div class="field" style="justify-content:flex-end;">
+                    <button id="mt-api-test-btn" type="button" class="btn btn-secondary">اختبار الاتصال واكتشاف الإصدار</button>
+                  </div>
+                </div>
+                <div id="mt-api-test-res" class="field-hint" style="margin-top:8px;"></div>
+              </div>
+
+              <div id="imp-hotspot-box" class="sub-card" style="display:none;margin-bottom:14px;">
+                <div class="toolbar-group" style="justify-content:space-between;margin-bottom:10px;">
+                  <strong>إنشاء وطباعة كروت هوتسبوت محلية مباشرة على الراوتر (/ip/hotspot/user)</strong>
+                  <button id="hs-load-prof-btn" type="button" class="btn btn-secondary btn-sm">جلب بروفايلات الهوتسبوت من الراوتر</button>
+                </div>
+                <div class="form-grid" style="grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
+                  <div class="field"><label for="hs-profile">بروفايل الهوتسبوت *</label><input id="hs-profile" type="text" class="mono" list="hs-profile-list" placeholder="default"><datalist id="hs-profile-list"></datalist></div>
+                  <div class="field"><label for="hs-qty">العدد (1-2000)</label><input id="hs-qty" type="number" min="1" max="2000" value="50"></div>
+                  <div class="field"><label for="hs-prefix">بادئة (Prefix)</label><input id="hs-prefix" type="text" class="mono"></div>
+                  <div class="field"><label for="hs-suffix">نهاية (Suffix)</label><input id="hs-suffix" type="text" class="mono"></div>
+                  <div class="field"><label for="hs-ulen">طول الاسم</label><input id="hs-ulen" type="number" min="4" max="24" value="6"></div>
+                  <div class="field"><label for="hs-uchar">نمط الاسم</label><select id="hs-uchar"><option value="digits">أرقام فقط</option><option value="upper">أحرف كبيرة + أرقام</option><option value="lower">أحرف صغيرة + أرقام</option></select></div>
+                  <div class="field"><label for="hs-pmode">كلمة المرور</label><select id="hs-pmode"><option value="empty">بدون كلمة سر</option><option value="same">مطابقة للاسم</option><option value="random">عشوائية</option></select></div>
+                  <div class="field"><label for="hs-plen">طول المرور</label><input id="hs-plen" type="number" min="4" max="24" value="4"></div>
+                  <div class="field"><label for="hs-up-mins">حد الوقت (دقائق - 0 مفتوح)</label><input id="hs-up-mins" type="number" min="0" value="0"></div>
+                  <div class="field"><label for="hs-mb">حد البيانات (MB - 0 مفتوح)</label><input id="hs-mb" type="number" min="0" value="0"></div>
+                  <div class="field"><label for="hs-price">سعر الطباعة على الكرت</label><input id="hs-price" type="number" min="0" step="0.01" value="0"></div>
+                  <div class="field"><label for="hs-tpl">قالب الطباعة الفورية</label><select id="hs-tpl"></select></div>
+                </div>
+                <div class="toolbar-group" style="margin-top:12px;">
+                  <button id="hs-create-btn" type="button" class="btn btn-primary">توليد وحقن بالراوتر</button>
+                  <button id="hs-print-btn" type="button" class="btn btn-secondary" style="display:none;">طباعة كروت الهوتسبوت الآن</button>
+                </div>
+              </div>
+
+              <div id="imp-export-box" class="sub-card" style="display:none;margin-bottom:14px;">
+                <strong style="display:block;margin-bottom:8px;">التصدير العكسي (Zero Lock-in — العودة لمايكروتيك بدون فقدان الرصيد المتبقي)</strong>
+                <div class="form-grid" style="grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));">
+                  <div class="field">
+                    <label for="exp-target">النظام الهدف</label>
+                    <select id="exp-target">
+                      <option value="um_v6">User Manager v6</option>
+                      <option value="um_v7">User Manager v7</option>
+                      <option value="hotspot">Hotspot Local (/ip/hotspot/user)</option>
+                    </select>
+                  </div>
+                  <div class="field"><label for="exp-batch">تصدير دفعة معينة (أو الكل)</label><select id="exp-batch"></select></div>
+                  <div class="field"><label for="exp-customer">اسم Customer (لـ v6)</label><input id="exp-customer" type="text" class="mono" value="admin"></div>
+                  <div class="field" style="justify-content:flex-end;">
+                    <label class="check-row"><input id="exp-inc-exp" type="checkbox"><span>شمول الكروت المنتهية</span></label>
+                  </div>
+                </div>
+                <div class="toolbar-group" style="margin-top:12px;">
+                  <button id="exp-rsc-btn" type="button" class="btn btn-secondary">تحميل ملف .rsc جاهز</button>
+                  <button id="exp-push-btn" type="button" class="btn btn-primary">دفع مباشر للراوتر عبر API (8728)</button>
+                </div>
+                <div id="exp-push-res" class="field-hint" style="margin-top:8px;"></div>
               </div>
 
               <div id="imp-text-box" style="display:none;">
@@ -1119,7 +1207,7 @@
                 </div>
               </div>
 
-              <div class="toolbar-group">
+              <div id="imp-action-bar" class="toolbar-group">
                 <button id="imp-dry-run-btn" type="button" class="btn btn-secondary">معاينة قبل الحفظ (Dry-Run)</button>
                 <button id="imp-exec-btn" type="button" class="btn btn-primary" disabled>تنفيذ الاستيراد النهائي</button>
                 <button id="imp-print-after-btn" type="button" class="btn btn-secondary" style="display:none;">طباعة الكروت المستوردة الآن</button>
@@ -1135,28 +1223,79 @@
           </div>
         </section>
 
-        <!-- 6. المتصلون الآن -->
+        <!-- 6. المتصلون الآن + سجل الجلسات الكامل -->
         <section id="view-sessions" class="view-panel">
           <div class="panel">
             <div class="panel-header">
-              <h2 class="panel-title">الجلسات النشطة في الذاكرة الحية</h2>
+              <div class="toolbar-group">
+                <h2 class="panel-title">إدارة الجلسات</h2>
+                <div class="studio-seg">
+                  <button type="button" class="seg-btn sess-tab-btn active" data-sesstab="live">الجلسات النشطة الآن</button>
+                  <button type="button" class="seg-btn sess-tab-btn" data-sesstab="history">سجل الجلسات الكامل</button>
+                </div>
+              </div>
               <span class="field-hint">الفصل يرسل Disconnect-Request عبر المنفذ 3799</span>
             </div>
-            <div class="table-wrap">
-              <table class="responsive-cards">
-                <thead>
-                  <tr>
-                    <th>الكرت</th>
-                    <th>الراوتر (NAS)</th>
-                    <th>IP العميل</th>
-                    <th>MAC الجهاز</th>
-                    <th>مدة الجلسة</th>
-                    <th>التحميل / الرفع</th>
-                    <th>إجراء</th>
-                  </tr>
-                </thead>
-                <tbody id="sessions-body"></tbody>
-              </table>
+
+            <div id="sess-panel-live">
+              <div class="table-wrap">
+                <table class="responsive-cards">
+                  <thead>
+                    <tr>
+                      <th>الكرت</th>
+                      <th>الراوتر (NAS)</th>
+                      <th>IP العميل</th>
+                      <th>MAC الجهاز</th>
+                      <th>مدة الجلسة</th>
+                      <th>الرفع / التحميل</th>
+                      <th>إجراء</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sessions-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="sess-panel-history" class="panel-body" style="display:none;">
+              <div class="form-grid" style="grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));margin-bottom:12px;">
+                <div class="field"><label for="sh-q">بحث (كرت/MAC/IP)</label><input id="sh-q" type="text" placeholder="اسم الكرت أو MAC..."></div>
+                <div class="field"><label for="sh-nas">IP الراوتر</label><input id="sh-nas" type="text" class="mono" placeholder="الكل"></div>
+                <div class="field"><label for="sh-port">المنفذ / القطاع</label><input id="sh-port" type="text" placeholder="vlan10 / AP..."></div>
+                <div class="field"><label for="sh-cause">سبب الإنهاء</label><input id="sh-cause" type="text" placeholder="User-Request..."></div>
+                <div class="field"><label for="sh-from">من تاريخ</label><input id="sh-from" type="date"></div>
+                <div class="field"><label for="sh-to">إلى تاريخ</label><input id="sh-to" type="date"></div>
+              </div>
+              <div class="toolbar-group" style="justify-content:space-between;margin-bottom:12px;">
+                <div class="toolbar-group">
+                  <button id="sh-search-btn" type="button" class="btn btn-primary btn-sm">بحث في السجل</button>
+                  <button id="sh-export-btn" type="button" class="btn btn-secondary btn-sm">تصدير CSV</button>
+                </div>
+                <div id="sh-totals-bar" class="field-hint"></div>
+              </div>
+              <div class="table-wrap">
+                <table class="responsive-cards">
+                  <thead>
+                    <tr>
+                      <th>الكرت</th>
+                      <th>الراوتر / القطاع</th>
+                      <th>IP / MAC</th>
+                      <th>بداية / نهاية</th>
+                      <th>المدة</th>
+                      <th>الرفع (UL) / التحميل (DL)</th>
+                      <th>سبب الإنهاء</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sessions-history-body"></tbody>
+                </table>
+              </div>
+              <div class="pager-bar" style="margin-top:12px;">
+                <span id="sh-pg-info" class="field-hint"></span>
+                <div class="toolbar-group">
+                  <button id="sh-pg-prev" type="button" class="btn btn-secondary btn-sm">السابق</button>
+                  <span id="sh-pg-label" class="mono" style="font-size:12px;padding:0 6px;">1 / 1</span>
+                  <button id="sh-pg-next" type="button" class="btn btn-secondary btn-sm">التالي</button>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -1217,8 +1356,28 @@
                   <input id="p-up-mins" type="number" min="0" value="120">
                 </div>
                 <div class="field">
-                  <label for="p-quota-mb">حد البيانات (MB — 0 مفتوح)</label>
+                  <label for="p-quota-mb">حد البيانات الإجمالي (MB — 0 مفتوح)</label>
                   <input id="p-quota-mb" type="number" min="0" value="0">
+                </div>
+                <div class="field">
+                  <label for="p-dl-mb">حد التحميل Download (MB — 0 مفتوح)</label>
+                  <input id="p-dl-mb" type="number" min="0" value="0">
+                </div>
+                <div class="field">
+                  <label for="p-ul-mb">حد الرفع Upload (MB — 0 مفتوح)</label>
+                  <input id="p-ul-mb" type="number" min="0" value="0">
+                </div>
+                <div class="field">
+                  <label for="p-pool">IP Pool اختياري (`Framed-Pool`)</label>
+                  <input id="p-pool" type="text" class="mono" placeholder="اختياري">
+                </div>
+                <div class="field">
+                  <label for="p-interim">فترة التحديث المحاسبي (ثانية، 0 لتعطيل)</label>
+                  <input id="p-interim" type="number" min="0" max="86400" value="300">
+                </div>
+                <div class="field">
+                  <label for="p-allowed-nas">تقييد براوتر محدد (NAS)</label>
+                  <select id="p-allowed-nas"><option value="">كل الراوترات</option></select>
                 </div>
                 <div class="field">
                   <label for="p-shared">الأجهزة المتزامنة (shared_users)</label>
@@ -1628,6 +1787,7 @@
                   <div class="field"><label for="s-tz">المنطقة الزمنية</label><input id="s-tz" type="text" class="mono" value="Asia/Aden"></div>
                   <div class="field"><label for="s-stale">تنظيف الجلسات العالقة (دقائق)</label><input id="s-stale" type="number" min="1" value="15"></div>
                   <div class="field"><label for="s-flush">فترة تفريغ الرام للقرص (ثانية)</label><input id="s-flush" type="number" min="5" value="30"></div>
+                  <div class="field"><label for="s-interim">فترة Acct-Interim الافتراضية (ثانية)</label><input id="s-interim" type="number" min="0" max="86400" value="300"></div>
                   <div class="field"><label for="s-bf-max">الحد الأقصى للتخمين</label><input id="s-bf-max" type="number" min="1" value="10"></div>
                   <div class="field"><label for="s-bf-block">مدة الحظر المؤقت (ثانية)</label><input id="s-bf-block" type="number" min="10" value="300"></div>
                   <div class="field">
@@ -1716,9 +1876,12 @@
                     <label for="u-role">الدور / الصلاحية</label>
                     <select id="u-role">
                       <option value="owner">مالك النظام (Owner)</option>
+                      <option value="admin">مدير النظام (Admin)</option>
+                      <option value="operator">مشغل (Operator)</option>
                       <option value="accountant">محاسب (Accountant)</option>
                       <option value="technician">فني شبكات (Technician)</option>
                       <option value="reseller">بقالة / موزع (Reseller)</option>
+                      <option value="viewer">مراقب قراءة فقط (Viewer)</option>
                     </select>
                   </div>
                   <div id="u-pos-wrap" class="field" style="display:none;"><label for="u-reseller">نقطة البيع المربوطة</label><select id="u-reseller"></select></div>
@@ -1788,7 +1951,9 @@
   <!-- قائمة الكليك يمين للكروت -->
   <div id="ctx-menu" class="ctx-menu">
     <button type="button" class="ctx-item" data-ctx="details">عرض تفاصيل وسجل الجلسات</button>
+    <button type="button" class="ctx-item" data-ctx="edit">تعديل بيانات الكرت / القيود</button>
     <button type="button" class="ctx-item" data-ctx="extend">تمديد الرصيد + تحديث CoA</button>
+    <button type="button" class="ctx-item" data-ctx="reset">تصفير عدادات الكرت (Reset)</button>
     <button type="button" class="ctx-item" data-ctx="print1">طباعة كرت واحد</button>
     <button type="button" class="ctx-item" data-ctx="toggle">تفعيل / إيقاف</button>
     <button type="button" class="ctx-item" data-ctx="unlock">فك تقييد MAC</button>
@@ -1837,19 +2002,24 @@
 
   <!-- نافذة إنشاء / تعديل كرت فردي -->
   <div id="single-voucher-modal" class="modal-backdrop">
-    <div class="modal-dialog" style="max-width:480px;">
+    <div class="modal-dialog" style="max-width:560px;">
       <div class="modal-head">
-        <strong id="sv-title">إنشاء كرت فردي</strong>
+        <strong id="sv-title">إنشاء / تعديل كرت فردي</strong>
         <button id="sv-close" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
       </div>
       <div class="modal-body">
-        <form id="sv-form" class="form-grid" style="grid-template-columns:1fr;">
+        <form id="sv-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
           <input type="hidden" id="sv-id">
-          <div class="field"><label for="sv-username">رمز الدخول</label><input id="sv-username" type="text" class="mono" required></div>
-          <div class="field"><label for="sv-password">كلمة المرور (فارغة بدون كلمة سر)</label><input id="sv-password" type="text" class="mono"></div>
+          <div class="field"><label for="sv-username">رمز الدخول *</label><input id="sv-username" type="text" class="mono" required></div>
+          <div class="field"><label for="sv-password">كلمة المرور (فارغة بدون سر)</label><input id="sv-password" type="text" class="mono"></div>
           <div class="field"><label for="sv-profile">الباقة</label><select id="sv-profile" required></select></div>
           <div class="field"><label for="sv-lockmac">قفل MAC الفردي</label><select id="sv-lockmac"><option value="">حسب الباقة</option><option value="0">معطّل</option><option value="1">مفعّل</option></select></div>
-          <button type="submit" class="btn btn-primary">حفظ الكرت</button>
+          <div class="field"><label for="sv-dl-mb">حد التحميل Download (MB - اختياري)</label><input id="sv-dl-mb" type="number" min="0" value="0"></div>
+          <div class="field"><label for="sv-ul-mb">حد الرفع Upload (MB - اختياري)</label><input id="sv-ul-mb" type="number" min="0" value="0"></div>
+          <div class="field"><label for="sv-framed-ip">IP ثابت (`Framed-IP` اختياري)</label><input id="sv-framed-ip" type="text" class="mono" placeholder="مثال: 10.10.0.55"></div>
+          <div class="field"><label for="sv-framed-pool">IP Pool (`Framed-Pool` اختياري)</label><input id="sv-framed-pool" type="text" class="mono" placeholder="اختياري"></div>
+          <div class="field" style="grid-column:1 / -1;"><label for="sv-allowed-nas">تقييد براوتر محدد (NAS)</label><select id="sv-allowed-nas"><option value="">حسب الباقة</option></select></div>
+          <button type="submit" class="btn btn-primary" style="grid-column:1 / -1;">حفظ الكرت</button>
         </form>
       </div>
     </div>
@@ -2002,7 +2172,7 @@
     تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل 772432226
   </footer>
 
-  <script src="/qrcode.js?v=3.0"></script>
-  <script src="/app.js?v=3.0"></script>
+  <script src="/qrcode.js?v=4.0"></script>
+  <script src="/app.js?v=4.0"></script>
 </body>
 </html>

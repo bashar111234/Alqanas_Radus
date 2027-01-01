@@ -40,7 +40,9 @@ pub const ATTR_ACCT_INPUT_GIGAWORDS: u8 = 52;
 pub const ATTR_ACCT_OUTPUT_GIGAWORDS: u8 = 53;
 pub const ATTR_CHAP_CHALLENGE: u8 = 60;
 pub const ATTR_MESSAGE_AUTHENTICATOR: u8 = 80;
+pub const ATTR_ACCT_INTERIM_INTERVAL: u8 = 85;
 pub const ATTR_NAS_PORT_ID: u8 = 87;
+pub const ATTR_FRAMED_POOL: u8 = 88;
 
 pub const VENDOR_MIKROTIK: u32 = 14988;
 pub const MIKROTIK_RECV_LIMIT: u8 = 1;
@@ -199,6 +201,32 @@ impl RadiusPacket {
             return None;
         }
         Some(Ipv4Addr::new(b[0], b[1], b[2], b[3]))
+    }
+
+    /// Extract a RADIUS Vendor-Specific (Attr 26) sub-attribute for `vendor_id` and `vendor_type`.
+    pub fn get_vsa(&self, vendor_id: u32, vendor_type: u8) -> Option<&[u8]> {
+        for a in &self.attrs {
+            if a.attr_type != ATTR_VENDOR_SPECIFIC || a.value.len() < 6 {
+                continue;
+            }
+            let vid = u32::from_be_bytes([a.value[0], a.value[1], a.value[2], a.value[3]]);
+            if vid != vendor_id {
+                continue;
+            }
+            let mut pos = 4;
+            while pos + 2 <= a.value.len() {
+                let vtype = a.value[pos];
+                let vlen = a.value[pos + 1] as usize;
+                if vlen < 2 || pos + vlen > a.value.len() {
+                    break;
+                }
+                if vtype == vendor_type {
+                    return Some(&a.value[pos + 2..pos + vlen]);
+                }
+                pos += vlen;
+            }
+        }
+        None
     }
 
     /// Verify `Message-Authenticator` (Attr 80) HMAC-MD5 against raw packet bytes.

@@ -166,8 +166,29 @@ pub struct SessionClaims {
 }
 
 /// Check if a role string is permitted within an allowed roles slice.
+/// Treats `"owner"` and `"admin"` as synonymous full administrators, and allows
+/// `"technician"` when `"operator"` is listed for backwards compatibility.
 pub fn role_allowed(role: &str, allowed: &[&str]) -> bool {
-    allowed.iter().any(|&r| r == role)
+    let norm = match role {
+        "admin" => "owner",
+        other => other,
+    };
+    if norm == "owner" {
+        return allowed
+            .iter()
+            .any(|&r| matches!(r, "owner" | "admin" | "operator" | "technician" | "accountant"));
+    }
+    allowed.iter().any(|&a| {
+        let a_norm = match a {
+            "admin" => "owner",
+            other => other,
+        };
+        if a_norm == "operator" {
+            matches!(norm, "operator" | "technician")
+        } else {
+            a_norm == norm
+        }
+    })
 }
 
 /// Sign an admin session token (`payload_hex.sig_hex`) valid for `ttl_sec`.

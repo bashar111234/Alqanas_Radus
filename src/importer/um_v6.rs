@@ -3,7 +3,7 @@ use crate::importer::{
     ImportedProfileSpec, ImportedVoucherRecord,
 };
 use anyhow::{bail, Result};
-use chrono::NaiveDateTime;
+use chrono::{NaiveDateTime, TimeZone};
 use std::collections::HashMap;
 
 pub struct ParsedImportBundle {
@@ -24,8 +24,13 @@ pub const ROUTEROS_V6_EXPORT_SCRIPT: &str = r#"{
   :put "Exported um6_users.txt, um6_profiles.txt, um6_limits.txt (supports 15,000+ users without 4KB cap).";
 }"#;
 
-/// Parse RouterOS `end-time` / expiry string (e.g. `dec/30/2026 23:59:59`, `2026-12-30 23:59:59`, or Unix timestamp).
+/// Parse RouterOS `end-time` / expiry string in the configured local timezone (`Asia/Aden` by default).
 pub fn parse_ros_end_time(raw: &str) -> Option<i64> {
+    parse_ros_end_time_in_tz(raw, "Asia/Aden")
+}
+
+/// Parse RouterOS `end-time` / expiry string interpreting naive date/times in `tz_name` (not UTC).
+pub fn parse_ros_end_time_in_tz(raw: &str, tz_name: &str) -> Option<i64> {
     let s = raw.trim().trim_matches('"');
     if s.is_empty() || matches!(s, "none" | "unlimited" | "infinity" | "-") {
         return None;
@@ -33,6 +38,7 @@ pub fn parse_ros_end_time(raw: &str) -> Option<i64> {
     if let Ok(ts) = s.parse::<i64>() {
         return if ts > 0 { Some(ts) } else { None };
     }
+    let tz = crate::time_guard::parse_tz(tz_name);
     let fmts = [
         "%b/%d/%Y %H:%M:%S",
         "%Y-%m-%d %H:%M:%S",
@@ -43,11 +49,15 @@ pub fn parse_ros_end_time(raw: &str) -> Option<i64> {
     ];
     for fmt in fmts {
         if let Ok(ndt) = NaiveDateTime::parse_from_str(s, fmt) {
-            return Some(ndt.and_utc().timestamp());
+            if let Some(dt) = tz.from_local_datetime(&ndt).earliest() {
+                return Some(dt.timestamp());
+            }
         }
         if let Ok(nd) = chrono::NaiveDate::parse_from_str(s, fmt) {
             if let Some(ndt) = nd.and_hms_opt(23, 59, 59) {
-                return Some(ndt.and_utc().timestamp());
+                if let Some(dt) = tz.from_local_datetime(&ndt).earliest() {
+                    return Some(dt.timestamp());
+                }
             }
         }
     }
@@ -56,6 +66,16 @@ pub fn parse_ros_end_time(raw: &str) -> Option<i64> {
 
 /// Parse RouterOS v6 User Manager `print detail without-paging`, `print terse`, or CSV export.
 pub fn parse_um_v6_text(input: &str, default_profile: &str, now: i64) -> Result<ParsedImportBundle> {
+    parse_um_v6_text_in_tz(input, default_profile, now, "Asia/Aden")
+}
+
+/// Timezone-aware RouterOS v6 User Manager parser.
+pub fn parse_um_v6_text_in_tz(
+    input: &str,
+    default_profile: &str,
+    now: i64,
+    tz_name: &str,
+) -> Result<ParsedImportBundle> {
     let text = input.trim_start_matches('\u{feff}').trim();
     if text.is_empty() {
         bail!("المحتوى فارغ؛ الصق مخرجات التصدير أو ملف um6_users.txt / CSV أولاً");
@@ -87,17 +107,17 @@ pub fn parse_um_v6_text(input: &str, default_profile: &str, now: i64) -> Result<
             looks_like_numbered_item(l) || !raw_lines.iter().any(|rl| rl.starts_with("     ") || rl.starts_with("\t"))
         });
         if is_single_line_terse && !text.contains("Flags:") && non_empty.iter().all(|l| l.contains('=')) {
-            return parse_v6_terse_lines(&non_empty, default_profile, now);
+            return parse_v6_terse_lines(&non_empty, default_profile, now, tz_name);
         }
-        return parse_v6_detail_output(&raw_lines, default_profile, now);
+        return parse_v6_detail_output(&raw_lines, default_profile, now, tz_name);
     }
 
     let first = non_empty[0];
     if first.contains("username=") || first.contains("name=") {
-        return parse_v6_terse_lines(&non_empty, default_profile, now);
+        return parse_v6_terse_lines(&non_empty, default_profile, now, tz_name);
     }
 
-    parse_csv_records(&non_empty, default_profile, "um6_csv", now)
+    parse_csv_records_in_tz(&non_empty, default_profile, "um6_csv", now, tz_name)
 }
 
 fn looks_like_numbered_item(trimmed: &str) -> bool {
@@ -155,6 +175,7 @@ fn parse_v6_detail_output(
     raw_lines: &[&str],
     default_profile: &str,
     now: i64,
+    tz_name: &str,
 ) -> Result<ParsedImportBundle> {
     let mut blocks: Vec<(bool, Option<String>, String)> = Vec::new();
     let mut cur_disabled = false;
@@ -325,7 +346,7 @@ fn parse_v6_detail_output(
         let expires_at = kv
             .get("end-time")
             .or_else(|| kv.get("expires-at"))
-            .and_then(|s| parse_ros_end_time(s));
+            .and_then(|s| parse_ros_end_time_in_tz(s, tz_name));
         let comment = kv
             .get("comment")
             .map(|s| s.trim().to_string())
@@ -379,6 +400,16 @@ pub fn parse_csv_records(
     default_profile: &str,
     format_name: &str,
     now: i64,
+) -> Result<ParsedImportBundle> {
+    parse_csv_records_in_tz(lines, default_profile, format_name, now, "Asia/Aden")
+}
+
+pub fn parse_csv_records_in_tz(
+    lines: &[&str],
+    default_profile: &str,
+    format_name: &str,
+    now: i64,
+    tz_name: &str,
 ) -> Result<ParsedImportBundle> {
     let mut profiles_map: HashMap<String, ImportedProfileSpec> = HashMap::new();
     let mut filtered_lines: Vec<&str> = Vec::with_capacity(lines.len());
@@ -528,7 +559,7 @@ pub fn parse_csv_records(
 
         let expires_at = exp_idx
             .and_then(|i| cols.get(i))
-            .and_then(|s| parse_ros_end_time(s));
+            .and_then(|s| parse_ros_end_time_in_tz(s, tz_name));
 
         let comment = cmt_idx
             .and_then(|i| cols.get(i))
@@ -579,6 +610,7 @@ fn parse_v6_terse_lines(
     lines: &[&str],
     default_profile: &str,
     now: i64,
+    tz_name: &str,
 ) -> Result<ParsedImportBundle> {
     let mut profiles_map: HashMap<String, ImportedProfileSpec> = HashMap::new();
     let mut vouchers = Vec::new();
@@ -649,7 +681,7 @@ fn parse_v6_terse_lines(
         let expires_at = kv
             .get("end-time")
             .or_else(|| kv.get("expires-at"))
-            .and_then(|s| parse_ros_end_time(s));
+            .and_then(|s| parse_ros_end_time_in_tz(s, tz_name));
         let comment = kv
             .get("comment")
             .map(|s| s.trim().to_string())

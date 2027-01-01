@@ -1,16 +1,23 @@
 use crate::db::DbWriteCmd;
 use crate::models::{NasClient, Profile, VoucherLookupRow, VoucherStatus};
 use crate::radius::coa;
+use crate::radius::mschapv2::{
+    verify_mschapv2, MsChapV2Verification, MS_CHAP2_RESPONSE, MS_CHAP2_SUCCESS, MS_CHAP_CHALLENGE,
+    MS_MPPE_ENCRYPTION_POLICY, MS_MPPE_ENCRYPTION_TYPES, MS_MPPE_RECV_KEY, MS_MPPE_SEND_KEY,
+    VENDOR_MICROSOFT,
+};
 use crate::radius::packet::{
-    RadiusAttr, RadiusPacket, ATTR_CALLED_STATION_ID, ATTR_CALLING_STATION_ID,
-    ATTR_CHAP_PASSWORD, ATTR_FRAMED_IP_ADDRESS, ATTR_NAS_PORT_ID, ATTR_REPLY_MESSAGE,
-    ATTR_SESSION_TIMEOUT, ATTR_USER_NAME, ATTR_USER_PASSWORD, CODE_ACCESS_ACCEPT,
-    CODE_ACCESS_REJECT, MIKROTIK_ADDRESS_LIST, MIKROTIK_GROUP, MIKROTIK_RATE_LIMIT,
-    MIKROTIK_TOTAL_LIMIT, MIKROTIK_TOTAL_LIMIT_GIGAWORDS, VENDOR_MIKROTIK,
+    RadiusAttr, RadiusPacket, ATTR_ACCT_INTERIM_INTERVAL, ATTR_CALLED_STATION_ID,
+    ATTR_CALLING_STATION_ID, ATTR_CHAP_PASSWORD, ATTR_FRAMED_IP_ADDRESS, ATTR_FRAMED_POOL,
+    ATTR_NAS_PORT_ID, ATTR_REPLY_MESSAGE, ATTR_SESSION_TIMEOUT, ATTR_USER_NAME, ATTR_USER_PASSWORD,
+    CODE_ACCESS_ACCEPT, CODE_ACCESS_REJECT, MIKROTIK_ADDRESS_LIST, MIKROTIK_GROUP,
+    MIKROTIK_RATE_LIMIT, MIKROTIK_RECV_LIMIT, MIKROTIK_RECV_LIMIT_GIGAWORDS, MIKROTIK_TOTAL_LIMIT,
+    MIKROTIK_TOTAL_LIMIT_GIGAWORDS, MIKROTIK_XMIT_LIMIT, MIKROTIK_XMIT_LIMIT_GIGAWORDS,
+    VENDOR_MIKROTIK,
 };
 use crate::state::AppState;
 use crate::time_guard::{date_str_in_tz, is_time_sane, remaining_window_sec};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::net::UdpSocket;
 use tracing::{debug, warn};
@@ -132,9 +139,43 @@ pub async fn handle_access_request(
         }
     };
 
-    // Verify PAP or HTTP CHAP password (NULL password is treated as empty string "")
+    // Verify MS-CHAPv2, HTTP/PPP CHAP, or PAP password (NULL password treated as empty "")
     let expected_pw = voucher.password.as_deref().unwrap_or("");
-    let auth_ok = if pkt.get_bytes(ATTR_CHAP_PASSWORD).is_some() {
+    let mut mschapv2_ok: Option<MsChapV2Verification> = None;
+    let auth_ok = if let (Some(ch), Some(ms2)) = (
+        pkt.get_vsa(VENDOR_MICROSOFT, MS_CHAP_CHALLENGE),
+        pkt.get_vsa(VENDOR_MICROSOFT, MS_CHAP2_RESPONSE),
+    ) {
+        let raw_user = pkt.get_string(ATTR_USER_NAME).unwrap_or_default();
+        let verified = verify_mschapv2(
+            &raw_user,
+            expected_pw,
+            ch,
+            ms2,
+            nas.secret.as_bytes(),
+            &pkt.authenticator,
+        )
+        .or_else(|| {
+            if raw_user != voucher.username {
+                verify_mschapv2(
+                    &voucher.username,
+                    expected_pw,
+                    ch,
+                    ms2,
+                    nas.secret.as_bytes(),
+                    &pkt.authenticator,
+                )
+            } else {
+                None
+            }
+        });
+        if verified.is_some() {
+            mschapv2_ok = verified;
+            true
+        } else {
+            false
+        }
+    } else if pkt.get_bytes(ATTR_CHAP_PASSWORD).is_some() {
         pkt.verify_chap_password(expected_pw).unwrap_or(false)
     } else if pkt.get_bytes(ATTR_USER_PASSWORD).is_some() {
         pkt.decrypt_pap_password(&nas.secret)
@@ -181,12 +222,9 @@ pub async fn handle_access_request(
         return;
     }
 
-    let current_status = VoucherStatus::from_str(&voucher.status);
-    match current_status {
-        VoucherStatus::Disabled
-        | VoucherStatus::ExpiredValidity
-        | VoucherStatus::ExpiredUptime
-        | VoucherStatus::ExpiredQuota => {
+    let mut voucher = voucher;
+    if let Some(req_nas_id) = voucher.effective_allowed_nas_id() {
+        if req_nas_id != nas.id {
             send_reject(
                 &state,
                 &sock,
@@ -196,14 +234,13 @@ pub async fn handle_access_request(
                 include_msg_auth,
                 &voucher.username,
                 &calling_station_id,
-                current_status.as_str(),
-                current_status.arabic_reason(),
+                "nas_not_allowed",
+                "هذا الكرت مقيد براوتر آخر ولا يمكن استخدامه هنا",
                 now,
             )
             .await;
             return;
         }
-        VoucherStatus::Unused | VoucherStatus::Active => {}
     }
 
     if !is_time_sane(now, cfg.last_known_time, cfg.time_guard_enabled) {
@@ -222,6 +259,90 @@ pub async fn handle_access_request(
         )
         .await;
         return;
+    }
+
+    let mut current_status = VoucherStatus::from_str(&voucher.status);
+    match current_status {
+        VoucherStatus::Disabled => {
+            send_reject(
+                &state,
+                &sock,
+                peer,
+                &pkt,
+                &nas,
+                include_msg_auth,
+                &voucher.username,
+                &calling_station_id,
+                current_status.as_str(),
+                current_status.arabic_reason(),
+                now,
+            )
+            .await;
+            return;
+        }
+        VoucherStatus::ExpiredValidity
+        | VoucherStatus::ExpiredUptime
+        | VoucherStatus::ExpiredQuota => {
+            let promoted = state
+                .db
+                .send_write(|reply| DbWriteCmd::TryPromoteQueuedProfile {
+                    voucher_id: voucher.id,
+                    now,
+                    reply,
+                })
+                .await;
+            if matches!(promoted, Ok(Some(_))) {
+                if let Ok(Some(reloaded)) = state
+                    .db
+                    .lookup_voucher_for_auth(
+                        voucher.username.clone(),
+                        voucher.username_norm.clone(),
+                        cfg.case_insensitive_username,
+                    )
+                    .await
+                {
+                    voucher = reloaded;
+                    current_status = VoucherStatus::from_str(&voucher.status);
+                    if let Some(req_nas_id) = voucher.effective_allowed_nas_id() {
+                        if req_nas_id != nas.id {
+                            send_reject(
+                                &state,
+                                &sock,
+                                peer,
+                                &pkt,
+                                &nas,
+                                include_msg_auth,
+                                &voucher.username,
+                                &calling_station_id,
+                                "nas_not_allowed",
+                                "الباقة الجديدة مقيدة براوتر آخر",
+                                now,
+                            )
+                            .await;
+                            return;
+                        }
+                    }
+                }
+            }
+            if !matches!(current_status, VoucherStatus::Unused | VoucherStatus::Active) {
+                send_reject(
+                    &state,
+                    &sock,
+                    peer,
+                    &pkt,
+                    &nas,
+                    include_msg_auth,
+                    &voucher.username,
+                    &calling_station_id,
+                    current_status.as_str(),
+                    current_status.arabic_reason(),
+                    now,
+                )
+                .await;
+                return;
+            }
+        }
+        VoucherStatus::Unused | VoucherStatus::Active => {}
     }
 
     let window_remaining = remaining_window_sec(
@@ -275,27 +396,100 @@ pub async fn handle_access_request(
         }
     }
 
-    // Aggregate any currently active sessions for this voucher in O(1) from DashMap
-    let mut live_sessions = state.get_voucher_live_sessions(voucher.id);
-    let live_uptime: i64 = live_sessions.iter().map(|s| s.session_time_sec).sum();
-    let live_bytes: i64 = live_sessions
-        .iter()
-        .map(|s| s.bytes_in.saturating_add(s.bytes_out))
-        .sum();
+    // Aggregate active sessions & check validity/uptime/total/download/upload limits (promoting queued profile if exhausted)
+    let mut live_sessions;
+    let mut computed_expires_at;
+    let mut uptime_limit;
+    let mut quota_limit;
+    let mut download_limit;
+    let mut upload_limit;
+    let mut total_uptime_used;
+    let mut total_bytes_used;
+    let mut total_dl_used;
+    let mut total_ul_used;
 
-    let computed_expires_at = compute_effective_expires_at(&voucher, &voucher.profile, now);
+    let mut attempt = 0u8;
+    loop {
+        live_sessions = state.get_voucher_live_sessions(voucher.id);
+        let live_uptime: i64 = live_sessions.iter().map(|s| s.session_time_sec).sum();
+        let live_in: i64 = live_sessions.iter().map(|s| s.bytes_in).sum();
+        let live_out: i64 = live_sessions.iter().map(|s| s.bytes_out).sum();
+        let live_bytes: i64 = live_in.saturating_add(live_out);
 
-    if let Some(exp) = computed_expires_at {
-        if now >= exp {
+        computed_expires_at = compute_effective_expires_at(&voucher, &voucher.profile, now);
+        uptime_limit = if voucher.profile.uptime_limit_sec > 0 {
+            Some(voucher.profile.uptime_limit_sec.saturating_add(voucher.extra_uptime_sec))
+        } else {
+            None
+        };
+        quota_limit = if voucher.profile.quota_limit_bytes > 0 {
+            Some(voucher.profile.quota_limit_bytes.saturating_add(voucher.extra_quota_bytes))
+        } else {
+            None
+        };
+        let eff_dl = voucher.effective_download_limit();
+        download_limit = if eff_dl > 0 { Some(eff_dl) } else { None };
+        let eff_ul = voucher.effective_upload_limit();
+        upload_limit = if eff_ul > 0 { Some(eff_ul) } else { None };
+
+        total_uptime_used = voucher.uptime_used_sec.saturating_add(live_uptime);
+        total_bytes_used = voucher
+            .bytes_in
+            .saturating_add(voucher.bytes_out)
+            .saturating_add(live_bytes);
+        total_dl_used = voucher.bytes_out.saturating_add(live_out);
+        total_ul_used = voucher.bytes_in.saturating_add(live_in);
+
+        let exhausted: Option<(&'static str, &'static str)> = if computed_expires_at.map(|e| now >= e).unwrap_or(false) {
+            Some(("expired_validity", "انتهت الصلاحية الزمنية لهذا الكرت"))
+        } else if uptime_limit.map(|l| total_uptime_used >= l).unwrap_or(false) {
+            Some(("expired_uptime", "انتهى رصيد الوقت لهذا الكرت"))
+        } else if quota_limit.map(|l| total_bytes_used >= l).unwrap_or(false) {
+            Some(("expired_quota", "انتهى رصيد البيانات لهذا الكرت"))
+        } else if download_limit.map(|l| total_dl_used >= l).unwrap_or(false) {
+            Some(("expired_quota", "انتهى رصيد التحميل لهذا الكرت"))
+        } else if upload_limit.map(|l| total_ul_used >= l).unwrap_or(false) {
+            Some(("expired_quota", "انتهى رصيد الرفع لهذا الكرت"))
+        } else {
+            None
+        };
+
+        if let Some((exp_code, exp_msg)) = exhausted {
             let _ = state
                 .db
                 .send_write(|reply| DbWriteCmd::MarkVoucherStatus {
                     voucher_id: voucher.id,
-                    status: "expired_validity".to_string(),
+                    status: exp_code.to_string(),
                     expired_at: now,
                     reply,
                 })
                 .await;
+            if attempt == 0 && live_sessions.is_empty() {
+                let promoted = state
+                    .db
+                    .send_write(|reply| DbWriteCmd::TryPromoteQueuedProfile {
+                        voucher_id: voucher.id,
+                        now,
+                        reply,
+                    })
+                    .await;
+                if matches!(promoted, Ok(Some(_))) {
+                    if let Ok(Some(reloaded)) = state
+                        .db
+                        .lookup_voucher_for_auth(
+                            voucher.username.clone(),
+                            voucher.username_norm.clone(),
+                            cfg.case_insensitive_username,
+                        )
+                        .await
+                    {
+                        voucher = reloaded;
+                        current_status = VoucherStatus::from_str(&voucher.status);
+                        attempt += 1;
+                        continue;
+                    }
+                }
+            }
             send_reject(
                 &state,
                 &sock,
@@ -305,86 +499,14 @@ pub async fn handle_access_request(
                 include_msg_auth,
                 &voucher.username,
                 &calling_station_id,
-                "expired_validity",
-                "انتهت الصلاحية الزمنية لهذا الكرت",
+                exp_code,
+                exp_msg,
                 now,
             )
             .await;
             return;
         }
-    }
-
-    let uptime_limit = if voucher.profile.uptime_limit_sec > 0 {
-        Some(voucher.profile.uptime_limit_sec.saturating_add(voucher.extra_uptime_sec))
-    } else {
-        None
-    };
-    let total_uptime_used = voucher.uptime_used_sec.saturating_add(live_uptime);
-    if let Some(limit) = uptime_limit {
-        if total_uptime_used >= limit {
-            let _ = state
-                .db
-                .send_write(|reply| DbWriteCmd::MarkVoucherStatus {
-                    voucher_id: voucher.id,
-                    status: "expired_uptime".to_string(),
-                    expired_at: now,
-                    reply,
-                })
-                .await;
-            send_reject(
-                &state,
-                &sock,
-                peer,
-                &pkt,
-                &nas,
-                include_msg_auth,
-                &voucher.username,
-                &calling_station_id,
-                "expired_uptime",
-                "انتهى رصيد الوقت لهذا الكرت",
-                now,
-            )
-            .await;
-            return;
-        }
-    }
-
-    let quota_limit = if voucher.profile.quota_limit_bytes > 0 {
-        Some(voucher.profile.quota_limit_bytes.saturating_add(voucher.extra_quota_bytes))
-    } else {
-        None
-    };
-    let total_bytes_used = voucher
-        .bytes_in
-        .saturating_add(voucher.bytes_out)
-        .saturating_add(live_bytes);
-    if let Some(limit) = quota_limit {
-        if total_bytes_used >= limit {
-            let _ = state
-                .db
-                .send_write(|reply| DbWriteCmd::MarkVoucherStatus {
-                    voucher_id: voucher.id,
-                    status: "expired_quota".to_string(),
-                    expired_at: now,
-                    reply,
-                })
-                .await;
-            send_reject(
-                &state,
-                &sock,
-                peer,
-                &pkt,
-                &nas,
-                include_msg_auth,
-                &voucher.username,
-                &calling_station_id,
-                "expired_quota",
-                "انتهى رصيد البيانات لهذا الكرت",
-                now,
-            )
-            .await;
-            return;
-        }
+        break;
     }
 
     // Check shared_users limit and handle kick_oldest_on_limit via PoD (port 3799)
@@ -534,6 +656,77 @@ pub async fn handle_access_request(
             VENDOR_MIKROTIK,
             MIKROTIK_TOTAL_LIMIT_GIGAWORDS,
             high,
+        ));
+    }
+
+    if let Some(dl_limit) = download_limit {
+        let rem_dl = (dl_limit - total_dl_used).max(1) as u64;
+        let low = (rem_dl & 0xFFFF_FFFF) as u32;
+        let high = (rem_dl >> 32) as u32;
+        reply_attrs.push(RadiusAttr::vsa_u32(VENDOR_MIKROTIK, MIKROTIK_XMIT_LIMIT, low));
+        reply_attrs.push(RadiusAttr::vsa_u32(
+            VENDOR_MIKROTIK,
+            MIKROTIK_XMIT_LIMIT_GIGAWORDS,
+            high,
+        ));
+    }
+
+    if let Some(ul_limit) = upload_limit {
+        let rem_ul = (ul_limit - total_ul_used).max(1) as u64;
+        let low = (rem_ul & 0xFFFF_FFFF) as u32;
+        let high = (rem_ul >> 32) as u32;
+        reply_attrs.push(RadiusAttr::vsa_u32(VENDOR_MIKROTIK, MIKROTIK_RECV_LIMIT, low));
+        reply_attrs.push(RadiusAttr::vsa_u32(
+            VENDOR_MIKROTIK,
+            MIKROTIK_RECV_LIMIT_GIGAWORDS,
+            high,
+        ));
+    }
+
+    let interim_interval = voucher.effective_interim_interval(cfg.acct_interim_interval);
+    if interim_interval > 0 {
+        reply_attrs.push(RadiusAttr::u32_val(
+            ATTR_ACCT_INTERIM_INTERVAL,
+            interim_interval.min(u32::MAX as i64) as u32,
+        ));
+    }
+
+    if let Some(ip) = voucher
+        .framed_ip_address
+        .as_deref()
+        .and_then(|s| s.trim().parse::<Ipv4Addr>().ok())
+    {
+        reply_attrs.push(RadiusAttr::ipv4(ATTR_FRAMED_IP_ADDRESS, ip));
+    }
+    if let Some(pool) = voucher.effective_framed_pool() {
+        reply_attrs.push(RadiusAttr::string(ATTR_FRAMED_POOL, pool));
+    }
+
+    if let Some(ms2) = mschapv2_ok {
+        reply_attrs.push(RadiusAttr::vsa_bytes(
+            VENDOR_MICROSOFT,
+            MS_CHAP2_SUCCESS,
+            &ms2.success_attr,
+        ));
+        reply_attrs.push(RadiusAttr::vsa_u32(
+            VENDOR_MICROSOFT,
+            MS_MPPE_ENCRYPTION_POLICY,
+            1,
+        ));
+        reply_attrs.push(RadiusAttr::vsa_u32(
+            VENDOR_MICROSOFT,
+            MS_MPPE_ENCRYPTION_TYPES,
+            6,
+        ));
+        reply_attrs.push(RadiusAttr::vsa_bytes(
+            VENDOR_MICROSOFT,
+            MS_MPPE_SEND_KEY,
+            &ms2.mppe_send_key_attr,
+        ));
+        reply_attrs.push(RadiusAttr::vsa_bytes(
+            VENDOR_MICROSOFT,
+            MS_MPPE_RECV_KEY,
+            &ms2.mppe_recv_key_attr,
         ));
     }
 

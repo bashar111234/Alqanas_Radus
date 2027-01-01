@@ -3,8 +3,9 @@ use crate::radius::packet::{
     RadiusAttr, RadiusPacket, ATTR_ACCT_SESSION_ID, ATTR_CALLING_STATION_ID,
     ATTR_FRAMED_IP_ADDRESS, ATTR_NAS_IP_ADDRESS, ATTR_REPLY_MESSAGE, ATTR_SESSION_TIMEOUT,
     ATTR_USER_NAME, CODE_COA_ACK, CODE_COA_NAK, CODE_COA_REQUEST, CODE_DISCONNECT_ACK,
-    CODE_DISCONNECT_NAK, CODE_DISCONNECT_REQUEST, MIKROTIK_TOTAL_LIMIT,
-    MIKROTIK_TOTAL_LIMIT_GIGAWORDS, VENDOR_MIKROTIK,
+    CODE_DISCONNECT_NAK, CODE_DISCONNECT_REQUEST, MIKROTIK_RECV_LIMIT,
+    MIKROTIK_RECV_LIMIT_GIGAWORDS, MIKROTIK_TOTAL_LIMIT, MIKROTIK_TOTAL_LIMIT_GIGAWORDS,
+    MIKROTIK_XMIT_LIMIT, MIKROTIK_XMIT_LIMIT_GIGAWORDS, VENDOR_MIKROTIK,
 };
 use anyhow::{Context, Result};
 use rand::Rng;
@@ -57,6 +58,30 @@ pub async fn send_coa_update(
     session_timeout: Option<u32>,
     total_limit_bytes: Option<u64>,
 ) -> Result<CoaOutcome> {
+    send_coa_update_limits(
+        nas,
+        username,
+        acct_session_id,
+        framed_ip,
+        session_timeout,
+        total_limit_bytes,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Send a RADIUS CoA-Request (Code 43) supporting total, download (`Xmit`), and upload (`Recv`) 64-bit limits.
+pub async fn send_coa_update_limits(
+    nas: &NasClient,
+    username: &str,
+    acct_session_id: &str,
+    framed_ip: Option<&str>,
+    session_timeout: Option<u32>,
+    total_limit_bytes: Option<u64>,
+    download_limit_bytes: Option<u64>,
+    upload_limit_bytes: Option<u64>,
+) -> Result<CoaOutcome> {
     let mut attrs = vec![
         RadiusAttr::string(ATTR_USER_NAME, username),
         RadiusAttr::string(ATTR_ACCT_SESSION_ID, acct_session_id),
@@ -74,6 +99,26 @@ pub async fn send_coa_update(
         attrs.push(RadiusAttr::vsa_u32(
             VENDOR_MIKROTIK,
             MIKROTIK_TOTAL_LIMIT_GIGAWORDS,
+            high,
+        ));
+    }
+    if let Some(dl) = download_limit_bytes {
+        let low = (dl & 0xFFFF_FFFF) as u32;
+        let high = (dl >> 32) as u32;
+        attrs.push(RadiusAttr::vsa_u32(VENDOR_MIKROTIK, MIKROTIK_XMIT_LIMIT, low));
+        attrs.push(RadiusAttr::vsa_u32(
+            VENDOR_MIKROTIK,
+            MIKROTIK_XMIT_LIMIT_GIGAWORDS,
+            high,
+        ));
+    }
+    if let Some(ul) = upload_limit_bytes {
+        let low = (ul & 0xFFFF_FFFF) as u32;
+        let high = (ul >> 32) as u32;
+        attrs.push(RadiusAttr::vsa_u32(VENDOR_MIKROTIK, MIKROTIK_RECV_LIMIT, low));
+        attrs.push(RadiusAttr::vsa_u32(
+            VENDOR_MIKROTIK,
+            MIKROTIK_RECV_LIMIT_GIGAWORDS,
             high,
         ));
     }

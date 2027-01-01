@@ -1,9 +1,14 @@
 use crate::db::{DbWriteCmd, NasInput, PosInput, ProfileInput, PromotionInput, SectorInput, StopSessionCmd, VoucherFilterParams};
-use crate::importer::{flexible, um_v6, um_v7, ImportExecuteResponse, ImportPreviewResponse};
+use crate::importer::{flexible, um_v6, um_v6_sqldb, um_v7, ImportExecuteResponse, ImportPreviewResponse};
+use crate::mikrotik_api::{
+    self, build_hotspot_print_cards, generate_reverse_export_rsc, HotspotCardCreateSpec,
+    ReverseExportTarget, RouterOsApiClient,
+};
 use crate::models::{
     ActiveSession, CardTemplate, CleanupFilter, CleanupPreviewResponse, CoaResultItem,
     ImportOptions, NasClientView, NewVoucherInsert, PosPoint, ProfileView, Promotion,
-    PublicCheckResponse,
+    PublicCheckResponse, QueuedProfileItem, ResetVoucherResponse, SessionHistoryFilter,
+    SessionHistoryResponse,
 };
 use crate::radius::coa::{self, CoaOutcome};
 use crate::security::{self, CodeCharset, SessionClaims};
@@ -38,6 +43,12 @@ impl ApiError {
     pub fn unauthorized(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
+            message: msg.into(),
+        }
+    }
+    pub fn forbidden(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
             message: msg.into(),
         }
     }
@@ -91,7 +102,7 @@ impl FromRequestParts<Arc<AppState>> for AuthAdmin {
 
 pub fn require_roles(admin: &AuthAdmin, allowed: &[&str]) -> Result<(), ApiError> {
     if !security::role_allowed(&admin.0.role, allowed) {
-        return Err(ApiError::unauthorized("صلاحياتك لا تسمح بهذه العملية"));
+        return Err(ApiError::forbidden("صلاحياتك لا تسمح بهذه العملية"));
     }
     Ok(())
 }
@@ -351,7 +362,7 @@ pub async fn create_nas(
     State(state): State<Arc<AppState>>,
     Json(req): Json<NasReq>,
 ) -> Result<Json<NasClientView>, ApiError> {
-    require_roles(&admin, &["owner", "technician"])?;
+    require_roles(&admin, &["admin"])?;
     let name = req.name.trim().to_string();
     let ip = req.ip_address.trim().to_string();
     let secret = req.secret.unwrap_or_default();
@@ -403,6 +414,7 @@ pub async fn update_nas(
     Path(id): Path<i64>,
     Json(req): Json<NasReq>,
 ) -> Result<Json<NasClientView>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let name = req.name.trim().to_string();
     let ip = req.ip_address.trim().to_string();
     if name.is_empty() || ip.is_empty() {
@@ -456,7 +468,7 @@ pub async fn delete_nas(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_roles(&admin, &["owner", "technician"])?;
+    require_roles(&admin, &["admin"])?;
     let deleted = state
         .db
         .send_write(|reply| DbWriteCmd::DeleteNas { id, reply })
@@ -507,6 +519,11 @@ pub struct ProfileReq {
     pub stock_warn_percent: Option<i64>,
     pub stock_critical_percent: Option<i64>,
     pub default_template_id: Option<i64>,
+    pub download_limit_bytes: Option<i64>,
+    pub upload_limit_bytes: Option<i64>,
+    pub framed_pool: Option<String>,
+    pub acct_interim_interval: Option<i64>,
+    pub allowed_nas_id: Option<i64>,
 }
 
 pub async fn list_profiles(
@@ -545,6 +562,11 @@ fn build_profile_input(name: String, mikrotik_group: String, req: ProfileReq) ->
         stock_warn_percent: req.stock_warn_percent.unwrap_or(70).clamp(1, 100),
         stock_critical_percent: req.stock_critical_percent.unwrap_or(95).clamp(1, 100),
         default_template_id: req.default_template_id.filter(|&v| v > 0),
+        download_limit_bytes: req.download_limit_bytes.unwrap_or(0).max(0),
+        upload_limit_bytes: req.upload_limit_bytes.unwrap_or(0).max(0),
+        framed_pool: req.framed_pool.filter(|s| !s.trim().is_empty()),
+        acct_interim_interval: req.acct_interim_interval.map(|v| v.clamp(0, 86400)),
+        allowed_nas_id: req.allowed_nas_id.filter(|&v| v > 0),
     }
 }
 
@@ -553,7 +575,7 @@ pub async fn create_profile(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ProfileReq>,
 ) -> Result<Json<crate::models::Profile>, ApiError> {
-    require_roles(&admin, &["owner", "technician"])?;
+    require_roles(&admin, &["admin"])?;
     let name = req.name.trim().to_string();
     let mikrotik_group = req.mikrotik_group.trim().to_string();
     if name.is_empty() || mikrotik_group.is_empty() {
@@ -591,7 +613,7 @@ pub async fn update_profile(
     Path(id): Path<i64>,
     Json(req): Json<ProfileReq>,
 ) -> Result<Json<crate::models::Profile>, ApiError> {
-    require_roles(&admin, &["owner", "technician"])?;
+    require_roles(&admin, &["admin"])?;
     let name = req.name.trim().to_string();
     let mikrotik_group = req.mikrotik_group.trim().to_string();
     if name.is_empty() || mikrotik_group.is_empty() {
@@ -627,7 +649,7 @@ pub async fn delete_profile(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_roles(&admin, &["owner", "technician"])?;
+    require_roles(&admin, &["admin"])?;
     let deleted = state
         .db
         .send_write(|reply| DbWriteCmd::DeleteProfile { id, reply })
@@ -668,10 +690,11 @@ pub async fn list_sectors(
 }
 
 pub async fn create_sector(
-    _admin: AuthAdmin,
+    admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
     Json(req): Json<SectorReq>,
 ) -> Result<Json<crate::models::Sector>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     if req.name.trim().is_empty() || req.match_value.trim().is_empty() {
         return Err(ApiError::bad_request("اسم القطاع وقيمة المطابقة مطلوبان"));
     }
@@ -699,10 +722,11 @@ pub async fn create_sector(
 }
 
 pub async fn delete_sector(
-    _admin: AuthAdmin,
+    admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let deleted = state
         .db
         .send_write(|reply| DbWriteCmd::DeleteSector { id, reply })
@@ -753,7 +777,7 @@ pub async fn create_batch(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateBatchReq>,
 ) -> Result<Json<crate::models::BatchPrintResponse>, ApiError> {
-    require_roles(&admin, &["owner", "accountant", "technician"])?;
+    require_roles(&admin, &["admin", "operator"])?;
     if req.quantity == 0 || req.quantity > 50_000 {
         return Err(ApiError::bad_request("الكمية يجب أن تكون بين 1 و 50,000 كرت"));
     }
@@ -828,8 +852,12 @@ pub async fn create_batch(
         None
     };
 
-    let make_voucher = |seen: &mut HashSet<String>, is_free: bool, promo_code: Option<String>, v_note: Option<String>| -> NewVoucherInsert {
-        loop {
+    let mut seen = state.db.load_taken_voucher_codes().await?;
+    seen.reserve(total_cards);
+    const MAX_GEN_ATTEMPTS: usize = 20_000;
+
+    let make_voucher = |seen: &mut HashSet<String>, is_free: bool, promo_code: Option<String>, v_note: Option<String>| -> Result<NewVoucherInsert, ApiError> {
+        for _ in 0..MAX_GEN_ATTEMPTS {
             let core = security::generate_code(uname_len, charset);
             let username = format!(
                 "{}{}{}",
@@ -846,7 +874,7 @@ pub async fn create_batch(
                 "random" => Some(security::generate_code(pw_len, pw_charset)),
                 _ => None,
             };
-            return NewVoucherInsert {
+            return Ok(NewVoucherInsert {
                 username,
                 username_norm,
                 password,
@@ -854,11 +882,11 @@ pub async fn create_batch(
                 is_free_promo: is_free,
                 promo_code,
                 note: v_note,
-            };
+            });
         }
+        Err(ApiError::bad_request("تم استنفاد مساحة أرقام الكروت المتاحة دون تكرار؛ يرجى زيادة طول الكود أو تغيير البادئة/النهاية"))
     };
 
-    let mut seen = HashSet::with_capacity(total_cards);
     let mut vouchers = Vec::with_capacity(total_cards);
 
     match &promo {
@@ -866,7 +894,7 @@ pub async fn create_batch(
             let every_n = pr.every_n as usize;
             let free_each = pr.free_count.max(1) as usize;
             for i in 1..=req.quantity {
-                vouchers.push(make_voucher(&mut seen, false, None, note.clone()));
+                vouchers.push(make_voucher(&mut seen, false, None, note.clone())?);
                 if i % every_n == 0 {
                     for _ in 0..free_each {
                         let pcode = Some(format!(
@@ -875,14 +903,14 @@ pub async fn create_batch(
                             security::generate_code(4, CodeCharset::UpperAlnum)
                         ));
                         let vnote = pr.bonus_note.clone().or_else(|| Some("كرت مجاني (عرض)".to_string()));
-                        vouchers.push(make_voucher(&mut seen, true, pcode, vnote));
+                        vouchers.push(make_voucher(&mut seen, true, pcode, vnote)?);
                     }
                 }
             }
         }
         Some(pr) if pr.promo_type == "random_free" && pr.free_count > 0 => {
             for _ in 0..req.quantity {
-                vouchers.push(make_voucher(&mut seen, false, None, note.clone()));
+                vouchers.push(make_voucher(&mut seen, false, None, note.clone())?);
             }
             let sample_n = (pr.free_count as usize).min(vouchers.len());
             if sample_n > 0 {
@@ -911,12 +939,12 @@ pub async fn create_batch(
                 } else {
                     None
                 };
-                vouchers.push(make_voucher(&mut seen, false, code, note.clone()));
+                vouchers.push(make_voucher(&mut seen, false, code, note.clone())?);
             }
         }
         _ => {
             for _ in 0..req.quantity {
-                vouchers.push(make_voucher(&mut seen, false, None, note.clone()));
+                vouchers.push(make_voucher(&mut seen, false, None, note.clone())?);
             }
         }
     }
@@ -972,6 +1000,7 @@ pub async fn freeze_batch(
     Path(id): Path<i64>,
     Json(req): Json<FreezeReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
     let ok = state
         .db
         .send_write(|reply| DbWriteCmd::SetBatchFrozen {
@@ -1008,6 +1037,7 @@ pub async fn record_batch_print(
     Path(id): Path<i64>,
     Json(req): Json<RecordPrintReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
     let now = chrono::Utc::now().timestamp();
     let mode = req.print_mode.unwrap_or_else(|| "reprint".to_string());
     let cnt = state
@@ -1043,6 +1073,7 @@ pub async fn archive_batch(
     Path(id): Path<i64>,
     Json(req): Json<ArchiveBatchReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
     let ok = state
         .db
         .send_write(|reply| DbWriteCmd::SetBatchArchived {
@@ -1075,7 +1106,7 @@ pub async fn print_batch(
         let batches = state.db.list_batches().await?;
         let owns = batches.iter().any(|b| b.id == id && b.reseller_id == Some(rid));
         if !owns {
-            return Err(ApiError::unauthorized("صلاحياتك لا تسمح بطباعة هذه الدفعة"));
+            return Err(ApiError::forbidden("صلاحياتك لا تسمح بطباعة هذه الدفعة"));
         }
     }
     let res = state
@@ -1150,6 +1181,7 @@ pub async fn bulk_delete_vouchers(
     State(state): State<Arc<AppState>>,
     Json(req): Json<BulkVouchersReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     if req.voucher_ids.is_empty() {
         return Err(ApiError::bad_request("اختر كرتاً واحداً على الأقل"));
     }
@@ -1182,6 +1214,7 @@ pub async fn bulk_archive_vouchers(
     State(state): State<Arc<AppState>>,
     Json(req): Json<BulkVouchersReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
     if req.voucher_ids.is_empty() {
         return Err(ApiError::bad_request("اختر كرتاً واحداً على الأقل"));
     }
@@ -1221,6 +1254,7 @@ pub async fn set_voucher_status(
     if !matches!(req.status.as_str(), "active" | "disabled" | "unused") {
         return Err(ApiError::bad_request("حالة غير مسموحة"));
     }
+    require_roles(&admin, &["admin", "operator"])?;
     let ok = state
         .db
         .send_write(|reply| DbWriteCmd::SetVoucherStatus {
@@ -1298,6 +1332,7 @@ pub async fn unlock_voucher_mac(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
     let ok = state
         .db
         .send_write(|reply| DbWriteCmd::UnlockVoucherMac {
@@ -1348,6 +1383,7 @@ pub async fn disconnect_session(
     State(state): State<Arc<AppState>>,
     Json(req): Json<DisconnectSessionReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
     let sess = state
         .active_sessions
         .get(&(req.acct_session_id.clone(), req.nas_id))
@@ -1472,9 +1508,7 @@ pub async fn update_settings(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<HashMap<String, serde_json::Value>>,
 ) -> Result<Json<crate::models::SystemSettings>, ApiError> {
-    if !security::role_allowed(&admin.0.role, &["owner", "accountant", "technician"]) {
-        return Err(ApiError::unauthorized("صلاحياتك لا تسمح بتعديل إعدادات النظام"));
-    }
+    require_roles(&admin, &["admin"])?;
     let allowed_keys = [
         "brute_force_enabled",
         "brute_force_max_attempts",
@@ -1509,6 +1543,7 @@ pub async fn update_settings(
         "telegram_smart_alert",
         "telegram_api_base",
         "mass_outage_min_sessions",
+        "acct_interim_interval",
     ];
 
     let mut pairs = Vec::new();
@@ -1647,6 +1682,11 @@ pub struct CreateSingleVoucherReq {
     pub profile_id: i64,
     pub lock_mac_override: Option<i64>,
     pub expires_at: Option<i64>,
+    pub download_limit_bytes: Option<i64>,
+    pub upload_limit_bytes: Option<i64>,
+    pub framed_ip_address: Option<String>,
+    pub framed_pool: Option<String>,
+    pub allowed_nas_id: Option<i64>,
 }
 
 pub async fn create_single_voucher(
@@ -1654,6 +1694,7 @@ pub async fn create_single_voucher(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateSingleVoucherReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
     let username = req.username.trim().to_string();
     if username.is_empty() || username.len() > 64 {
         return Err(ApiError::bad_request("اسم الكرت مطلوب (بحد أقصى 64 حرفاً)"));
@@ -1674,6 +1715,12 @@ pub async fn create_single_voucher(
     });
     let password = req.password.filter(|s| !s.trim().is_empty());
     let username_norm = username.to_lowercase();
+    let framed_ip = req.framed_ip_address.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(ref ip) = framed_ip {
+        if ip.parse::<std::net::Ipv4Addr>().is_err() {
+            return Err(ApiError::bad_request("عنوان Framed-IP-Address غير صالح (IPv4 مطلوب)"));
+        }
+    }
 
     let id = state
         .db
@@ -1684,11 +1731,16 @@ pub async fn create_single_voucher(
             profile_id: req.profile_id,
             lock_mac_override: req.lock_mac_override,
             expires_at,
+            download_limit_bytes: req.download_limit_bytes.unwrap_or(0).max(0),
+            upload_limit_bytes: req.upload_limit_bytes.unwrap_or(0).max(0),
+            framed_ip_address: framed_ip,
+            framed_pool: req.framed_pool.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            allowed_nas_id: req.allowed_nas_id.filter(|&v| v > 0),
             now,
             reply,
         })
         .await
-        .map_err(|e| ApiError::bad_request(format!("تعذر إنشاء الكرت (قد يكون الاسم مكرراً): {e}")))?;
+        .map_err(|e| ApiError::bad_request(format!("تعذر إنشاء الكرت (قد يكون الاسم مكرراً أو محذوفاً مسبقاً): {e}")))?;
 
     state
         .db
@@ -1702,6 +1754,11 @@ pub struct UpdateVoucherReq {
     pub password: Option<String>,
     pub profile_id: i64,
     pub lock_mac_override: Option<i64>,
+    pub download_limit_bytes: Option<i64>,
+    pub upload_limit_bytes: Option<i64>,
+    pub framed_ip_address: Option<String>,
+    pub framed_pool: Option<String>,
+    pub allowed_nas_id: Option<i64>,
 }
 
 pub async fn update_voucher(
@@ -1710,8 +1767,15 @@ pub async fn update_voucher(
     Path(id): Path<i64>,
     Json(req): Json<UpdateVoucherReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
     if !state.profiles_by_id.contains_key(&req.profile_id) {
         return Err(ApiError::not_found("الباقة غير موجودة"));
+    }
+    let framed_ip = req.framed_ip_address.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(ref ip) = framed_ip {
+        if ip.parse::<std::net::Ipv4Addr>().is_err() {
+            return Err(ApiError::bad_request("عنوان Framed-IP-Address غير صالح (IPv4 مطلوب)"));
+        }
     }
     let ok = state
         .db
@@ -1720,6 +1784,11 @@ pub async fn update_voucher(
             password: req.password.filter(|s| !s.trim().is_empty()),
             profile_id: req.profile_id,
             lock_mac_override: req.lock_mac_override,
+            download_limit_bytes: req.download_limit_bytes.unwrap_or(0).max(0),
+            upload_limit_bytes: req.upload_limit_bytes.unwrap_or(0).max(0),
+            framed_ip_address: framed_ip,
+            framed_pool: req.framed_pool.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            allowed_nas_id: req.allowed_nas_id.filter(|&v| v > 0),
             reply,
         })
         .await?;
@@ -1733,11 +1802,194 @@ pub async fn update_voucher(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+#[derive(Deserialize, Default)]
+pub struct ResetVoucherReq {
+    #[serde(default)]
+    pub clear_mac: bool,
+}
+
+pub async fn reset_voucher_counters(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    body: Option<Json<ResetVoucherReq>>,
+) -> Result<Json<ResetVoucherResponse>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let clear_mac = body.map(|b| b.clear_mac).unwrap_or(false);
+    let now = chrono::Utc::now().timestamp();
+    let cfg = state.settings_snapshot();
+    let stat_date = date_str_in_tz(now, &cfg.timezone);
+
+    let live_sessions = state.get_voucher_live_sessions(id);
+    let mut coa_results = Vec::new();
+    for s in live_sessions {
+        if let Some(nas) = state.nas_by_id.get(&s.nas_id).map(|r| r.value().clone()) {
+            match coa::send_disconnect(
+                &nas,
+                &s.username,
+                &s.acct_session_id,
+                s.framed_ip.as_deref(),
+                s.calling_station_id.as_deref(),
+            )
+            .await
+            {
+                Ok(CoaOutcome::Ack) => coa_results.push(CoaResultItem {
+                    acct_session_id: s.acct_session_id.clone(),
+                    nas_ip: nas.ip_address.clone(),
+                    outcome: "ack".to_string(),
+                    message: "تم فصل الجلسة الحية لتصفير العدادات (Disconnect-ACK)".to_string(),
+                }),
+                Ok(CoaOutcome::Nak(m)) => coa_results.push(CoaResultItem {
+                    acct_session_id: s.acct_session_id.clone(),
+                    nas_ip: nas.ip_address.clone(),
+                    outcome: "nak".to_string(),
+                    message: format!("Disconnect-NAK: {}", m.unwrap_or_default()),
+                }),
+                Ok(CoaOutcome::Timeout) => coa_results.push(CoaResultItem {
+                    acct_session_id: s.acct_session_id.clone(),
+                    nas_ip: nas.ip_address.clone(),
+                    outcome: "timeout".to_string(),
+                    message: "مهلة انتظار CoA انتهت؛ تم التصفير محلياً".to_string(),
+                }),
+                Err(e) => coa_results.push(CoaResultItem {
+                    acct_session_id: s.acct_session_id.clone(),
+                    nas_ip: nas.ip_address.clone(),
+                    outcome: "error".to_string(),
+                    message: e.to_string(),
+                }),
+            }
+        }
+        state.remove_active_session(&s.acct_session_id, s.nas_id);
+        state
+            .recently_stopped
+            .insert((s.acct_session_id.clone(), s.nas_id), now);
+        let _ = state
+            .db
+            .send_write(|reply| DbWriteCmd::StopSession {
+                cmd: StopSessionCmd {
+                    acct_session_id: s.acct_session_id,
+                    nas_id: s.nas_id,
+                    nas_ip: s.nas_ip,
+                    username: s.username,
+                    voucher_id: s.voucher_id,
+                    sector_id: s.sector_id,
+                    framed_ip: s.framed_ip,
+                    calling_station_id: s.calling_station_id,
+                    called_station_id: s.called_station_id,
+                    nas_port_id: s.nas_port_id,
+                    started_at: s.started_at,
+                    stopped_at: now,
+                    duration_sec: s.session_time_sec,
+                    bytes_in: s.bytes_in,
+                    bytes_out: s.bytes_out,
+                    terminate_cause: "Admin-Reset".to_string(),
+                    stat_date: stat_date.clone(),
+                },
+                reply,
+            })
+            .await;
+    }
+
+    let (username, status) = state
+        .db
+        .send_write(|reply| DbWriteCmd::ResetVoucherCounters {
+            voucher_id: id,
+            clear_mac,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "reset_voucher_counters",
+            Some(&username),
+            Some(serde_json::json!({ "voucher_id": id, "clear_mac": clear_mac }).to_string()),
+        )
+        .await;
+
+    Ok(Json(ResetVoucherResponse {
+        voucher_id: id,
+        username,
+        status,
+        coa_results,
+    }))
+}
+
+pub async fn list_queued_profiles(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<Vec<QueuedProfileItem>>, ApiError> {
+    let _ = admin;
+    Ok(Json(state.db.list_queued_profiles(id).await?))
+}
+
+#[derive(Deserialize)]
+pub struct AddQueuedProfileReq {
+    pub profile_id: i64,
+    pub sort_order: Option<i64>,
+}
+
+pub async fn add_queued_profile(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<AddQueuedProfileReq>,
+) -> Result<Json<QueuedProfileItem>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let now = chrono::Utc::now().timestamp();
+    let item = state
+        .db
+        .send_write(|reply| DbWriteCmd::AddQueuedProfile {
+            voucher_id: id,
+            profile_id: req.profile_id,
+            sort_order: req.sort_order,
+            now,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "add_queued_profile",
+            Some(&id.to_string()),
+            Some(serde_json::json!({ "profile_id": req.profile_id }).to_string()),
+        )
+        .await;
+    Ok(Json(item))
+}
+
+pub async fn delete_queued_profile(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path((id, item_id)): Path<(i64, i64)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let ok = state
+        .db
+        .send_write(|reply| DbWriteCmd::DeleteQueuedProfile {
+            voucher_id: id,
+            item_id,
+            reply,
+        })
+        .await?;
+    if !ok {
+        return Err(ApiError::not_found("الباقة المنتظرة غير موجودة"));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 pub async fn delete_voucher(
     admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     if !state.get_voucher_live_sessions(id).is_empty() {
         return Err(ApiError::bad_request("لا يمكن حذف كرت متصل حالياً؛ افصل الجلسة أولاً"));
     }
@@ -1771,6 +2023,7 @@ pub async fn extend_voucher(
     Path(id): Path<i64>,
     Json(req): Json<ExtendVoucherReq>,
 ) -> Result<Json<crate::models::ExtendedVoucherInfo>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
     let add_uptime = req.add_uptime_sec.unwrap_or(0).max(0);
     let add_quota = req.add_quota_bytes.unwrap_or(0).max(0);
     let add_validity = req.add_validity_sec.unwrap_or(0).max(0);
@@ -1854,13 +2107,32 @@ pub async fn extend_voucher(
             continue;
         };
 
-        match coa::send_coa_update(
+        let rem_dl = if sess.download_limit_bytes > 0 {
+            Some(
+                (sess.download_limit_bytes - sess.base_bytes_out.saturating_add(sess.bytes_out))
+                    .max(1) as u64,
+            )
+        } else {
+            None
+        };
+        let rem_ul = if sess.upload_limit_bytes > 0 {
+            Some(
+                (sess.upload_limit_bytes - sess.base_bytes_in.saturating_add(sess.bytes_in))
+                    .max(1) as u64,
+            )
+        } else {
+            None
+        };
+
+        match coa::send_coa_update_limits(
             &nas,
             &sess.username,
             &sess.acct_session_id,
             sess.framed_ip.as_deref(),
             coa_timeout_u32,
             coa_quota_u64,
+            rem_dl,
+            rem_ul,
         )
         .await
         {
@@ -1921,6 +2193,7 @@ pub async fn disconnect_voucher_sessions(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
     let keys = state
         .voucher_sessions
         .get(&id)
@@ -2033,6 +2306,7 @@ pub async fn create_template(
     State(state): State<Arc<AppState>>,
     Json(req): Json<TemplateReq>,
 ) -> Result<Json<CardTemplate>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(ApiError::bad_request("اسم القالب مطلوب"));
@@ -2071,6 +2345,7 @@ pub async fn update_template(
     Path(id): Path<i64>,
     Json(req): Json<TemplateReq>,
 ) -> Result<Json<CardTemplate>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(ApiError::bad_request("اسم القالب مطلوب"));
@@ -2102,6 +2377,7 @@ pub async fn delete_template(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let ok = state
         .db
         .send_write(|reply| DbWriteCmd::DeleteTemplate { id, reply })
@@ -2125,6 +2401,7 @@ pub async fn upload_template_image(
     if side != "front" && side != "back" && side != "logo" {
         return Err(ApiError::bad_request("الجهة يجب أن تكون front أو back أو logo"));
     }
+    require_roles(&admin, &["admin"])?;
     if body.is_empty() || body.len() > 8 * 1024 * 1024 {
         return Err(ApiError::bad_request("حجم الصورة يجب أن يكون أقل من 8 ميجابايت"));
     }
@@ -2210,6 +2487,7 @@ pub async fn delete_template_image(
     if side != "front" && side != "back" && side != "logo" {
         return Err(ApiError::bad_request("الجهة يجب أن تكون front أو back أو logo"));
     }
+    require_roles(&admin, &["admin"])?;
     let existing = state
         .db
         .get_template(id)
@@ -2317,6 +2595,7 @@ pub async fn execute_cleanup(
     State(state): State<Arc<AppState>>,
     Json(filter): Json<CleanupFilter>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let now = chrono::Utc::now().timestamp();
     let deleted = state
         .db
@@ -2351,6 +2630,7 @@ pub async fn cleanup_logs(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CleanupLogsReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let now = chrono::Utc::now().timestamp();
     let hist_days = req.session_history_days.unwrap_or(0).max(0);
     let auth_days = req.auth_logs_days.unwrap_or(0).max(0);
@@ -2431,7 +2711,9 @@ pub async fn import_um_v6(
     State(state): State<Arc<AppState>>,
     Json(req): Json<TextImportReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let now = chrono::Utc::now().timestamp();
+    let cfg = state.settings_snapshot();
     let def_prof = req
         .default_profile
         .as_deref()
@@ -2439,7 +2721,7 @@ pub async fn import_um_v6(
         .filter(|s| !s.is_empty())
         .unwrap_or("UM6-Imported");
 
-    let bundle = um_v6::parse_um_v6_text(&req.text, def_prof, now)
+    let bundle = um_v6::parse_um_v6_text_in_tz(&req.text, def_prof, now, &cfg.timezone)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let opts = build_import_opts(
         req.reseller_id,
@@ -2469,6 +2751,7 @@ pub async fn import_um_v7_csv(
     State(state): State<Arc<AppState>>,
     Json(req): Json<TextImportReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let now = chrono::Utc::now().timestamp();
     let def_prof = req
         .default_profile
@@ -2522,6 +2805,7 @@ pub async fn import_um_v7_sqlite(
     Query(q): Query<SqliteImportQuery>,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     if body.len() < 16 || !body.starts_with(b"SQLite format 3\0") {
         return Err(ApiError::bad_request("الملف المرفوع ليس قاعدة بيانات SQLite 3 صالحة"));
     }
@@ -2591,10 +2875,11 @@ pub struct FlexibleInspectQuery {
 }
 
 pub async fn inspect_flexible_import(
-    _admin: AuthAdmin,
+    admin: AuthAdmin,
     Query(q): Query<FlexibleInspectQuery>,
     body: Bytes,
 ) -> Result<Json<flexible::FlexibleFileInspect>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     if body.is_empty() || body.len() > 32 * 1024 * 1024 {
         return Err(ApiError::bad_request("حجم الملف يجب أن يكون بين 1 بايت و 32 ميجابايت"));
     }
@@ -2633,6 +2918,7 @@ pub async fn execute_flexible_import(
     Query(q): Query<FlexibleExecuteQuery>,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     if body.is_empty() || body.len() > 32 * 1024 * 1024 {
         return Err(ApiError::bad_request("حجم الملف غير صالح"));
     }
@@ -2802,7 +3088,7 @@ pub async fn create_pos(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PosReq>,
 ) -> Result<Json<PosPoint>, ApiError> {
-    require_roles(&admin, &["owner", "accountant"])?;
+    require_roles(&admin, &["admin", "operator", "accountant"])?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(ApiError::bad_request("اسم نقطة البيع مطلوب"));
@@ -2824,6 +3110,7 @@ pub async fn update_pos(
     Path(id): Path<i64>,
     Json(req): Json<PosReq>,
 ) -> Result<Json<PosPoint>, ApiError> {
+    require_roles(&admin, &["admin", "operator", "accountant"])?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(ApiError::bad_request("اسم نقطة البيع مطلوب"));
@@ -2843,6 +3130,7 @@ pub async fn delete_pos(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator", "accountant"])?;
     let ok = state
         .db
         .send_write(|reply| DbWriteCmd::DeletePos { id, reply })
@@ -2878,6 +3166,7 @@ pub async fn create_promotion(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PromotionReq>,
 ) -> Result<Json<Promotion>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(ApiError::bad_request("اسم العرض الترويجي مطلوب"));
@@ -2913,6 +3202,7 @@ pub async fn update_promotion(
     Path(id): Path<i64>,
     Json(req): Json<PromotionReq>,
 ) -> Result<Json<Promotion>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(ApiError::bad_request("اسم العرض الترويجي مطلوب"));
@@ -2946,6 +3236,7 @@ pub async fn delete_promotion(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let ok = state
         .db
         .send_write(|reply| DbWriteCmd::DeletePromotion { id, reply })
@@ -2988,6 +3279,7 @@ pub async fn download_backup(
     admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let now = chrono::Utc::now().timestamp();
     let cfg = state.settings_snapshot();
     let date_tag = date_str_in_tz(now, &cfg.timezone).replace('-', "");
@@ -3070,7 +3362,7 @@ pub async fn pos_detail_breakdown(
 ) -> Result<Json<crate::models::PosDetailBreakdown>, ApiError> {
     if let Some(rid) = reseller_scope(&admin)? {
         if rid != id {
-            return Err(ApiError::unauthorized("صلاحياتك لا تسمح بعرض تفاصيل نقطة أخرى"));
+            return Err(ApiError::forbidden("صلاحياتك لا تسمح بعرض تفاصيل نقطة أخرى"));
         }
     }
     let cfg = state.settings_snapshot();
@@ -3109,7 +3401,7 @@ pub async fn pos_settlement_preview(
 ) -> Result<Json<crate::models::SettlementPreview>, ApiError> {
     if let Some(rid) = reseller_scope(&admin)? {
         if rid != id {
-            return Err(ApiError::unauthorized("صلاحياتك لا تسمح بعرض تسوية نقطة أخرى"));
+            return Err(ApiError::forbidden("صلاحياتك لا تسمح بعرض تسوية نقطة أخرى"));
         }
     }
     let prev = crate::finance::preview_pos_settlement(state.db.read_pool(), id)
@@ -3162,7 +3454,7 @@ pub async fn pos_statement(
 ) -> Result<Json<crate::models::PosStatementResponse>, ApiError> {
     if let Some(rid) = reseller_scope(&admin)? {
         if rid != id {
-            return Err(ApiError::unauthorized("صلاحياتك لا تسمح بطباعة كشف نقطة أخرى"));
+            return Err(ApiError::forbidden("صلاحياتك لا تسمح بطباعة كشف نقطة أخرى"));
         }
     }
     let cfg = state.settings_snapshot();
@@ -3448,7 +3740,7 @@ pub async fn create_user(
     if username.len() < 3 || req.password.len() < 6 {
         return Err(ApiError::bad_request("اسم المستخدم (3+ أحرف) وكلمة المرور (6+ أحرف) مطلوبة"));
     }
-    if !matches!(req.role.as_str(), "owner" | "accountant" | "technician" | "reseller") {
+    if !matches!(req.role.as_str(), "owner" | "admin" | "operator" | "accountant" | "technician" | "reseller" | "viewer") {
         return Err(ApiError::bad_request("الدور غير صالح"));
     }
     let reseller_id = req.reseller_id.filter(|&v| v > 0);
@@ -3493,7 +3785,7 @@ pub async fn update_user(
     Json(req): Json<UpdateUserReq>,
 ) -> Result<Json<crate::models::AdminUserView>, ApiError> {
     require_roles(&admin, &["owner"])?;
-    if !matches!(req.role.as_str(), "owner" | "accountant" | "technician" | "reseller") {
+    if !matches!(req.role.as_str(), "owner" | "admin" | "operator" | "accountant" | "technician" | "reseller" | "viewer") {
         return Err(ApiError::bad_request("الدور غير صالح"));
     }
     if id == admin.0.admin_id && req.is_active == Some(false) {
@@ -3569,10 +3861,805 @@ pub async fn telegram_send_backup_now(
     admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_roles(&admin, &["owner"])?;
+    require_roles(&admin, &["admin"])?;
     let msg = crate::finance::telegram::send_compressed_backup(&state, "نسخة احتياطية فورية من القناص RADIUS")
         .await
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     state.db.audit(Some(admin.0.admin_id), "telegram_backup", None, None).await;
     Ok(Json(serde_json::json!({ "ok": true, "message": msg })))
+}
+
+// ---- Stage 3.5: UM v6 sqldb Importer, RouterOS API, Bi-Directional Export, Hotspot Local & Session History ----
+
+struct ParsedMultipart {
+    fields: HashMap<String, String>,
+    file_bytes: Option<Vec<u8>>,
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
+    if needle.is_empty() || start >= haystack.len() || haystack.len() - start < needle.len() {
+        return None;
+    }
+    haystack[start..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| start + p)
+}
+
+fn parse_multipart_payload(content_type: &str, body: &[u8]) -> Option<ParsedMultipart> {
+    let boundary_raw = content_type
+        .split(';')
+        .find_map(|part| {
+            let trimmed = part.trim();
+            trimmed
+                .strip_prefix("boundary=")
+                .or_else(|| trimmed.strip_prefix("BOUNDARY="))
+        })?
+        .trim_matches('"')
+        .trim();
+    if boundary_raw.is_empty() {
+        return None;
+    }
+    let delim = format!("--{boundary_raw}").into_bytes();
+    let mut fields = HashMap::new();
+    let mut file_bytes = None;
+
+    let mut pos = find_bytes(body, &delim, 0)?;
+    while let Some(part_start_marker) = find_bytes(body, &delim, pos) {
+        let after_delim = part_start_marker + delim.len();
+        if body[after_delim..].starts_with(b"--") {
+            break;
+        }
+        let header_start = if body[after_delim..].starts_with(b"\r\n") {
+            after_delim + 2
+        } else if body[after_delim..].starts_with(b"\n") {
+            after_delim + 1
+        } else {
+            after_delim
+        };
+
+        let (hdr_end, body_start) = if let Some(off) = find_bytes(body, b"\r\n\r\n", header_start) {
+            (off, off + 4)
+        } else if let Some(off) = find_bytes(body, b"\n\n", header_start) {
+            (off, off + 2)
+        } else {
+            break;
+        };
+
+        let next_delim = find_bytes(body, &delim, body_start).unwrap_or(body.len());
+        let mut data_end = next_delim;
+        if data_end >= 2 && &body[data_end - 2..data_end] == b"\r\n" {
+            data_end -= 2;
+        } else if data_end >= 1 && body[data_end - 1] == b'\n' {
+            data_end -= 1;
+        }
+
+        let headers_str = String::from_utf8_lossy(&body[header_start..hdr_end]);
+        let payload = &body[body_start..data_end];
+        let mut name = String::new();
+        let mut has_filename = false;
+        for line in headers_str.lines() {
+            if let Some((_, disp)) = line.split_once(':') {
+                for seg in disp.split(';') {
+                    let st = seg.trim();
+                    if let Some(n) = st.strip_prefix("name=") {
+                        name = n.trim_matches('"').to_string();
+                    } else if st.starts_with("filename=") {
+                        has_filename = true;
+                    }
+                }
+            }
+        }
+
+        if has_filename || name == "file" || payload.starts_with(b"SQLite format 3\0") {
+            if file_bytes.is_none() || payload.starts_with(b"SQLite format 3\0") {
+                file_bytes = Some(payload.to_vec());
+            }
+        } else if !name.is_empty() {
+            fields.insert(name, String::from_utf8_lossy(payload).trim().to_string());
+        }
+
+        pos = next_delim;
+        if pos >= body.len() {
+            break;
+        }
+    }
+
+    Some(ParsedMultipart { fields, file_bytes })
+}
+
+#[derive(Deserialize, Default)]
+pub struct SqldbImportQuery {
+    pub dry_run: Option<bool>,
+    pub duplicate_policy: Option<String>,
+    pub default_profile: Option<String>,
+    pub batch_code: Option<String>,
+    pub profile_map_json: Option<String>,
+    pub reseller_id: Option<i64>,
+    pub template_id: Option<i64>,
+    pub append_batch_id: Option<i64>,
+    pub lock_mac_on_first_login: Option<bool>,
+    pub default_shared_users: Option<i64>,
+    pub import_sessions: Option<bool>,
+}
+
+fn bool_field(map: &HashMap<String, String>, key: &str) -> Option<bool> {
+    map.get(key).map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
+pub async fn import_um_v6_sqldb(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(q): Query<SqldbImportQuery>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
+
+    let ct = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+
+    let (sqlite_bytes, mp_fields) = if ct.to_ascii_lowercase().contains("multipart/form-data") {
+        let parsed = parse_multipart_payload(ct, &body)
+            .ok_or_else(|| ApiError::bad_request("صيغة رفع multipart غير صالحة"))?;
+        let fb = parsed
+            .file_bytes
+            .ok_or_else(|| ApiError::bad_request("لم يتم العثور على ملف sqldb داخل الطلب"))?;
+        (fb, parsed.fields)
+    } else {
+        (body.to_vec(), HashMap::new())
+    };
+
+    if sqlite_bytes.len() < 16 || !sqlite_bytes.starts_with(b"SQLite format 3\0") {
+        return Err(ApiError::bad_request("الملف المرفوع ليس قاعدة بيانات SQLite 3 (sqldb) صالحة"));
+    }
+
+    struct TempFileGuard(std::path::PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let now = chrono::Utc::now().timestamp();
+    let tmp_path = std::env::temp_dir().join(format!(
+        "qanas_um6_sqldb_{now}_{}.sqlite",
+        rand::random::<u32>()
+    ));
+    tokio::fs::write(&tmp_path, &sqlite_bytes)
+        .await
+        .map_err(|e| ApiError::internal(format!("تعذر حفظ الملف المؤقت: {e}")))?;
+    let _guard = TempFileGuard(tmp_path.clone());
+
+    let dry_run = bool_field(&mp_fields, "dry_run").or(q.dry_run).unwrap_or(true);
+    let import_sessions = bool_field(&mp_fields, "import_sessions")
+        .or(q.import_sessions)
+        .unwrap_or(false);
+    let duplicate_policy = mp_fields
+        .get("duplicate_policy")
+        .cloned()
+        .or(q.duplicate_policy)
+        .unwrap_or_else(|| "skip".to_string());
+    let def_prof = mp_fields
+        .get("default_profile")
+        .cloned()
+        .or(q.default_profile)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "UM6-Sqldb".to_string());
+    let batch_code_opt = mp_fields
+        .get("batch_code")
+        .cloned()
+        .or(q.batch_code)
+        .filter(|s| !s.trim().is_empty());
+    let reseller_id = mp_fields
+        .get("reseller_id")
+        .and_then(|s| s.parse::<i64>().ok())
+        .or(q.reseller_id);
+    let template_id = mp_fields
+        .get("template_id")
+        .and_then(|s| s.parse::<i64>().ok())
+        .or(q.template_id);
+    let append_batch_id = mp_fields
+        .get("append_batch_id")
+        .and_then(|s| s.parse::<i64>().ok())
+        .or(q.append_batch_id);
+    let lock_mac = bool_field(&mp_fields, "lock_mac_on_first_login").or(q.lock_mac_on_first_login);
+    let default_shared = mp_fields
+        .get("default_shared_users")
+        .and_then(|s| s.parse::<i64>().ok())
+        .or(q.default_shared_users);
+    let profile_map: HashMap<String, i64> = mp_fields
+        .get("profile_map_json")
+        .or(q.profile_map_json.as_ref())
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+
+    let parse_path = tmp_path.clone();
+    let parsed = tokio::task::spawn_blocking(move || {
+        um_v6_sqldb::parse_um_v6_sqldb(&parse_path, &def_prof, import_sessions, now)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let opts = build_import_opts(reseller_id, template_id, append_batch_id, lock_mac, default_shared);
+    run_sqldb_import_flow(
+        &state,
+        admin.0.admin_id,
+        "import_um6_sqldb",
+        parsed,
+        dry_run,
+        &duplicate_policy,
+        profile_map,
+        batch_code_opt,
+        opts,
+        now,
+    )
+    .await
+}
+
+async fn run_sqldb_import_flow(
+    state: &Arc<AppState>,
+    admin_id: i64,
+    source: &str,
+    parsed: um_v6_sqldb::ParsedSqldbBundle,
+    dry_run: bool,
+    duplicate_policy: &str,
+    profile_map: HashMap<String, i64>,
+    batch_code_opt: Option<String>,
+    opts: ImportOptions,
+    now: i64,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if dry_run {
+        let mut pv = state
+            .db
+            .preview_import(source.to_string(), parsed.bundle)
+            .await
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        if !parsed.sessions.is_empty() {
+            pv.warnings.push(format!(
+                "تم رصد {} سجل جلسة تاريخية جاهز للاستيراد عند التنفيذ الفعلي.",
+                parsed.sessions.len()
+            ));
+        }
+        let mut val = serde_json::to_value(&pv).map_err(|e| ApiError::internal(e.to_string()))?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert(
+                "historical_sessions_count".to_string(),
+                serde_json::json!(parsed.sessions.len()),
+            );
+        }
+        return Ok(Json(val));
+    }
+
+    let cfg = state.settings_snapshot();
+    let d = date_str_in_tz(now, &cfg.timezone).replace('-', "");
+    let batch_code = batch_code_opt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("IMP-{d}-{}", security::generate_code(4, CodeCharset::UpperAlnum)));
+
+    let (exec_res, created_profiles, sessions_imported) = state
+        .db
+        .send_write(|reply| DbWriteCmd::ExecuteSqldbImport {
+            source: source.to_string(),
+            bundle: parsed.bundle,
+            duplicate_policy: duplicate_policy.to_string(),
+            profile_map,
+            batch_code,
+            options: opts,
+            profile_extras: parsed.profile_extras,
+            voucher_extras: parsed.voucher_extras,
+            historical_sessions: parsed.sessions,
+            now,
+            reply,
+        })
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    for p in created_profiles {
+        state.profiles_by_id.insert(p.id, p);
+    }
+
+    state
+        .db
+        .audit(
+            Some(admin_id),
+            "import_sqldb",
+            Some(source),
+            Some(
+                serde_json::json!({
+                    "imported_count": exec_res.imported_count,
+                    "updated_count": exec_res.updated_count,
+                    "skipped_duplicates": exec_res.skipped_duplicates,
+                    "sessions_imported": sessions_imported,
+                    "batch_code": exec_res.batch_code,
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+
+    let mut val = serde_json::to_value(&exec_res).map_err(|e| ApiError::internal(e.to_string()))?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("sessions_imported".to_string(), serde_json::json!(sessions_imported));
+    }
+    Ok(Json(val))
+}
+
+#[derive(Deserialize)]
+pub struct RouterApiConnReq {
+    pub host: String,
+    pub port: Option<u16>,
+    pub username: String,
+    pub password: String,
+}
+
+pub async fn test_mikrotik_api(
+    admin: AuthAdmin,
+    Json(req): Json<RouterApiConnReq>,
+) -> Result<Json<mikrotik_api::RouterOsSystemInfo>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let mut client = RouterOsApiClient::connect_and_login(
+        &req.host,
+        req.port.unwrap_or(8728),
+        &req.username,
+        &req.password,
+    )
+    .await
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let info = client
+        .detect_system()
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(info))
+}
+
+#[derive(Deserialize)]
+pub struct RouterApiImportReq {
+    pub host: String,
+    pub port: Option<u16>,
+    pub username: String,
+    pub password: String,
+    pub source: Option<String>, // "auto" | "um_v6" | "um_v7" | "hotspot"
+    pub default_profile: Option<String>,
+    pub dry_run: Option<bool>,
+    pub duplicate_policy: Option<String>,
+    pub batch_code: Option<String>,
+    pub profile_map: Option<HashMap<String, i64>>,
+    pub reseller_id: Option<i64>,
+    pub template_id: Option<i64>,
+    pub append_batch_id: Option<i64>,
+    pub lock_mac_on_first_login: Option<bool>,
+    pub default_shared_users: Option<i64>,
+}
+
+pub async fn import_mikrotik_api(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RouterApiImportReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
+    let mut client = RouterOsApiClient::connect_and_login(
+        &req.host,
+        req.port.unwrap_or(8728),
+        &req.username,
+        &req.password,
+    )
+    .await
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let cfg = state.settings_snapshot();
+    let now = chrono::Utc::now().timestamp();
+    let def_prof = req
+        .default_profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("MikroTik-Imported");
+
+    let mode = req.source.as_deref().unwrap_or("auto");
+    let effective_mode = if mode == "auto" {
+        let sys = client
+            .detect_system()
+            .await
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        if sys.is_v7 { "um_v7" } else { "um_v6" }
+    } else {
+        mode
+    };
+
+    let parsed = match effective_mode {
+        "hotspot" => client
+            .pull_hotspot(def_prof, now)
+            .await
+            .map_err(|e| ApiError::bad_request(e.to_string()))?,
+        "um_v7" => client
+            .pull_um_v7(def_prof, &cfg.timezone, now)
+            .await
+            .map_err(|e| ApiError::bad_request(e.to_string()))?,
+        _ => client
+            .pull_um_v6(def_prof, &cfg.timezone, now)
+            .await
+            .map_err(|e| ApiError::bad_request(e.to_string()))?,
+    };
+
+    let src_tag = format!("api_{effective_mode}");
+    let opts = build_import_opts(
+        req.reseller_id,
+        req.template_id,
+        req.append_batch_id,
+        req.lock_mac_on_first_login,
+        req.default_shared_users,
+    );
+
+    run_sqldb_import_flow(
+        &state,
+        admin.0.admin_id,
+        &src_tag,
+        parsed,
+        req.dry_run.unwrap_or(true),
+        req.duplicate_policy.as_deref().unwrap_or("skip"),
+        req.profile_map.unwrap_or_default(),
+        req.batch_code,
+        opts,
+        now,
+    )
+    .await
+}
+
+pub async fn list_hotspot_profiles_api(
+    admin: AuthAdmin,
+    Json(req): Json<RouterApiConnReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let mut client = RouterOsApiClient::connect_and_login(
+        &req.host,
+        req.port.unwrap_or(8728),
+        &req.username,
+        &req.password,
+    )
+    .await
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let profiles = client
+        .list_hotspot_profiles()
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(serde_json::json!({ "profiles": profiles })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateHotspotBatchReq {
+    pub host: String,
+    pub port: Option<u16>,
+    pub username: String,
+    pub password: String,
+    pub hotspot_profile: String,
+    pub quantity: usize,
+    pub prefix: Option<String>,
+    pub suffix: Option<String>,
+    pub username_len: Option<usize>,
+    pub username_charset: Option<String>,
+    pub password_mode: Option<String>, // "empty" | "same" | "random"
+    pub password_len: Option<usize>,
+    pub password_charset: Option<String>,
+    pub limit_uptime_sec: Option<i64>,
+    pub limit_bytes_total: Option<i64>,
+    pub price: Option<f64>,
+    pub comment: Option<String>,
+}
+
+pub async fn create_hotspot_batch(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateHotspotBatchReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    if req.quantity == 0 || req.quantity > 2000 {
+        return Err(ApiError::bad_request("عدد كروت الهوتسبوت المحلية يجب أن يكون بين 1 و 2000"));
+    }
+    let hs_prof = req.hotspot_profile.trim().to_string();
+    if hs_prof.is_empty() {
+        return Err(ApiError::bad_request("اسم بروفايل الهوتسبوت مطلوب"));
+    }
+
+    let uname_len = req.username_len.unwrap_or(6).clamp(4, 24);
+    let pw_len = req.password_len.unwrap_or(4).clamp(4, 24);
+    let ucharset = CodeCharset::from_str(req.username_charset.as_deref().unwrap_or("digits"));
+    let pcharset = CodeCharset::from_str(req.password_charset.as_deref().unwrap_or("digits"));
+    let pw_mode = req.password_mode.as_deref().unwrap_or("empty");
+    let prefix = req.prefix.as_deref().unwrap_or("");
+    let suffix = req.suffix.as_deref().unwrap_or("");
+    let limit_up = req.limit_uptime_sec.unwrap_or(0).max(0);
+    let limit_bytes = req.limit_bytes_total.unwrap_or(0).max(0);
+
+    let mut seen = HashSet::new();
+    let mut specs = Vec::with_capacity(req.quantity);
+    for _ in 0..req.quantity {
+        for _ in 0..5000 {
+            let core = security::generate_code(uname_len, ucharset);
+            let u = format!("{prefix}{core}{suffix}");
+            if seen.insert(u.to_lowercase()) {
+                let pw = match pw_mode {
+                    "same" => Some(u.clone()),
+                    "random" => Some(security::generate_code(pw_len, pcharset)),
+                    _ => None,
+                };
+                specs.push(HotspotCardCreateSpec {
+                    username: u,
+                    password: pw,
+                    profile: hs_prof.clone(),
+                    limit_uptime_sec: limit_up,
+                    limit_bytes_total: limit_bytes,
+                    comment: req.comment.clone().filter(|s| !s.trim().is_empty()),
+                });
+                break;
+            }
+        }
+    }
+
+    let mut client = RouterOsApiClient::connect_and_login(
+        &req.host,
+        req.port.unwrap_or(8728),
+        &req.username,
+        &req.password,
+    )
+    .await
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let (created, errors) = client
+        .push_hotspot_users(&specs)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let now = chrono::Utc::now().timestamp();
+    let cfg = state.settings_snapshot();
+    let d = date_str_in_tz(now, &cfg.timezone).replace('-', "");
+    let batch_code = format!("HS-{d}-{}", security::generate_code(4, CodeCharset::UpperAlnum));
+    let cards = build_hotspot_print_cards(&specs, &hs_prof, req.price.unwrap_or(0.0), &batch_code, now);
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "hotspot_create_batch",
+            Some(&hs_prof),
+            Some(serde_json::json!({ "host": req.host, "created": created, "errors": errors.len() }).to_string()),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "created": created,
+        "errors": errors,
+        "batch_code": batch_code,
+        "profile_name": hs_prof,
+        "quantity": created,
+        "cards": cards,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ReverseExportPushReq {
+    pub host: String,
+    pub port: Option<u16>,
+    pub username: String,
+    pub password: String,
+    pub target: String, // "um_v6" | "um_v7" | "hotspot"
+    pub include_expired: Option<bool>,
+    pub batch_id: Option<i64>,
+    pub customer: Option<String>,
+}
+
+pub async fn export_mikrotik_push(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ReverseExportPushReq>,
+) -> Result<Json<mikrotik_api::ReversePushReport>, ApiError> {
+    require_roles(&admin, &["admin"])?;
+    let target = ReverseExportTarget::from_str(&req.target)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let now = chrono::Utc::now().timestamp();
+    let (profiles, vouchers) = state
+        .db
+        .list_vouchers_for_export(req.include_expired.unwrap_or(false), req.batch_id, now)
+        .await?;
+
+    let mut client = RouterOsApiClient::connect_and_login(
+        &req.host,
+        req.port.unwrap_or(8728),
+        &req.username,
+        &req.password,
+    )
+    .await
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let customer = req
+        .customer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("admin");
+
+    let report = client
+        .push_reverse_export(target, &profiles, &vouchers, customer)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "reverse_export_push",
+            Some(target.as_str()),
+            Some(serde_json::json!({ "host": req.host, "vouchers_pushed": report.vouchers_pushed }).to_string()),
+        )
+        .await;
+
+    Ok(Json(report))
+}
+
+#[derive(Deserialize)]
+pub struct ReverseExportRscQuery {
+    pub target: Option<String>,
+    pub include_expired: Option<bool>,
+    pub batch_id: Option<i64>,
+    pub customer: Option<String>,
+}
+
+pub async fn export_mikrotik_rsc(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ReverseExportRscQuery>,
+) -> Result<Response, ApiError> {
+    require_roles(&admin, &["admin"])?;
+    let target = ReverseExportTarget::from_str(q.target.as_deref().unwrap_or("um_v6"))
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let now = chrono::Utc::now().timestamp();
+    let (profiles, vouchers) = state
+        .db
+        .list_vouchers_for_export(q.include_expired.unwrap_or(false), q.batch_id, now)
+        .await?;
+    let customer = q
+        .customer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("admin");
+
+    let script = generate_reverse_export_rsc(target, &profiles, &vouchers, customer);
+    let fname = format!("qanas-reverse-export-{}.rsc", target.as_str());
+    let mut resp = (StatusCode::OK, script).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("attachment; filename=\"{fname}\"")).unwrap(),
+    );
+    Ok(resp)
+}
+
+// ---- Full Session History Screen & CSV Export ----
+
+#[derive(Deserialize, Default)]
+pub struct SessionHistoryQuery {
+    pub q: Option<String>,
+    pub nas_ip: Option<String>,
+    pub nas_port_id: Option<String>,
+    pub terminate_cause: Option<String>,
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    pub page: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+fn parse_date_bound(raw: Option<&str>, end_of_day: bool, tz_name: &str) -> Option<i64> {
+    use chrono::{NaiveDate, TimeZone};
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(ts) = s.parse::<i64>() {
+        return Some(ts);
+    }
+    let nd = NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?;
+    let ndt = if end_of_day {
+        nd.and_hms_opt(23, 59, 59)?
+    } else {
+        nd.and_hms_opt(0, 0, 0)?
+    };
+    let tz = crate::time_guard::parse_tz(tz_name);
+    tz.from_local_datetime(&ndt).earliest().map(|dt| dt.timestamp())
+}
+
+pub async fn list_session_history_api(
+    _admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<SessionHistoryQuery>,
+) -> Result<Json<SessionHistoryResponse>, ApiError> {
+    let cfg = state.settings_snapshot();
+    let filter = SessionHistoryFilter {
+        q: q.q,
+        nas_ip: q.nas_ip,
+        nas_port_id: q.nas_port_id,
+        terminate_cause: q.terminate_cause,
+        from_ts: parse_date_bound(q.from_date.as_deref(), false, &cfg.timezone),
+        to_ts: parse_date_bound(q.to_date.as_deref(), true, &cfg.timezone),
+        page: q.page.unwrap_or(1).max(1),
+        limit: q.limit.unwrap_or(50).clamp(1, 200),
+    };
+    Ok(Json(state.db.list_session_history(filter).await?))
+}
+
+pub async fn export_session_history_csv(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<SessionHistoryQuery>,
+) -> Result<Response, ApiError> {
+    require_roles(&admin, &["admin", "operator", "accountant"])?;
+    let cfg = state.settings_snapshot();
+    let from_ts = parse_date_bound(q.from_date.as_deref(), false, &cfg.timezone);
+    let to_ts = parse_date_bound(q.to_date.as_deref(), true, &cfg.timezone);
+
+    let mut all_rows = Vec::new();
+    let mut page = 1i64;
+    loop {
+        let res = state
+            .db
+            .list_session_history(SessionHistoryFilter {
+                q: q.q.clone(),
+                nas_ip: q.nas_ip.clone(),
+                nas_port_id: q.nas_port_id.clone(),
+                terminate_cause: q.terminate_cause.clone(),
+                from_ts,
+                to_ts,
+                page,
+                limit: 200,
+            })
+            .await?;
+        let has_more = page < res.pages && all_rows.len() < 50_000;
+        all_rows.extend(res.items);
+        if !has_more {
+            break;
+        }
+        page += 1;
+    }
+
+    let mut csv = String::from("\u{FEFF}username,acct_session_id,nas_ip,nas_port_id,sector_name,framed_ip,calling_station_id,started_at,stopped_at,duration_sec,upload_bytes_in,download_bytes_out,terminate_cause\n");
+    for r in all_rows {
+        let esc = |v: &str| format!("\"{}\"", v.replace('"', "\"\""));
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            esc(&r.username),
+            esc(r.acct_session_id.as_deref().unwrap_or("")),
+            esc(&r.nas_ip),
+            esc(r.nas_port_id.as_deref().unwrap_or("")),
+            esc(r.sector_name.as_deref().unwrap_or("")),
+            esc(r.framed_ip.as_deref().unwrap_or("")),
+            esc(r.calling_station_id.as_deref().unwrap_or("")),
+            r.started_at,
+            r.stopped_at,
+            r.duration_sec,
+            r.bytes_in,
+            r.bytes_out,
+            esc(r.terminate_cause.as_deref().unwrap_or("")),
+        ));
+    }
+
+    let mut resp = (StatusCode::OK, csv).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"session_history.csv\""),
+    );
+    Ok(resp)
 }

@@ -159,6 +159,20 @@ impl AppState {
         removed
     }
 
+    /// Remove and return all active sessions belonging to a specific voucher (e.g. on counter reset or promotion).
+    pub fn remove_voucher_sessions(&self, voucher_id: i64) -> Vec<ActiveSession> {
+        let Some((_, keys)) = self.voucher_sessions.remove(&voucher_id) else {
+            return Vec::new();
+        };
+        let mut removed = Vec::with_capacity(keys.len());
+        for (sid, nid) in keys {
+            if let Some(s) = self.active_sessions.remove(&(sid, nid)).map(|(_, v)| v) {
+                removed.push(s);
+            }
+        }
+        removed
+    }
+
     /// Retrieve all live sessions for a voucher in O(1) via secondary index.
     pub fn get_voucher_live_sessions(&self, voucher_id: i64) -> Vec<ActiveSession> {
         let Some(keys) = self.voucher_sessions.get(&voucher_id) else {
