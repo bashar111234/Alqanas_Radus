@@ -607,6 +607,7 @@
               <div class="studio-bar-group">
                 <label class="studio-chk"><input id="st-sample-toggle" type="checkbox" checked><span>بيانات تجريبية</span></label>
                 <label class="studio-chk"><input id="st-live-toggle" type="checkbox"><span>أرقام حية</span></label>
+                <label class="studio-chk"><input id="st-show-labels" type="checkbox"><span>إظهار التسميات</span></label>
                 <label class="studio-chk"><input id="st-grid-toggle" type="checkbox" checked><span>الشبكة</span></label>
                 <label class="studio-chk"><input id="st-snap-toggle" type="checkbox" checked><span>Snap</span></label>
                 <div class="zoom-pill">
@@ -756,8 +757,8 @@
                     </div>
 
                     <div id="st-card-dims-wrap" class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
-                      <div class="field"><label for="tpl-w-mm">عرض الكرت (mm)</label><input id="tpl-w-mm" type="number" step="0.5" min="28" max="195" value="64"></div>
-                      <div class="field"><label for="tpl-h-mm">طول الكرت (mm)</label><input id="tpl-h-mm" type="number" step="0.5" min="20" max="140" value="42"></div>
+                      <div class="field"><label for="tpl-w-mm">عرض الكرت (mm)</label><input id="tpl-w-mm" type="number" step="0.5" min="20" max="195" value="64"></div>
+                      <div class="field"><label for="tpl-h-mm">طول الكرت (mm)</label><input id="tpl-h-mm" type="number" step="0.5" min="10" max="140" value="42"></div>
                     </div>
 
                     <div id="st-card-images" class="sub-card" style="margin-bottom:10px;padding:10px;">
@@ -834,12 +835,12 @@
                     <div id="st-a4-badge" class="studio-a4-badge">18 كرتاً في صفحة A4 (3 × 6)</div>
                     <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
                       <div class="field"><label for="tpl-a4-cols">عدد الأعمدة (A4)</label><input id="tpl-a4-cols" type="number" min="1" max="10" value="3"></div>
-                      <div class="field"><label for="tpl-a4-rows">عدد الصفوف (A4)</label><input id="tpl-a4-rows" type="number" min="1" max="20" value="6"></div>
+                      <div class="field"><label for="tpl-a4-rows">عدد الصفوف (A4)</label><input id="tpl-a4-rows" type="number" min="1" max="28" value="6"></div>
                     </div>
                     <div id="tpl-a4-metrics" class="studio-metrics-pill" style="margin-bottom:10px;"></div>
                     <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
-                      <div class="field"><label for="tpl-margin-top">هامش الورقة علوي (mm)</label><input id="tpl-margin-top" type="number" step="0.5" min="2" max="25" value="8"></div>
-                      <div class="field"><label for="tpl-margin-side">هامش الورقة جانبي (mm)</label><input id="tpl-margin-side" type="number" step="0.5" min="2" max="25" value="7"></div>
+                      <div class="field"><label for="tpl-margin-top">هامش الورقة علوي (mm)</label><input id="tpl-margin-top" type="number" step="0.5" min="0" max="25" value="8"></div>
+                      <div class="field"><label for="tpl-margin-side">هامش الورقة جانبي (mm)</label><input id="tpl-margin-side" type="number" step="0.5" min="0" max="25" value="7"></div>
                       <div class="field"><label for="tpl-gap-x">فراغ أفقي بين الكروت (mm)</label><input id="tpl-gap-x" type="number" step="0.5" min="0" max="20" value="3"></div>
                       <div class="field"><label for="tpl-gap-y">فراغ رأسي بين الكروت (mm)</label><input id="tpl-gap-y" type="number" step="0.5" min="0" max="20" value="3"></div>
                     </div>
@@ -2075,7 +2076,7 @@
             <option value="sequential">متسلسل 1×1</option>
             <option value="single">كرت واحد</option>
           </select>
-          <button id="pm-fast-chunk-btn" type="button" class="btn btn-secondary btn-sm">طباعة ضخمة مجزأة</button>
+          <button id="pm-fast-chunk-btn" type="button" class="btn btn-secondary btn-sm">فتح نافذة الطباعة الضخمة السريعة</button>
           <button id="pm-print-btn" type="button" class="btn btn-primary btn-sm">طباعة / حفظ كملف PDF</button>
           <button id="pm-close-btn" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
         </div>

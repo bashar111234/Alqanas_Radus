@@ -935,6 +935,33 @@ tbody tr.selected-row {
   z-index: 70;
 }
 
+#print-modal {
+  z-index: 1200 !important;
+}
+
+.voucher-link-btn {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--accent-soft, #38BDF8);
+  font-weight: 700;
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted rgba(56, 189, 248, 0.55);
+  text-underline-offset: 3px;
+  transition: color 0.15s ease;
+}
+.voucher-link-btn:hover {
+  color: #7DD3FC;
+  text-decoration: underline solid currentColor;
+}
+[data-theme="light"] .voucher-link-btn {
+  color: #0284C7;
+}
+[data-theme="light"] .voucher-link-btn:hover {
+  color: #0369A1;
+}
+
 .modal-backdrop.open {
   display: flex;
 }
@@ -970,7 +997,7 @@ tbody tr.selected-row {
   position: fixed;
   bottom: 54px;
   left: 18px;
-  z-index: 90;
+  z-index: 1350;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1526,60 +1553,51 @@ tbody tr.selected-row {
 
 .simple-data-card {
   background: #FFFFFF;
-  color: #0F172A;
-  border: 1px dashed #64748B;
-  border-radius: 4px;
-  padding: 2.2mm 2.6mm;
+  color: #020617;
+  border: 0.8px solid #64748B;
+  border-radius: 0;
+  padding: 0.5mm 1mm;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   box-sizing: border-box;
   break-inside: avoid;
   page-break-inside: avoid;
-  direction: rtl;
-}
-.sdc-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  border-bottom: 1px solid #E2E8F0;
-  padding-bottom: 1mm;
-  font-size: 9px;
-  font-weight: 700;
-  color: #0369A1;
-}
-.sdc-center {
-  text-align: center;
-  padding: 1.4mm 0;
+  overflow: hidden;
+  direction: ltr;
 }
 .sdc-code {
   font-family: var(--font-mono);
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 800;
-  letter-spacing: 0.6px;
+  line-height: 1.1;
   color: #020617;
   direction: ltr;
   unicode-bidi: isolate;
+  white-space: nowrap;
 }
 .sdc-pw {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.1;
   color: #334155;
-  margin-top: 2px;
+  margin-top: 1px;
   direction: ltr;
   unicode-bidi: isolate;
+  white-space: nowrap;
 }
-.sdc-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px;
-  border-top: 1px solid #E2E8F0;
-  padding-top: 1mm;
-  font-size: 8.5px;
-  color: #475569;
+
+.simple-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 0;
+  background: #fff;
+  padding: 8px;
+  border-radius: 6px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
 }
 
 @media (max-width: 1180px) {
@@ -1609,10 +1627,19 @@ tbody tr.selected-row {
 }
 
 .scratch-card, .overlay-card {
-  background-size: 100% 100%;
-  background-position: center;
-  background-repeat: no-repeat;
   direction: ltr;
+}
+
+.card-bg-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 1 !important;
+  filter: none !important;
 }
 
 .table-card {
@@ -1646,6 +1673,7 @@ tbody tr.selected-row {
 
 .a4-page {
   width: 210mm;
+  height: 297mm;
   min-height: 297mm;
   background: #FFFFFF;
   color: #0F172A;
@@ -1656,6 +1684,9 @@ tbody tr.selected-row {
   page-break-after: always;
   break-after: page;
   overflow: hidden;
+  -webkit-print-color-adjust: exact !important;
+  print-color-adjust: exact !important;
+  color-adjust: exact !important;
 }
 
 .a4-grid-wrap {
@@ -1788,6 +1819,19 @@ tbody tr.selected-row {
     padding: 0;
     margin: 0;
   }
+  .a4-page,
+  .print-page,
+  .print-card,
+  .scratch-card,
+  .overlay-card,
+  .simple-data-card,
+  .card-bg-img {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    color-adjust: exact !important;
+    opacity: 1 !important;
+    filter: none !important;
+  }
   .a4-page {
     margin: 0;
     box-shadow: none;
@@ -1798,6 +1842,7 @@ tbody tr.selected-row {
   * {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+    color-adjust: exact !important;
   }
   @page {
     size: A4;

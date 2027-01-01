@@ -7,13 +7,13 @@ use crate::radius::mschapv2::{
     VENDOR_MICROSOFT,
 };
 use crate::radius::packet::{
-    RadiusAttr, RadiusPacket, ATTR_ACCT_INTERIM_INTERVAL, ATTR_CALLED_STATION_ID,
-    ATTR_CALLING_STATION_ID, ATTR_CHAP_PASSWORD, ATTR_FRAMED_IP_ADDRESS, ATTR_FRAMED_POOL,
-    ATTR_NAS_PORT_ID, ATTR_REPLY_MESSAGE, ATTR_SESSION_TIMEOUT, ATTR_USER_NAME, ATTR_USER_PASSWORD,
-    CODE_ACCESS_ACCEPT, CODE_ACCESS_REJECT, MIKROTIK_ADDRESS_LIST, MIKROTIK_GROUP,
-    MIKROTIK_RATE_LIMIT, MIKROTIK_RECV_LIMIT, MIKROTIK_RECV_LIMIT_GIGAWORDS, MIKROTIK_TOTAL_LIMIT,
-    MIKROTIK_TOTAL_LIMIT_GIGAWORDS, MIKROTIK_XMIT_LIMIT, MIKROTIK_XMIT_LIMIT_GIGAWORDS,
-    VENDOR_MIKROTIK,
+    RadiusAttr, RadiusPacket, ATTR_ACCT_INTERIM_INTERVAL, ATTR_ACCT_SESSION_ID,
+    ATTR_CALLED_STATION_ID, ATTR_CALLING_STATION_ID, ATTR_CHAP_PASSWORD, ATTR_FRAMED_IP_ADDRESS,
+    ATTR_FRAMED_POOL, ATTR_NAS_PORT_ID, ATTR_REPLY_MESSAGE, ATTR_SESSION_TIMEOUT, ATTR_USER_NAME,
+    ATTR_USER_PASSWORD, CODE_ACCESS_ACCEPT, CODE_ACCESS_REJECT, MIKROTIK_ADDRESS_LIST,
+    MIKROTIK_GROUP, MIKROTIK_RATE_LIMIT, MIKROTIK_RECV_LIMIT, MIKROTIK_RECV_LIMIT_GIGAWORDS,
+    MIKROTIK_TOTAL_LIMIT, MIKROTIK_TOTAL_LIMIT_GIGAWORDS, MIKROTIK_XMIT_LIMIT,
+    MIKROTIK_XMIT_LIMIT_GIGAWORDS, VENDOR_MIKROTIK,
 };
 use crate::state::AppState;
 use crate::time_guard::{date_str_in_tz, is_time_sane, remaining_window_sec};
@@ -511,6 +511,95 @@ pub async fn handle_access_request(
             return;
         }
         break;
+    }
+
+    // Same-MAC Roaming: if the voucher already has a live session with the exact same MAC
+    // (case-insensitive), close/replace it cleanly and exclude it from concurrent device count
+    // so subscribers roaming between APs/VLANs are never rejected by shared_users limit.
+    let req_mac_clean = calling_station_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && *m != "00:00:00:00:00:00");
+    let req_acct_sess = pkt.get_string(ATTR_ACCT_SESSION_ID);
+
+    if let Some(req_mac) = req_mac_clean {
+        let mut remaining_sessions = Vec::with_capacity(live_sessions.len());
+        let mut same_mac_sessions = Vec::new();
+        for s in live_sessions {
+            let is_same_mac = s
+                .calling_station_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|sm| sm.eq_ignore_ascii_case(req_mac));
+            if is_same_mac {
+                same_mac_sessions.push(s);
+            } else {
+                remaining_sessions.push(s);
+            }
+        }
+        live_sessions = remaining_sessions;
+
+        if !same_mac_sessions.is_empty() {
+            let stat_date = date_str_in_tz(now, &cfg.timezone);
+            for old in same_mac_sessions {
+                let need_pod = old.nas_id != nas.id
+                    || old.framed_ip != framed_ip
+                    || old.nas_port_id != nas_port_id
+                    || old.called_station_id != called_station_id
+                    || req_acct_sess
+                        .as_deref()
+                        .is_none_or(|sid| sid != old.acct_session_id);
+                if need_pod {
+                    if let Some(old_nas) =
+                        state.nas_by_id.get(&old.nas_id).map(|r| r.value().clone())
+                    {
+                        let pod_user = old.username.clone();
+                        let pod_sid = old.acct_session_id.clone();
+                        let pod_ip = old.framed_ip.clone();
+                        let pod_mac = old.calling_station_id.clone();
+                        tokio::spawn(async move {
+                            let _ = coa::send_disconnect(
+                                &old_nas,
+                                &pod_user,
+                                &pod_sid,
+                                pod_ip.as_deref(),
+                                pod_mac.as_deref(),
+                            )
+                            .await;
+                        });
+                    }
+                }
+                state.remove_active_session(&old.acct_session_id, old.nas_id);
+                state
+                    .recently_stopped
+                    .insert((old.acct_session_id.clone(), old.nas_id), now);
+                let _ = state
+                    .db
+                    .send_write(|reply| DbWriteCmd::StopSession {
+                        cmd: crate::db::StopSessionCmd {
+                            acct_session_id: old.acct_session_id,
+                            nas_id: old.nas_id,
+                            nas_ip: old.nas_ip,
+                            username: old.username,
+                            voucher_id: old.voucher_id,
+                            sector_id: old.sector_id,
+                            framed_ip: old.framed_ip,
+                            calling_station_id: old.calling_station_id,
+                            called_station_id: old.called_station_id,
+                            nas_port_id: old.nas_port_id,
+                            started_at: old.started_at,
+                            stopped_at: now,
+                            duration_sec: old.session_time_sec,
+                            bytes_in: old.bytes_in,
+                            bytes_out: old.bytes_out,
+                            terminate_cause: "User-Roaming".to_string(),
+                            stat_date: stat_date.clone(),
+                        },
+                        reply,
+                    })
+                    .await;
+            }
+        }
     }
 
     // Check shared_users limit and handle kick_oldest_on_limit via PoD (port 3799)

@@ -81,24 +81,52 @@ const QUICK_ELEMENT_KEYS = ['username', 'password', 'price', 'uptime', 'quota', 
 function getBuiltInSimpleTemplate() {
   return {
     id: BUILTIN_SIMPLE_TEMPLATE_ID,
-    name: 'قالب بيانات كروت بسيط (بدون صور)',
+    name: 'قالب بيانات كروت بسيط (جدول أرقام 4×20)',
     template_type: 'simple_data',
     front_image_path: null,
     back_image_path: null,
     logo_image_path: null,
     config_json: JSON.stringify({
-      card_width_mm: 64,
-      card_height_mm: 38,
-      gap_x_mm: 3,
-      gap_y_mm: 3,
-      margin_side_mm: 7,
-      margin_top_mm: 8,
-      cut_marks: true,
+      card_width_mm: 50,
+      card_height_mm: 14.2,
+      gap_x_mm: 0,
+      gap_y_mm: 0,
+      margin_side_mm: 5,
+      margin_top_mm: 6,
+      cut_marks: false,
+      page_number: { show: false },
       unit_currency: state.settings?.default_currency || 'RY',
-      brand_title: 'شبكة القناص',
     }),
   };
 }
+
+function voucherLinkHtml(username) {
+  const u = String(username || '').trim();
+  if (!u) return '-';
+  return `<button type="button" class="voucher-link-btn mono" onclick="openVoucherDetailByUsername(decodeURIComponent('${encodeURIComponent(u)}'))">${esc(u)}</button>`;
+}
+
+window.openVoucherDetailByUsername = async function (username) {
+  const uname = String(username || '').trim();
+  if (!uname) return;
+  try {
+    const cached = state.vouchers.find((v) => String(v.username || '').toLowerCase() === uname.toLowerCase());
+    if (cached) {
+      await openVoucherDetails(cached.id);
+      return;
+    }
+    const found = await api(`/api/vouchers/quick-search?q=${encodeURIComponent(uname)}&limit=10`);
+    const list = Array.isArray(found) ? found : [];
+    const exact = list.find((v) => String(v.username || '').toLowerCase() === uname.toLowerCase()) || list[0];
+    if (exact?.id) {
+      await openVoucherDetails(exact.id);
+      return;
+    }
+    toast(`الكرت "${uname}" غير موجود في قاعدة البيانات`, true);
+  } catch (err) {
+    toast(err.message || 'تعذر فتح تفاصيل الكرت', true);
+  }
+};
 
 function resolvePrintTemplate(requestedTplId, profileId = null, liveTpl = null) {
   if (liveTpl && (!requestedTplId || String(requestedTplId) === String(liveTpl.id))) {
@@ -476,7 +504,7 @@ async function loadDashboard() {
     ? '<tr><td colspan="5" class="empty-state">لا توجد جلسات نشطة الآن</td></tr>'
     : sessions.slice(0, 8).map((s) => `
       <tr>
-        <td data-label="الكرت" class="mono">${esc(s.username)}</td>
+        <td data-label="الكرت">${voucherLinkHtml(s.username)}</td>
         <td data-label="الراوتر" class="mono">${esc(s.nas_ip)}</td>
         <td data-label="IP" class="mono">${esc(s.framed_ip || '-')}</td>
         <td data-label="المدة" class="num">${fmtDuration(s.session_time_sec)}</td>
@@ -489,7 +517,7 @@ async function loadDashboard() {
     ? '<tr><td colspan="4" class="empty-state">لا توجد محاولات مصادقة بعد</td></tr>'
     : logs.map((l) => `
       <tr>
-        <td data-label="الكرت" class="mono">${esc(l.username)}</td>
+        <td data-label="الكرت">${voucherLinkHtml(l.username)}</td>
         <td data-label="النتيجة">${l.result === 'accept' ? '<span class="badge badge-active">قبول</span>' : '<span class="badge badge-expired">رفض</span>'}</td>
         <td data-label="السبب">${esc(reasonArabic(l.reason))}</td>
         <td data-label="التكرار" class="num">${fmtNum(l.hit_count)}</td>
@@ -1063,11 +1091,8 @@ document.getElementById('batch-form').addEventListener('submit', async (e) => {
     toast(`تم توليد ${fmtNum(res.cards.length)} كرت في الدفعة ${res.batch_code}`);
     await Promise.all([loadBatches(), loadPrintLogs()]);
     const pmode = document.getElementById('b-print-mode').value;
-    if (pmode === 'fast_chunk' || res.cards.length > 5000) {
-      const tpl = resolvePrintTemplate(rawSelTpl === BUILTIN_SIMPLE_TEMPLATE_ID ? BUILTIN_SIMPLE_TEMPLATE_ID : (res.template_id || rawSelTpl), payload.profile_id);
-      openChunkedPrintWindow(res, tpl, pmode === 'sequential' ? 'sequential' : 'template');
-    } else if (pmode !== 'none') {
-      openPrintPreview(res, pmode);
+    if (pmode !== 'none') {
+      openPrintPreview(res, pmode === 'fast_chunk' ? 'template' : pmode);
     }
   } catch (err) {
     toast(err.message, true);
@@ -1099,16 +1124,7 @@ async function reprintBatch(id, mode = 'template') {
     const res = await api(`/api/batches/${id}/print`);
     const prof = state.profiles.find((p) => p.name === res.profile_name);
     if (prof) res.profile_id = prof.id;
-    if (res.cards.length > 5000) {
-      const tpl = resolvePrintTemplate(res.template_id, res.profile_id);
-      await api(`/api/batches/${id}/print-log`, {
-        method: 'POST',
-        body: JSON.stringify({ template_id: Number(tpl?.id || 0) || null, print_mode: 'fast_chunk', cards_count: res.cards.length }),
-      }).catch(() => {});
-      openChunkedPrintWindow(res, tpl, mode);
-    } else {
-      openPrintPreview(res, mode);
-    }
+    openPrintPreview(res, mode);
   } catch (err) {
     toast(err.message, true);
   }
@@ -1212,29 +1228,30 @@ function computeA4Metrics(cfg, tplType) {
   const normType = normalizeTplType(tplType);
   const isTable = normType === 'a4_table';
   const pageW = 210, pageH = 297;
-  const marginSide = Math.max(2, Number(cfg.margin_side_mm ?? 7));
-  const marginTop = Math.max(2, Number(cfg.margin_top_mm ?? 8));
-  const gapX = Math.max(0, Number(cfg.gap_x_mm ?? 3));
-  const gapY = Math.max(0, Number(cfg.gap_y_mm ?? 3));
+  const numOr = (v, fallback) => (v === undefined || v === null || v === '') ? fallback : Number(v);
+  const marginSide = Math.max(0, numOr(cfg.margin_side_mm, 7));
+  const marginTop = Math.max(0, numOr(cfg.margin_top_mm, 8));
+  const gapX = Math.max(0, numOr(cfg.gap_x_mm, 3));
+  const gapY = Math.max(0, numOr(cfg.gap_y_mm, 3));
   const availW = Math.max(20, pageW - marginSide * 2);
   const availH = Math.max(20, pageH - marginTop * 2);
 
-  let cardW = Number(cfg.card_width_mm || 64);
-  let cardH = Number(cfg.card_height_mm || 42);
+  let cardW = numOr(cfg.card_width_mm, 64) || 64;
+  let cardH = numOr(cfg.card_height_mm, 42) || 42;
   if (isTable) {
     const manualW = Number(cfg.manual_card_width_mm || 0);
-    const reqCols = Math.max(1, Math.min(8, Number(cfg.columns || 4)));
+    const reqCols = Math.max(1, Math.min(10, Number(cfg.columns || 4)));
     cardW = manualW > 0 ? manualW : Math.floor(((availW - gapX * (reqCols - 1)) / reqCols) * 10) / 10;
     const rowsLen = (Array.isArray(cfg.rows) ? cfg.rows : DEFAULT_TABLE_ROWS).filter((r) => r.enabled).length || 5;
     const pad = Number(cfg.center_split?.cell_padding_px ?? 3);
     const fz = Number(cfg.font_size || 10);
     const estPx = rowsLen * (fz * 1.4 + pad * 2 + 2) + 8;
-    cardH = Math.max(20, Math.round(estPx * 0.264583 * 10) / 10);
+    cardH = Math.max(10, Math.round(estPx * 0.264583 * 10) / 10);
   }
   const cols = isTable && !(Number(cfg.manual_card_width_mm || 0) > 0)
-    ? Math.max(1, Math.min(8, Number(cfg.columns || 4)))
-    : Math.max(1, Math.floor((availW + gapX) / (cardW + gapX)));
-  const rows = Math.max(1, Math.floor((availH + gapY) / (cardH + gapY)));
+    ? Math.max(1, Math.min(10, Number(cfg.columns || 4)))
+    : Math.max(1, Math.floor((availW + gapX + 1e-6) / (cardW + gapX)));
+  const rows = Math.max(1, Math.floor((availH + gapY + 1e-6) / (cardH + gapY)));
   return { pageW, pageH, marginSide, marginTop, gapX, gapY, cardW, cardH, cols, rows, perPage: cols * rows };
 }
 
@@ -1344,6 +1361,8 @@ function fillTemplateForm(tpl) {
   document.getElementById('tpl-enable-bg').checked = cfg.enable_bg !== false || !!(tpl?.front_image_path || tpl?.back_image_path);
   document.getElementById('tpl-duplex').checked = !!cfg.duplex;
   document.getElementById('tpl-show-unit').checked = cfg.show_unit !== false;
+  const gLblEl = document.getElementById('st-show-labels');
+  if (gLblEl) gLblEl.checked = !!cfg.global_show_labels;
 
   // Table mode controls
   document.getElementById('tc-cols').value = cfg.columns || 4;
@@ -1645,42 +1664,50 @@ window.moveTableRow = function (idx, dir) {
 function collectTemplateConfigFromForm() {
   const type = normalizeTplType(document.getElementById('tpl-type').value);
   const fields = JSON.parse(JSON.stringify(state.studioFields || {}));
+  const numVal = (id, fallback) => {
+    const raw = document.getElementById(id)?.value;
+    if (raw === undefined || raw === null || raw === '') return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const globalShowLabels = !!document.getElementById('st-show-labels')?.checked;
 
   const pageNumber = {
     show: document.getElementById('tpl-pnum-show').checked,
-    x: Number(document.getElementById('tpl-pnum-x').value || 50),
-    y: Number(document.getElementById('tpl-pnum-y').value || 97),
-    size: Number(document.getElementById('tpl-pnum-size').value || 9),
+    x: numVal('tpl-pnum-x', 50),
+    y: numVal('tpl-pnum-y', 97),
+    size: numVal('tpl-pnum-size', 9),
   };
   const pageNote = {
     show: document.getElementById('tpl-pnote-show').checked,
     mode: document.getElementById('tpl-pnote-mode').value,
     text: document.getElementById('tpl-pnote-text').value,
-    x: Number(document.getElementById('tpl-pnote-x').value || 18),
-    y: Number(document.getElementById('tpl-pnote-y').value || 4),
-    size: Number(document.getElementById('tpl-pnote-size').value || 9),
+    x: numVal('tpl-pnote-x', 18),
+    y: numVal('tpl-pnote-y', 4),
+    size: numVal('tpl-pnote-size', 9),
   };
 
   if (type === 'a4_table') {
     return {
-      columns: Number(document.getElementById('tc-cols').value || 4),
-      manual_card_width_mm: Number(document.getElementById('tc-manual-w').value || 0),
-      font_size: Number(document.getElementById('tc-font-size').value || 10),
+      columns: numVal('tc-cols', 4),
+      manual_card_width_mm: numVal('tc-manual-w', 0),
+      font_size: numVal('tc-font-size', 10),
       show_border: document.getElementById('tpl-show-border').checked,
-      border_width_px: Number(document.getElementById('tc-line-w').value || 1),
+      border_width_px: numVal('tc-line-w', 1),
       border_color: document.getElementById('tc-border-color').value,
       center_split: {
         enabled: document.getElementById('tc-split-en').checked,
         col_lines: document.getElementById('tc-col-lines').checked,
         row_lines: document.getElementById('tc-row-lines').checked,
-        line_width_px: Number(document.getElementById('tc-line-w').value || 1),
-        cell_padding_px: Number(document.getElementById('tc-cell-pad').value || 3),
+        line_width_px: numVal('tc-line-w', 1),
+        cell_padding_px: numVal('tc-cell-pad', 3),
       },
-      margin_side_mm: Number(document.getElementById('tpl-margin-side').value || 7),
-      margin_top_mm: Number(document.getElementById('tpl-margin-top').value || 8),
-      gap_x_mm: Number(document.getElementById('tpl-gap-x').value || 3),
-      gap_y_mm: Number(document.getElementById('tpl-gap-y').value || 3),
+      margin_side_mm: numVal('tpl-margin-side', 7),
+      margin_top_mm: numVal('tpl-margin-top', 8),
+      gap_x_mm: numVal('tpl-gap-x', 3),
+      gap_y_mm: numVal('tpl-gap-y', 3),
       show_label: document.getElementById('tc-show-label').checked,
+      global_show_labels: globalShowLabels,
       show_unit: document.getElementById('tpl-show-unit').checked,
       cut_marks: document.getElementById('tpl-cut-marks').checked,
       duplex: document.getElementById('tpl-duplex').checked,
@@ -1694,19 +1721,20 @@ function collectTemplateConfigFromForm() {
   }
 
   return {
-    card_width_mm: Number(document.getElementById('tpl-w-mm').value || 64),
-    card_height_mm: Number(document.getElementById('tpl-h-mm').value || 42),
-    gap_x_mm: Number(document.getElementById('tpl-gap-x').value || 3),
-    gap_y_mm: Number(document.getElementById('tpl-gap-y').value || 3),
-    margin_side_mm: Number(document.getElementById('tpl-margin-side').value || 7),
-    margin_top_mm: Number(document.getElementById('tpl-margin-top').value || 8),
+    card_width_mm: numVal('tpl-w-mm', 64),
+    card_height_mm: numVal('tpl-h-mm', 42),
+    gap_x_mm: numVal('tpl-gap-x', 3),
+    gap_y_mm: numVal('tpl-gap-y', 3),
+    margin_side_mm: numVal('tpl-margin-side', 7),
+    margin_top_mm: numVal('tpl-margin-top', 8),
     show_border: document.getElementById('tpl-show-border').checked,
-    border_width_px: Number(document.getElementById('tpl-border-w').value || 1),
+    border_width_px: numVal('tpl-border-w', 1),
     border_color: document.getElementById('tpl-border-color').value,
     accent_color: document.getElementById('tpl-border-color').value,
     cut_marks: document.getElementById('tpl-cut-marks').checked,
     enable_bg: document.getElementById('tpl-enable-bg').checked,
     duplex: document.getElementById('tpl-duplex').checked,
+    global_show_labels: globalShowLabels,
     show_unit: document.getElementById('tpl-show-unit').checked,
     unit_currency: document.getElementById('tpl-unit-currency').value.trim() || 'RY',
     qr_url_template: document.getElementById('tpl-qr-tpl').value.trim(),
@@ -1772,34 +1800,17 @@ function hasSideFields(cfg, side) {
 
 function renderSimpleDataCardHtml(card, cfg, scalePxPerMm = 0) {
   const m = computeA4Metrics(cfg, 'simple_data');
-  const wMm = Number(cfg.card_width_mm || m.cardW || 64);
-  const hMm = Number(cfg.card_height_mm || m.cardH || 38);
+  const wMm = Number(cfg.card_width_mm || m.cardW || 50);
+  const hMm = Number(cfg.card_height_mm || m.cardH || 14.2);
   const mmToCss = (mm) => (scalePxPerMm > 0 ? `${(mm * scalePxPerMm).toFixed(1)}px` : `${mm}mm`);
   const ratio = scalePxPerMm > 0 ? (scalePxPerMm / BASE_PX_PER_MM) : 1;
   const pxScale = (px) => (px * ratio).toFixed(2);
-  const curr = cfg.unit_currency || state.settings?.default_currency || 'RY';
-  const limits = [];
-  if (card.uptime_limit_sec > 0) limits.push(fmtDuration(card.uptime_limit_sec));
-  if (card.quota_limit_bytes > 0) limits.push(fmtBytes(card.quota_limit_bytes));
-  if (card.validity_sec > 0 && !card.uptime_limit_sec) limits.push(fmtDuration(card.validity_sec));
-  const limitTxt = limits.length ? limits.join(' / ') : 'مفتوح';
-  const priceTxt = card.price ? `${fmtNum(card.price)} ${curr}` : '';
+  const hasPw = !!(card.password && String(card.password).trim());
 
   return `
-    <div class="simple-data-card cut-marks" style="width:${mmToCss(wMm)};min-height:${mmToCss(hMm)};">
-      <div class="sdc-head" style="font-size:${pxScale(9)}px;">
-        <span>${esc(cfg.brand_title || 'شبكة القناص')}</span>
-        <span>${esc(card.profile_name || '')}${priceTxt ? ` · ${esc(priceTxt)}` : ''}</span>
-      </div>
-      <div class="sdc-center">
-        <div class="sdc-code" style="font-size:${pxScale(15)}px;">${esc(card.username)}</div>
-        ${card.password ? `<div class="sdc-pw" style="font-size:${pxScale(10)}px;">PW: ${esc(card.password)}</div>` : ''}
-      </div>
-      <div class="sdc-meta" style="font-size:${pxScale(8.5)}px;">
-        <span>${esc(limitTxt)}</span>
-        <span class="overlay-ltr">#${esc(String(card.serial_no || 0))}</span>
-        ${card.pos_name ? `<span>${esc(card.pos_name)}</span>` : ''}
-      </div>
+    <div class="simple-data-card" style="width:${mmToCss(wMm)};height:${mmToCss(hMm)};">
+      <div class="sdc-code" style="font-size:${pxScale(hasPw ? 11.5 : 13)}px;">${esc(card.username)}</div>
+      ${hasPw ? `<div class="sdc-pw" style="font-size:${pxScale(8.5)}px;">${esc(card.password)}</div>` : ''}
     </div>
   `;
 }
@@ -1812,6 +1823,7 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
   const curTplAssets = tplAssets || {};
   const side = opts.side || 'front';
   const usePlaceholders = !!opts.placeholders;
+  const globalLabelsOn = !!cfg.global_show_labels;
   const globalShowUnit = cfg.show_unit !== false;
   const curr = cfg.unit_currency || 'RY';
   const qrImg = window.QanasQR ? QanasQR.toSvg(makeQrUrl(cfg, card), 64) : '';
@@ -1829,7 +1841,7 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
           <div style="flex:1;">
             <div class="vc-code-label">${esc(card.profile_name)}</div>
             <div class="vc-code">${esc(usePlaceholders ? '[اسم المستخدم]' : card.username)}</div>
-            ${showPw ? `<div class="vc-pass">المرور: ${esc(usePlaceholders ? '[كلمة المرور]' : card.password)}</div>` : ''}
+            ${showPw ? `<div class="vc-pass">${globalLabelsOn ? 'المرور: ' : ''}${esc(usePlaceholders ? '[كلمة المرور]' : card.password)}</div>` : ''}
             ${card.is_free_promo ? `<div style="text-align:center;color:#047857;font-size:10px;font-weight:700;">★ ${esc(card.promo_code || 'كرت مجاني')} ★</div>` : ''}
           </div>
           ${cfg.show_qr !== false ? `<div class="vc-qr-wrap">${qrImg}</div>` : ''}
@@ -1853,7 +1865,7 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
     const splitOn = split.enabled !== false;
     const lineW = split.line_width_px || 1;
     const cellPad = split.cell_padding_px ?? 3;
-    const showLbl = cfg.show_label !== false;
+    const showLbl = globalLabelsOn && cfg.show_label !== false;
     const valMap = {
       username: usePlaceholders ? '[اسم المستخدم]' : card.username,
       password: usePlaceholders ? '[كلمة المرور]' : (card.password || '-'),
@@ -1897,13 +1909,13 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
   const hMm = Number(cfg.card_height_mm || m.cardH || 42);
   const enableBg = cfg.enable_bg !== false;
   const imgUrl = side === 'back' ? curTplAssets.back_image_path : curTplAssets.front_image_path;
-  const bgCss = enableBg && imgUrl ? `background-image:url('${esc(imgUrl)}');` : '';
+  const bgImgHtml = enableBg && imgUrl ? `<img class="card-bg-img" src="${esc(imgUrl)}" alt="">` : '';
   const showBorder = cfg.show_border !== false;
   const bColor = cfg.border_color || cfg.accent_color || '#0EA5E9';
   const bW = cfg.border_width_px ?? 1;
   const fields = cfg.fields || {};
 
-  let innerHtml = '';
+  let innerHtml = bgImgHtml;
   if (interactiveDrag && opts.showGrid) {
     const stepPx = (5 * (scalePxPerMm || BASE_PX_PER_MM)).toFixed(2);
     innerHtml += `<div class="studio-grid-overlay" style="background-size:${stepPx}px ${stepPx}px;"></div>`;
@@ -1954,6 +1966,7 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
       quota: card.quota_limit_bytes ? (useUnit ? fmtBytes(card.quota_limit_bytes) : fmtNum(Math.round(card.quota_limit_bytes / 1048576))) : 'مفتوح',
     };
 
+    const allowFieldLabel = globalLabelsOn && !!f.show_label;
     const isLtrField = ['username', 'password', 'serial', 'batch', 'print_count', 'print_date'].includes(def.key);
     let innerContentHtml = '';
     if (def.isText) {
@@ -1961,12 +1974,12 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
       if (!txt && !interactiveDrag) continue;
       innerContentHtml = esc(txt);
     } else if (usePlaceholders) {
-      const lbl = f.show_label && f.label ? (f.label === '#' ? '#' : `${f.label} `) : '';
+      const lbl = allowFieldLabel && f.label ? (f.label === '#' ? '#' : `${f.label} `) : '';
       innerContentHtml = esc(lbl + (def.sampleTag || `[${def.label}]`));
     } else {
       const rawVal = rawMap[def.key] || '';
       if (!rawVal && !interactiveDrag) continue;
-      const lblText = f.show_label && f.label ? f.label : '';
+      const lblText = allowFieldLabel && f.label ? f.label : '';
       const hasArabicLbl = /[\u0600-\u06FF]/.test(lblText);
       const sep = lblText ? (lblText === '#' ? '' : ' ') : '';
       const valOut = rawVal || '-';
@@ -1989,12 +2002,12 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
     const fontScale = scalePxPerMm > 0 ? ((f.size || 10) * ratio).toFixed(2) : (f.size || 10);
     const lsVal = Number(f.letter_spacing || 0);
     const lsCss = lsVal ? `letter-spacing:${(lsVal * ratio).toFixed(2)}px;` : '';
-    const ltrCls = (isLtrField && !usePlaceholders && !(f.show_label && /[\u0600-\u06FF]/.test(f.label || ''))) ? ' overlay-ltr' : '';
+    const ltrCls = (isLtrField && !usePlaceholders && !(allowFieldLabel && /[\u0600-\u06FF]/.test(f.label || ''))) ? ' overlay-ltr' : '';
     innerHtml += `<div ${dataAttr} class="${dragCls}${ltrCls}" style="left:${f.x}%;top:${f.y}%;font-size:${fontScale}px;color:${esc(f.color || '#0F172A')};font-family:${fontCss};font-weight:${weightCss};font-style:${styleCss};${lsCss}">${innerContentHtml}</div>`;
   }
 
   if (side === 'front' && card.is_free_promo) {
-    innerHtml += `<div style="position:absolute;top:2px;left:2px;background:#047857;color:#fff;font-size:8px;padding:1px 5px;border-radius:3px;">★ ${esc(card.promo_code || 'مجاني')}</div>`;
+    innerHtml += `<div style="position:absolute;top:2px;left:2px;background:#047857;color:#fff;font-size:8px;padding:1px 5px;border-radius:3px;z-index:4;">★ ${esc(card.promo_code || 'مجاني')}</div>`;
   }
   if (interactiveDrag) {
     innerHtml += `
@@ -2008,7 +2021,7 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
 
   return `
     <div class="scratch-card ${cfg.cut_marks ? 'cut-marks' : ''}"
-         style="width:${mmToCss(wMm)};height:${mmToCss(hMm)};border:${showBorder ? `${bW}px solid ${esc(bColor)}` : '0'};${bgCss}">
+         style="width:${mmToCss(wMm)};height:${mmToCss(hMm)};border:${showBorder ? `${bW}px solid ${esc(bColor)}` : '0'};">
       ${innerHtml}
     </div>
   `;
@@ -2083,14 +2096,14 @@ function bindStudioDragEvents(stageEl, cardW, cardH, scalePxPerMm) {
       const dyMm = ((e.clientY - ctx.startY) / pxPerMm) * 2;
       let newW = ctx.startW;
       let newH = ctx.startH;
-      if (ctx.dir.includes('e')) newW = clampNum(roundHalfMm(ctx.startW + dxMm), 28, 195);
-      if (ctx.dir.includes('w')) newW = clampNum(roundHalfMm(ctx.startW - dxMm), 28, 195);
-      if (ctx.dir.includes('s')) newH = clampNum(roundHalfMm(ctx.startH + dyMm), 20, 140);
+      if (ctx.dir.includes('e')) newW = clampNum(roundHalfMm(ctx.startW + dxMm), 20, 195);
+      if (ctx.dir.includes('w')) newW = clampNum(roundHalfMm(ctx.startW - dxMm), 20, 195);
+      if (ctx.dir.includes('s')) newH = clampNum(roundHalfMm(ctx.startH + dyMm), 10, 140);
       if (e.shiftKey) {
         if (ctx.dir === 'e' || ctx.dir === 'w' || ctx.dir === 'se' || ctx.dir === 'sw') {
-          newH = clampNum(roundHalfMm(newW / ctx.aspect), 20, 140);
+          newH = clampNum(roundHalfMm(newW / ctx.aspect), 10, 140);
         } else if (ctx.dir === 's') {
-          newW = clampNum(roundHalfMm(newH * ctx.aspect), 28, 195);
+          newW = clampNum(roundHalfMm(newH * ctx.aspect), 20, 195);
         }
       }
       ctx.moved = true;
@@ -2311,6 +2324,15 @@ function renderBatchTemplatePreview() {
     quota_limit_bytes: prof?.quota_limit_bytes ?? SAMPLE_CARD.quota_limit_bytes,
     pos_name: pos?.name || SAMPLE_CARD.pos_name,
   };
+  if (tpl.template_type === 'simple_data' || tpl.id === BUILTIN_SIMPLE_TEMPLATE_ID) {
+    const cells = [1, 2, 3, 4].map((n) => renderSimpleDataCardHtml({
+      ...sample,
+      username: `8461552${n + 2}`,
+      password: '',
+    }, cfg, 3.0)).join('');
+    stage.innerHTML = `<div class="simple-preview-grid">${cells}</div>`;
+    return;
+  }
   stage.innerHTML = renderCardHtml(sample, tpl.template_type, cfg, tpl, false, 3.8);
 }
 
@@ -2345,6 +2367,10 @@ document.getElementById('st-live-toggle')?.addEventListener('change', async (e) 
   } else {
     renderTemplateDesigner();
   }
+});
+document.getElementById('st-show-labels')?.addEventListener('change', () => {
+  setStudioDirty(true);
+  renderTemplateDesigner();
 });
 document.getElementById('st-grid-toggle')?.addEventListener('change', renderTemplateDesigner);
 document.getElementById('qe-more-btn')?.addEventListener('click', () => {
@@ -2523,10 +2549,14 @@ document.getElementById('tpl-type').addEventListener('change', () => {
 function applyA4GridDimensions(axis) {
   const type = normalizeTplType(document.getElementById('tpl-type').value);
   if (type.startsWith('thermal_')) return;
-  const marginSide = Math.max(2, Number(document.getElementById('tpl-margin-side')?.value ?? 7));
-  const marginTop = Math.max(2, Number(document.getElementById('tpl-margin-top')?.value ?? 8));
-  const gapX = Math.max(0, Number(document.getElementById('tpl-gap-x')?.value ?? 3));
-  const gapY = Math.max(0, Number(document.getElementById('tpl-gap-y')?.value ?? 3));
+  const numVal = (id, fb) => {
+    const raw = document.getElementById(id)?.value;
+    return (raw === undefined || raw === null || raw === '') ? fb : Number(raw);
+  };
+  const marginSide = Math.max(0, numVal('tpl-margin-side', 7));
+  const marginTop = Math.max(0, numVal('tpl-margin-top', 8));
+  const gapX = Math.max(0, numVal('tpl-gap-x', 3));
+  const gapY = Math.max(0, numVal('tpl-gap-y', 3));
   const availW = Math.max(20, 210 - marginSide * 2);
   const availH = Math.max(20, 297 - marginTop * 2);
 
@@ -2534,11 +2564,11 @@ function applyA4GridDimensions(axis) {
     const rawCols = Number(document.getElementById('tpl-a4-cols')?.value || 0);
     if (!Number.isFinite(rawCols) || rawCols < 1) return;
     const reqCols = clampNum(Math.round(rawCols), 1, 10);
-    const fitW = clampNum(Math.floor(((availW - gapX * (reqCols - 1)) / reqCols) * 10) / 10, 28, 195);
+    const fitW = clampNum(Math.floor(((availW - gapX * (reqCols - 1)) / reqCols) * 10) / 10, 20, 195);
     if (type === 'a4_table') {
       const tcCols = document.getElementById('tc-cols');
       const tcManW = document.getElementById('tc-manual-w');
-      if (tcCols) tcCols.value = clampNum(reqCols, 1, 8);
+      if (tcCols) tcCols.value = clampNum(reqCols, 1, 10);
       if (tcManW) tcManW.value = 0;
     } else {
       const wIn = document.getElementById('tpl-w-mm');
@@ -2547,8 +2577,8 @@ function applyA4GridDimensions(axis) {
   } else if (axis === 'rows') {
     const rawRows = Number(document.getElementById('tpl-a4-rows')?.value || 0);
     if (!Number.isFinite(rawRows) || rawRows < 1) return;
-    const reqRows = clampNum(Math.round(rawRows), 1, 20);
-    const fitH = clampNum(Math.floor(((availH - gapY * (reqRows - 1)) / reqRows) * 10) / 10, 20, 140);
+    const reqRows = clampNum(Math.round(rawRows), 1, 28);
+    const fitH = clampNum(Math.floor(((availH - gapY * (reqRows - 1)) / reqRows) * 10) / 10, 10, 140);
     const hIn = document.getElementById('tpl-h-mm');
     if (hIn) hIn.value = fitH;
   }
@@ -2922,7 +2952,34 @@ function renderPrintPreviewBody() {
   if (!batch) return;
   const tpl = getEffectivePrintTpl(batch);
   const mode = document.getElementById('pm-mode-sel').value;
-  document.getElementById('pm-preview-body').innerHTML = buildA4PagesHtml(batch, tpl, mode);
+  const bodyEl = document.getElementById('pm-preview-body');
+  const fastBtn = document.getElementById('pm-fast-chunk-btn');
+  const isHuge = batch.cards.length > 5000;
+  if (fastBtn) {
+    fastBtn.className = isHuge ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm';
+  }
+  if (isHuge) {
+    const cfg = parseTplConfig(tpl);
+    const ttype = normalizeTplType(tpl?.template_type);
+    const m = computeA4Metrics(cfg, ttype);
+    const perPage = mode === 'sequential' ? 1 : (ttype.startsWith('thermal_') ? 20 : m.perPage);
+    const totalPages = Math.max(1, Math.ceil(batch.cards.length / perPage));
+    const sampleBatch = { ...batch, cards: batch.cards.slice(0, perPage * 2) };
+    const banner = `
+      <div class="sub-card" style="margin-bottom:12px;border:1px solid rgba(14,165,233,0.45);background:rgba(14,165,233,0.10);">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+          <div>
+            <strong>دفعة ضخمة (${fmtNum(batch.cards.length)} كرت — ${fmtNum(totalPages)} صفحة A4)</strong>
+            <div class="field-hint">تم عرض أول صفحتين فقط هنا لحماية سرعة المتصفح. اضغط الزر المجاور لفتح نافذة الطباعة الضخمة السريعة.</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('pm-fast-chunk-btn').click()">فتح نافذة الطباعة الضخمة السريعة</button>
+        </div>
+      </div>
+    `;
+    bodyEl.innerHTML = banner + buildA4PagesHtml(sampleBatch, tpl, mode);
+    return;
+  }
+  bodyEl.innerHTML = buildA4PagesHtml(batch, tpl, mode);
 }
 
 document.getElementById('pm-template-sel').addEventListener('change', () => {
@@ -2972,16 +3029,19 @@ function openChunkedPrintWindow(batch, tpl, mode = 'template') {
   const perPage = mode === 'sequential' ? 1 : (ttype.startsWith('thermal_') ? 20 : m.perPage);
   const totalCards = batch.cards.length;
   const CHUNK_CARDS = 1000;
+  const baseHref = `${window.location.origin}/`;
 
+  win.document.open();
   win.document.write(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
+    <base href="${esc(baseHref)}">
     <title>طباعة سريعة — ${esc(batch.batch_code)} (${totalCards} كرت)</title>
-    <link rel="stylesheet" href="/styles.css?v=3.0">
+    <link rel="stylesheet" href="/styles.css?v=3.1">
     <style>
       body{background:#111827;color:#f8fafc;margin:0;padding:0;}
       .chunk-bar{position:sticky;top:0;z-index:50;background:#0f172a;padding:12px 18px;border-bottom:1px solid #334155;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}
       @media print{.chunk-bar{display:none!important;}body{background:#fff!important;}}
     </style>
-    <script src="/qrcode.js?v=3.0"><\/script>
+    <script src="/qrcode.js?v=3.1"><\/script>
   </head><body>
     <div class="chunk-bar">
       <div><strong>طباعة سريعة مجزأة: ${esc(batch.batch_code)}</strong> — <span id="prog">جاري التجهيز: 0 / ${totalCards}</span></div>
@@ -2994,27 +3054,33 @@ function openChunkedPrintWindow(batch, tpl, mode = 'template') {
   </body></html>`);
   win.document.close();
 
-  const root = win.document.getElementById('chunk-root');
-  const prog = win.document.getElementById('prog');
-  const goBtn = win.document.getElementById('go-print');
   let offset = 0;
-
   function renderNextChunk() {
-    const end = Math.min(totalCards, offset + CHUNK_CARDS);
-    const subBatch = { ...batch, cards: batch.cards.slice(offset, end) };
-    const fragDiv = win.document.createElement('div');
-    fragDiv.innerHTML = buildA4PagesHtml(subBatch, tpl, mode);
-    root.appendChild(fragDiv);
-    offset = end;
-    prog.textContent = `تم تجهيز ${offset} / ${totalCards} كرت (${perPage} بالصفحة)`;
-    if (offset < totalCards) {
-      setTimeout(renderNextChunk, 45);
-    } else {
-      goBtn.disabled = false;
-      prog.textContent = `جاهز للطباعة: ${totalCards} كرت`;
+    const doc = win.document;
+    const root = doc.getElementById('chunk-root');
+    const prog = doc.getElementById('prog');
+    const goBtn = doc.getElementById('go-print');
+    if (!root || !prog || !goBtn || win.closed) return;
+    try {
+      const end = Math.min(totalCards, offset + CHUNK_CARDS);
+      const subBatch = { ...batch, cards: batch.cards.slice(offset, end) };
+      const fragDiv = doc.createElement('div');
+      fragDiv.innerHTML = buildA4PagesHtml(subBatch, tpl, mode);
+      root.appendChild(fragDiv);
+      offset = end;
+      prog.textContent = `تم تجهيز ${offset} / ${totalCards} كرت (${perPage} بالصفحة)`;
+      if (offset < totalCards) {
+        setTimeout(renderNextChunk, 40);
+      } else {
+        goBtn.disabled = false;
+        prog.textContent = `جاهز للطباعة: ${totalCards} كرت`;
+      }
+    } catch (err) {
+      prog.textContent = `تعذر تجهيز الصفحات: ${err?.message || err}`;
+      prog.style.color = '#F87171';
     }
   }
-  setTimeout(renderNextChunk, 80);
+  setTimeout(renderNextChunk, 40);
 }
 
 // ---- Vouchers 5-Tabs, Pagination, Context Menu, Bulk Actions, Extend CoA, Details ----
@@ -4057,7 +4123,7 @@ async function loadSessionHistory() {
     ? '<tr><td colspan="7" class="empty-state">لا توجد جلسات تاريخية مطابقة</td></tr>'
     : res.items.map((r) => `
       <tr>
-        <td data-label="الكرت" class="mono"><strong>${esc(r.username)}</strong><div class="field-hint mono">${esc(r.acct_session_id || '-')}</div></td>
+        <td data-label="الكرت">${voucherLinkHtml(r.username)}<div class="field-hint mono">${esc(r.acct_session_id || '-')}</div></td>
         <td data-label="الراوتر / القطاع"><span class="mono">${esc(r.nas_ip)}</span><div class="field-hint">${esc(r.sector_name || r.nas_port_id || '-')}</div></td>
         <td data-label="IP / MAC" class="mono">${esc(r.framed_ip || '-')}<div class="field-hint mono">${esc(r.calling_station_id || '-')}</div></td>
         <td data-label="الوقت" class="num" style="font-size:12px;">${fmtTime(r.started_at)}<br>${fmtTime(r.stopped_at)}</td>
@@ -4097,7 +4163,7 @@ async function loadSessions() {
       ? '<tr><td colspan="7" class="empty-state">لا توجد جلسات متصلة حالياً</td></tr>'
       : state.sessions.map((s) => `
         <tr>
-          <td data-label="الكرت" class="mono"><strong>${esc(s.username)}</strong></td>
+          <td data-label="الكرت">${voucherLinkHtml(s.username)}</td>
           <td data-label="الراوتر" class="mono">${esc(s.nas_ip)}</td>
           <td data-label="IP" class="mono">${esc(s.framed_ip || '-')}</td>
           <td data-label="MAC" class="mono">${esc(s.calling_station_id || '-')}</td>
@@ -4261,7 +4327,7 @@ async function loadAuthLogs() {
     : logs.map((l) => `
       <tr>
         <td data-label="الوقت" class="num">${fmtTime(l.created_at)}</td>
-        <td data-label="الكرت" class="mono">${esc(l.username)}</td>
+        <td data-label="الكرت">${voucherLinkHtml(l.username)}</td>
         <td data-label="الراوتر" class="mono">${esc(l.nas_ip)}</td>
         <td data-label="MAC" class="mono">${esc(l.calling_station_id || '-')}</td>
         <td data-label="النتيجة">${l.result === 'accept' ? '<span class="badge badge-active">قبول</span>' : '<span class="badge badge-expired">رفض</span>'}</td>
@@ -5481,6 +5547,7 @@ document.getElementById('inst-print-btn')?.addEventListener('click', () => {
   const resolvedTpl = resolvePrintTemplate(rawTplChoice, b.profile_id);
   b._selectedTplId = String(resolvedTpl.id);
   b.template_id = resolvedTpl.id === BUILTIN_SIMPLE_TEMPLATE_ID ? null : Number(resolvedTpl.id);
+  document.getElementById('instant-voucher-modal')?.classList.remove('open');
   openPrintPreview(b, 'template');
 });
 

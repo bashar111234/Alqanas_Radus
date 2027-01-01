@@ -1410,3 +1410,206 @@ async fn telegram_daily_report_all_sectors_pos_and_chunking() {
     let _ = stx.send(true);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn same_mac_roaming_allowed_and_replaces_old_session_while_other_mac_rejected() {
+    let (http_addr, auth_addr, acct_addr, state, cookie, dir, stx) =
+        spawn_full_server("mac_roam").await;
+    let now = chrono::Utc::now().timestamp();
+
+    // Bind a mock CoA UDP listener and point NAS #1's coa_port to it so we verify PoD in background
+    let coa_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let coa_port = coa_sock.local_addr().unwrap().port();
+    if let Some(mut nas) = state.nas_by_id.get_mut(&1) {
+        nas.coa_port = coa_port;
+    }
+
+    let prof = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateProfile {
+            input: ProfileInput {
+                name: "Roam1Device".into(),
+                mikrotik_group: "g_roam".into(),
+                price: 100.0,
+                printed_price: 100.0,
+                validity_sec: 86400,
+                uptime_limit_sec: 3600,
+                shared_users: 1,
+                kick_oldest_on_limit: false,
+                ..Default::default()
+            },
+            now,
+            reply,
+        })
+        .await
+        .unwrap();
+    state.profiles_by_id.insert(prof.id, prof.clone());
+
+    state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateBatchAndVouchers {
+            batch_code: "B-ROAM".into(),
+            profile_id: prof.id,
+            reseller_id: None,
+            prefix: None,
+            suffix: None,
+            note: None,
+            promo_id: None,
+            append_batch_id: None,
+            unit_price: 100.0,
+            template_id: None,
+            printed_by: Some(1),
+            vouchers: vec![NewVoucherInsert {
+                username: "ROAM01".into(),
+                username_norm: "roam01".into(),
+                password: Some("pw123".into()),
+                ..Default::default()
+            }],
+            now,
+            reply,
+        })
+        .await
+        .unwrap();
+
+    let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut buf = [0u8; 2048];
+    let mac_phone_upper = "AA:BB:CC:11:22:33";
+    let mac_phone_lower = "aa:bb:cc:11:22:33";
+    let mac_other = "99:88:77:66:55:44";
+
+    // 1. Phone authenticates on AP-1 / VLAN-10
+    let ra1: [u8; 16] = rand::random();
+    let auth1 = build_radius_pkt(
+        CODE_ACCESS_REQUEST,
+        1,
+        ra1,
+        &[
+            RadiusAttr::string(ATTR_USER_NAME, "ROAM01"),
+            RadiusAttr {
+                attr_type: ATTR_USER_PASSWORD,
+                value: encode_pap("ROAM01", "pw123", "testsec123", &ra1),
+            },
+            RadiusAttr::string(ATTR_CALLING_STATION_ID, mac_phone_upper),
+            RadiusAttr::string(ATTR_NAS_PORT_ID, "vlan-10"),
+        ],
+        "testsec123",
+    );
+    client.send_to(&auth1, auth_addr).await.unwrap();
+    let (n, _) = client.recv_from(&mut buf).await.unwrap();
+    assert_eq!(RadiusPacket::parse(&buf[..n]).unwrap().code, CODE_ACCESS_ACCEPT);
+
+    // 2. NAS sends Accounting-Start for session "sess-ap1" with same phone MAC
+    let acct1 = build_radius_pkt(
+        CODE_ACCOUNTING_REQUEST,
+        10,
+        [0u8; 16],
+        &[
+            RadiusAttr::u32_val(ATTR_ACCT_STATUS_TYPE, ACCT_STATUS_START),
+            RadiusAttr::string(ATTR_ACCT_SESSION_ID, "sess-ap1"),
+            RadiusAttr::string(ATTR_USER_NAME, "ROAM01"),
+            RadiusAttr::string(ATTR_CALLING_STATION_ID, mac_phone_upper),
+            RadiusAttr::string(ATTR_NAS_PORT_ID, "vlan-10"),
+            RadiusAttr {
+                attr_type: ATTR_FRAMED_IP_ADDRESS,
+                value: Ipv4Addr::new(10, 10, 0, 10).octets().to_vec(),
+            },
+        ],
+        "testsec123",
+    );
+    client.send_to(&acct1, acct_addr).await.unwrap();
+    let (n, _) = client.recv_from(&mut buf).await.unwrap();
+    assert_eq!(RadiusPacket::parse(&buf[..n]).unwrap().code, CODE_ACCOUNTING_RESPONSE);
+    assert_eq!(state.active_sessions.len(), 1);
+
+    // 3. Same phone roams to AP-2 / VLAN-20 (different IP & port & lowercase MAC) while "sess-ap1" is live
+    //    shared_users = 1 MUST NOT reject same MAC! Must accept immediately + close old session + spawn PoD.
+    let ra2: [u8; 16] = rand::random();
+    let auth2 = build_radius_pkt(
+        CODE_ACCESS_REQUEST,
+        3,
+        ra2,
+        &[
+            RadiusAttr::string(ATTR_USER_NAME, "ROAM01"),
+            RadiusAttr {
+                attr_type: ATTR_USER_PASSWORD,
+                value: encode_pap("ROAM01", "pw123", "testsec123", &ra2),
+            },
+            RadiusAttr::string(ATTR_CALLING_STATION_ID, mac_phone_lower),
+            RadiusAttr::string(ATTR_NAS_PORT_ID, "vlan-20"),
+            RadiusAttr {
+                attr_type: ATTR_FRAMED_IP_ADDRESS,
+                value: Ipv4Addr::new(10, 20, 0, 20).octets().to_vec(),
+            },
+        ],
+        "testsec123",
+    );
+    client.send_to(&auth2, auth_addr).await.unwrap();
+    let (n, _) = client.recv_from(&mut buf).await.unwrap();
+    assert_eq!(
+        RadiusPacket::parse(&buf[..n]).unwrap().code,
+        CODE_ACCESS_ACCEPT,
+        "Same MAC roaming with shared_users=1 must be accepted!"
+    );
+
+    // Verify background PoD Disconnect-Request was sent for old session "sess-ap1"
+    let mut coa_buf = [0u8; 1024];
+    let (cn, _) = tokio::time::timeout(Duration::from_secs(2), coa_sock.recv_from(&mut coa_buf))
+        .await
+        .expect("expected background PoD Disconnect-Request on roaming")
+        .unwrap();
+    let pod_pkt = RadiusPacket::parse(&coa_buf[..cn]).unwrap();
+    assert_eq!(pod_pkt.code, 40); // CODE_DISCONNECT_REQUEST
+    assert_eq!(pod_pkt.get_string(ATTR_ACCT_SESSION_ID).as_deref(), Some("sess-ap1"));
+
+    // Verify old session removed from RAM
+    assert_eq!(state.active_sessions.len(), 0);
+
+    // 4. Re-start live session on AP-2 for the phone MAC
+    let acct2 = build_radius_pkt(
+        CODE_ACCOUNTING_REQUEST,
+        11,
+        [0u8; 16],
+        &[
+            RadiusAttr::u32_val(ATTR_ACCT_STATUS_TYPE, ACCT_STATUS_START),
+            RadiusAttr::string(ATTR_ACCT_SESSION_ID, "sess-ap2"),
+            RadiusAttr::string(ATTR_USER_NAME, "ROAM01"),
+            RadiusAttr::string(ATTR_CALLING_STATION_ID, mac_phone_lower),
+            RadiusAttr::string(ATTR_NAS_PORT_ID, "vlan-20"),
+        ],
+        "testsec123",
+    );
+    client.send_to(&acct2, acct_addr).await.unwrap();
+    let (n, _) = client.recv_from(&mut buf).await.unwrap();
+    assert_eq!(RadiusPacket::parse(&buf[..n]).unwrap().code, CODE_ACCOUNTING_RESPONSE);
+    assert_eq!(state.active_sessions.len(), 1);
+
+    // 5. A DIFFERENT MAC while "sess-ap2" is live MUST STILL be rejected by shared_users=1!
+    let ra3: [u8; 16] = rand::random();
+    let auth3 = build_radius_pkt(
+        CODE_ACCESS_REQUEST,
+        4,
+        ra3,
+        &[
+            RadiusAttr::string(ATTR_USER_NAME, "ROAM01"),
+            RadiusAttr {
+                attr_type: ATTR_USER_PASSWORD,
+                value: encode_pap("ROAM01", "pw123", "testsec123", &ra3),
+            },
+            RadiusAttr::string(ATTR_CALLING_STATION_ID, mac_other),
+            RadiusAttr::string(ATTR_NAS_PORT_ID, "vlan-20"),
+        ],
+        "testsec123",
+    );
+    client.send_to(&auth3, auth_addr).await.unwrap();
+    let (n, _) = client.recv_from(&mut buf).await.unwrap();
+    let r3 = RadiusPacket::parse(&buf[..n]).unwrap();
+    assert_eq!(r3.code, CODE_ACCESS_REJECT);
+    assert_eq!(
+        r3.get_string(ATTR_REPLY_MESSAGE).as_deref(),
+        Some("تم الوصول للحد الأقصى للأجهزة المتصلة بهذا الكرت")
+    );
+
+    let _ = (http_addr, cookie);
+    let _ = stx.send(true);
+    let _ = std::fs::remove_dir_all(&dir);
+}
