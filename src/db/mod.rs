@@ -464,6 +464,7 @@ pub enum DbWriteCmd {
         profile_extras: HashMap<String, ProfileUmExtras>,
         voucher_extras: HashMap<String, VoucherUmExtras>,
         historical_sessions: Vec<HistoricalSessionInsert>,
+        retired_codes: Vec<String>,
         now: i64,
         reply: oneshot::Sender<Result<(ImportExecuteResponse, Vec<Profile>, usize)>>,
     },
@@ -1680,6 +1681,7 @@ impl DbHandle {
                     total_found: bundle.vouchers.len(),
                     new_count,
                     duplicate_count,
+                    retired_expired_count: 0,
                     status_counts: counts,
                     profiles_to_create,
                     existing_profiles_matched,
@@ -4431,6 +4433,7 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
             profile_extras,
             voucher_extras,
             historical_sessions,
+            retired_codes,
             now,
             reply,
         } => {
@@ -4445,6 +4448,7 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                 &profile_extras,
                 &voucher_extras,
                 &historical_sessions,
+                &retired_codes,
                 now,
             );
             let _ = reply.send(res);
@@ -4742,6 +4746,7 @@ fn execute_sqldb_import_tx(
     profile_extras: &HashMap<String, ProfileUmExtras>,
     voucher_extras: &HashMap<String, VoucherUmExtras>,
     historical_sessions: &[HistoricalSessionInsert],
+    retired_codes: &[String],
     now: i64,
 ) -> Result<(ImportExecuteResponse, Vec<Profile>, usize)> {
     let (mut resp, mut created_profiles) = execute_import_tx(
@@ -4755,7 +4760,11 @@ fn execute_sqldb_import_tx(
         now,
     )?;
 
-    if !profile_extras.is_empty() || !voucher_extras.is_empty() || !historical_sessions.is_empty() {
+    if !profile_extras.is_empty()
+        || !voucher_extras.is_empty()
+        || !historical_sessions.is_empty()
+        || !retired_codes.is_empty()
+    {
         let tx = conn.transaction()?;
 
         for (pname_lower, ex) in profile_extras {
@@ -4800,7 +4809,8 @@ fn execute_sqldb_import_tx(
                      upload_limit_bytes = CASE WHEN upload_limit_bytes = 0 THEN ?3 ELSE upload_limit_bytes END,
                      framed_ip_address = COALESCE(framed_ip_address, ?4),
                      framed_pool = COALESCE(framed_pool, ?5),
-                     first_login_at = COALESCE(?6, first_login_at)
+                     first_login_at = COALESCE(?6, first_login_at),
+                     last_login_at = COALESCE(last_login_at, ?6)
                  WHERE username_norm = ?1",
             )?;
             for (uname_norm, ex) in voucher_extras {
@@ -4854,7 +4864,26 @@ fn execute_sqldb_import_tx(
                 }
             }
         }
+        let mut retired_expired_count = 0usize;
+        if !retired_codes.is_empty() {
+            let mut r_stmt = tx.prepare_cached(
+                "INSERT OR IGNORE INTO retired_voucher_codes (code, retired_at, source) VALUES (?1, ?2, ?3)",
+            )?;
+            for code in retired_codes {
+                let trimmed = code.trim();
+                if !trimmed.is_empty() {
+                    r_stmt.execute(params![trimmed, now, source])?;
+                    retired_expired_count += 1;
+                }
+            }
+        }
         tx.commit()?;
+        resp.retired_expired_count = retired_expired_count;
+        if retired_expired_count > 0 {
+            resp.warnings.push(format!(
+                "تمت إحالة {retired_expired_count} كرت منتهي بدون باقة مباشرة إلى الأكواد المحظورة لضمان عدم تكرارها دون إنشاء باقة وهمية."
+            ));
+        }
         if sessions_imported > 0 {
             resp.warnings.push(format!("تم استيراد {sessions_imported} جلسة تاريخية إلى سجل الجلسات."));
         }
@@ -5355,6 +5384,24 @@ fn execute_import_tx(
         });
     }
 
+    if bundle.vouchers.is_empty() {
+        tx.commit()?;
+        return Ok((
+            ImportExecuteResponse {
+                source: source.to_string(),
+                batch_id: None,
+                batch_code: None,
+                profiles_created: created_profiles.len(),
+                imported_count: 0,
+                skipped_duplicates: 0,
+                updated_count: 0,
+                retired_expired_count: 0,
+                warnings: bundle.warnings,
+            },
+            created_profiles,
+        ));
+    }
+
     let primary_profile_id = bundle
         .vouchers
         .first()
@@ -5421,7 +5468,8 @@ fn execute_import_tx(
                 .unwrap_or(primary_profile_id);
             let username = v.username.trim();
             let username_norm = username.to_lowercase();
-            let first_login_at = if v.status != "unused" { Some(now) } else { None };
+            // Never stamp `now` on imported vouchers: real activation time comes from `sqldb`/API if known, else NULL.
+            let first_login_at: Option<i64> = None;
             let expired_at = if v.status.starts_with("expired_") { Some(now) } else { None };
             let serial_no = start_serial + idx as i64;
 
@@ -5482,6 +5530,7 @@ fn execute_import_tx(
             imported_count,
             skipped_duplicates,
             updated_count,
+            retired_expired_count: 0,
             warnings: bundle.warnings,
         },
         created_profiles,

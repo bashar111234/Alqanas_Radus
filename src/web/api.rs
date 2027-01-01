@@ -1603,10 +1603,11 @@ pub struct MikrotikScriptResponse {
 }
 
 pub async fn mikrotik_script(
-    _admin: AuthAdmin,
+    admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
     Query(q): Query<ScriptQuery>,
-) -> Json<MikrotikScriptResponse> {
+) -> Result<Json<MikrotikScriptResponse>, ApiError> {
+    require_roles(&admin, &["admin"])?;
     let nas = q
         .nas_id
         .and_then(|id| state.nas_by_id.get(&id).map(|r| r.value().clone()));
@@ -1667,10 +1668,10 @@ pub async fn mikrotik_script(
         )
     };
 
-    Json(MikrotikScriptResponse {
+    Ok(Json(MikrotikScriptResponse {
         ros_version: ros,
         script,
-    })
+    }))
 }
 
 // ---- Stage 2: Single Voucher CRUD & Advanced Extension ----
@@ -4118,6 +4119,13 @@ async fn run_sqldb_import_flow(
             .preview_import(source.to_string(), parsed.bundle)
             .await
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        pv.retired_expired_count = parsed.retired_codes.len();
+        if !parsed.retired_codes.is_empty() {
+            pv.warnings.push(format!(
+                "تم رصد {} كرت منتهي بدون باقة؛ سيتم حفظ أرقامها في سجل الأكواد المحظورة دون إنشاء باقة وهمية.",
+                parsed.retired_codes.len()
+            ));
+        }
         if !parsed.sessions.is_empty() {
             pv.warnings.push(format!(
                 "تم رصد {} سجل جلسة تاريخية جاهز للاستيراد عند التنفيذ الفعلي.",
@@ -4155,6 +4163,7 @@ async fn run_sqldb_import_flow(
             profile_extras: parsed.profile_extras,
             voucher_extras: parsed.voucher_extras,
             historical_sessions: parsed.sessions,
+            retired_codes: parsed.retired_codes,
             now,
             reply,
         })

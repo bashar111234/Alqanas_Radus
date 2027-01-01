@@ -84,7 +84,8 @@ pub async fn build_analytics_dashboard(
                  WHERE v.first_login_at IS NOT NULL
                    AND v.first_login_at >= ?1
                    AND v.first_login_at <= ?2
-                   AND (?3 IS NULL OR v.reseller_id = ?3)",
+                   AND (?3 IS NULL OR v.reseller_id = ?3)
+                   AND ((v.source NOT LIKE 'api_%' AND v.source NOT LIKE 'um_%' AND v.source NOT LIKE 'import_%') OR v.first_login_at > v.created_at)",
             )?;
 
             let rows = stmt.query_map(params![from_ts, to_ts, scope_reseller_id], |r| {
@@ -342,7 +343,9 @@ pub async fn scan_smart_alerts(
                         COALESCE(SUM(CASE WHEN v.first_login_at >= ?3 AND v.first_login_at < ?1 AND v.is_free_promo = 0
                             THEN (CASE WHEN p.accounting_price > 0 THEN p.accounting_price ELSE p.price END) ELSE 0 END), 0) AS prev_rev
                  FROM sectors s
-                 LEFT JOIN vouchers v ON v.activation_sector_id = s.id AND v.first_login_at >= ?3
+                 LEFT JOIN vouchers v ON v.activation_sector_id = s.id
+                    AND v.first_login_at >= ?3
+                    AND ((v.source NOT LIKE 'api_%' AND v.source NOT LIKE 'um_%' AND v.source NOT LIKE 'import_%') OR v.first_login_at > v.created_at)
                  LEFT JOIN profiles p ON p.id = v.profile_id
                  GROUP BY s.id",
             )?;
@@ -431,7 +434,9 @@ pub async fn scan_smart_alerts(
                         COALESCE(SUM(CASE WHEN v.first_login_at >= ?3 AND v.first_login_at < ?1 AND v.is_free_promo = 0
                             THEN (CASE WHEN p.accounting_price > 0 THEN p.accounting_price ELSE p.price END) ELSE 0 END), 0)
                  FROM resellers r
-                 LEFT JOIN vouchers v ON v.reseller_id = r.id AND v.first_login_at >= ?3
+                 LEFT JOIN vouchers v ON v.reseller_id = r.id
+                    AND v.first_login_at >= ?3
+                    AND ((v.source NOT LIKE 'api_%' AND v.source NOT LIKE 'um_%' AND v.source NOT LIKE 'import_%') OR v.first_login_at > v.created_at)
                  LEFT JOIN profiles p ON p.id = v.profile_id
                  WHERE r.alerts_enabled = 1 AND r.is_active = 1
                  GROUP BY r.id",

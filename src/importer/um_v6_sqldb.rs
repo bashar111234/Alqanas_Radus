@@ -20,6 +20,7 @@ pub struct ParsedSqldbBundle {
     pub profile_extras: HashMap<String, ProfileUmExtras>,
     pub voucher_extras: HashMap<String, VoucherUmExtras>,
     pub sessions: Vec<HistoricalSessionInsert>,
+    pub retired_codes: Vec<String>,
 }
 
 /// Safely extract a UTF-8 string whether SQLite stores it as `Text`, `Blob`, `Integer`, `Real`, or `Null`.
@@ -676,6 +677,7 @@ pub fn parse_um_v6_sqldb(
         profile_extras,
         voucher_extras,
         sessions,
+        retired_codes: Vec::new(),
     })
 }
 

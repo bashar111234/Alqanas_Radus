@@ -50,7 +50,8 @@ pub async fn sales_report(
                AND v.first_login_at >= ?1
                AND v.first_login_at <= ?2
                AND (?3 IS NULL OR v.profile_id = ?3)
-               AND (?4 IS NULL OR v.reseller_id = ?4)",
+               AND (?4 IS NULL OR v.reseller_id = ?4)
+               AND ((v.source NOT LIKE 'api_%' AND v.source NOT LIKE 'um_%' AND v.source NOT LIKE 'import_%') OR v.first_login_at > v.created_at)",
         )?;
 
         struct Accum {
@@ -476,6 +477,7 @@ pub async fn ports_report(
                AND v.first_login_at >= ?1
                AND v.first_login_at <= ?2
                AND (?3 IS NULL OR v.reseller_id = ?3)
+               AND ((v.source NOT LIKE 'api_%' AND v.source NOT LIKE 'um_%' AND v.source NOT LIKE 'import_%') OR v.first_login_at > v.created_at)
              GROUP BY v.activation_sector_id",
         )?;
         let a_rows = a_stmt.query_map(params![from_ts, to_ts, reseller_id], |r| {

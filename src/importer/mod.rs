@@ -37,6 +37,8 @@ pub struct ImportPreviewResponse {
     pub total_found: usize,
     pub new_count: usize,
     pub duplicate_count: usize,
+    #[serde(default)]
+    pub retired_expired_count: usize,
     pub status_counts: ImportStatusCounts,
     pub profiles_to_create: Vec<ImportedProfileSpec>,
     pub existing_profiles_matched: Vec<String>,
@@ -63,6 +65,8 @@ pub struct ImportExecuteResponse {
     pub imported_count: usize,
     pub skipped_duplicates: usize,
     pub updated_count: usize,
+    #[serde(default)]
+    pub retired_expired_count: usize,
     pub warnings: Vec<String>,
 }
 
@@ -226,5 +230,24 @@ pub fn infer_voucher_status(
         "active".to_string()
     } else {
         "unused".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_routeros_649_bytes_and_durations() {
+        assert_eq!(parse_ros_bytes("350MiB"), 350 * 1024 * 1024);
+        assert_eq!(parse_ros_bytes("800MiB"), 800 * 1024 * 1024);
+        assert_eq!(parse_ros_bytes("2GiB"), 2 * 1024 * 1024 * 1024);
+        assert_eq!(parse_ros_bytes("367001600"), 367_001_600);
+
+        assert_eq!(parse_ros_duration_sec("3h"), 3 * 3600);
+        assert_eq!(parse_ros_duration_sec("3d"), 3 * 86400);
+        assert_eq!(parse_ros_duration_sec("1w2d"), 9 * 86400);
+        assert_eq!(parse_ros_duration_sec("2w6d"), 20 * 86400);
+        assert_eq!(parse_ros_duration_sec("4w2d"), 30 * 86400);
     }
 }

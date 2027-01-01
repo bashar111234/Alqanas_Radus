@@ -763,6 +763,7 @@ async fn rbac_enforces_403_for_viewer_and_reseller_and_admin_only_guards() {
         ("POST", "/api/maintenance/vacuum", None),
         ("GET", "/api/maintenance/backup", None),
         ("GET", "/api/export/mikrotik/rsc?target=um_v6", None),
+        ("GET", "/api/mikrotik-script?ros_version=v6", None),
         ("POST", "/api/pos", Some(br#"{"name":"NewPOS"}"#)),
     ];
 
@@ -782,6 +783,10 @@ async fn rbac_enforces_403_for_viewer_and_reseller_and_admin_only_guards() {
     assert_eq!(st_ovac, 403);
     let (st_oexp, _, _) = http_req(addr, "GET", "/api/export/mikrotik/rsc?target=um_v6", Some(&o_cookie), None, None).await;
     assert_eq!(st_oexp, 403);
+    let (st_omk, _, _) = http_req(addr, "GET", "/api/mikrotik-script?ros_version=v6", Some(&o_cookie), None, None).await;
+    assert_eq!(st_omk, 403);
+    let (st_admk, _, _) = http_req(addr, "GET", "/api/mikrotik-script?ros_version=v6", Some(&owner_cookie), None, None).await;
+    assert_eq!(st_admk, 200);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -873,5 +878,309 @@ async fn mikrotik_tcp_api_client_mock_roundtrip() {
     assert_eq!(j["identity"].as_str(), Some("AlqanasCore"));
 
     let _ = HashMap::<String, String>::new();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn um_v6_api_pull_uses_profile_limitation_retires_expired_and_guards_today_sales() {
+    let (addr, _state, cookie, dir) = spawn_test_server("um6_hotfix").await;
+    let now = chrono::Utc::now().timestamp();
+    let cmds_seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cmds_ref = cmds_seen.clone();
+
+    async fn write_w(s: &mut TcpStream, w: &str) {
+        let b = w.as_bytes();
+        if b.len() < 0x80 {
+            s.write_u8(b.len() as u8).await.unwrap();
+        } else {
+            let l = b.len() as u16;
+            s.write_u8(((l >> 8) as u8) | 0x80).await.unwrap();
+            s.write_u8((l & 0xff) as u8).await.unwrap();
+        }
+        if !b.is_empty() {
+            s.write_all(b).await.unwrap();
+        }
+    }
+    async fn read_sent(s: &mut TcpStream) -> Vec<String> {
+        let mut words = Vec::new();
+        loop {
+            let b0 = match s.read_u8().await {
+                Ok(v) => v as usize,
+                Err(_) => return words,
+            };
+            let len = if b0 == 0 {
+                0
+            } else if b0 < 0x80 {
+                b0
+            } else {
+                let b1 = s.read_u8().await.unwrap() as usize;
+                ((b0 & !0x80) << 8) | b1
+            };
+            if len == 0 {
+                break;
+            }
+            let mut buf = vec![0u8; len];
+            s.read_exact(&mut buf).await.unwrap();
+            words.push(String::from_utf8_lossy(&buf).into_owned());
+        }
+        words
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_port = listener.local_addr().unwrap().port();
+    let end_time_hist_today = (now + 3 * 86400 - 3600).to_string(); // validity 3d -> first_login was 1h ago today!
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let cmds_c = cmds_ref.clone();
+            let eth = end_time_hist_today.clone();
+            tokio::spawn(async move {
+                loop {
+                    let sent = read_sent(&mut sock).await;
+                    if sent.is_empty() {
+                        break;
+                    }
+                    let cmd = sent[0].clone();
+                    cmds_c.lock().unwrap().push(cmd.clone());
+                    match cmd.as_str() {
+                        "/login" => {
+                            write_w(&mut sock, "!done").await;
+                            write_w(&mut sock, "").await;
+                        }
+                        "/tool/user-manager/limitation/print" => {
+                            for w in [
+                                "!re",
+                                "=name=Lim350",
+                                "=uptime-limit=3h",
+                                "=transfer-limit=350MiB",
+                                "=download-limit=800MiB",
+                                "=upload-limit=2GiB",
+                                "=group-name=grp-350",
+                            ] {
+                                write_w(&mut sock, w).await;
+                            }
+                            write_w(&mut sock, "").await;
+                            write_w(&mut sock, "!done").await;
+                            write_w(&mut sock, "").await;
+                        }
+                        "/tool/user-manager/profile/profile-limitation/print" => {
+                            for w in ["!re", "=profile=Pack350", "=limitation=Lim350"] {
+                                write_w(&mut sock, w).await;
+                            }
+                            write_w(&mut sock, "").await;
+                            write_w(&mut sock, "!done").await;
+                            write_w(&mut sock, "").await;
+                        }
+                        "/tool/user-manager/profile/print" => {
+                            for w in ["!re", "=name=Pack350", "=price=250", "=validity=3d", "=shared-users=2"] {
+                                write_w(&mut sock, w).await;
+                            }
+                            write_w(&mut sock, "").await;
+                            write_w(&mut sock, "!done").await;
+                            write_w(&mut sock, "").await;
+                        }
+                        "/tool/user-manager/user/print" => {
+                            // 1) Active historical card (exp - 3d = 1h ago today)
+                            for w in [
+                                "!re",
+                                "=username=ACT_TODAY_HIST",
+                                "=password=p1",
+                                "=actual-profile=Pack350",
+                                "=uptime-used=10m",
+                                "=download-used=10MiB",
+                                "=upload-used=2MiB",
+                                &format!("=end-time={eth}"),
+                                "=disabled=false",
+                            ] {
+                                write_w(&mut sock, w).await;
+                            }
+                            write_w(&mut sock, "").await;
+                            // 2) Active card with no end-time
+                            for w in [
+                                "!re",
+                                "=username=ACT_NOEXP",
+                                "=password=p2",
+                                "=actual-profile=Pack350",
+                                "=uptime-used=15m",
+                                "=disabled=false",
+                            ] {
+                                write_w(&mut sock, w).await;
+                            }
+                            write_w(&mut sock, "").await;
+                            // 3) Unused card
+                            for w in [
+                                "!re",
+                                "=username=UNU200",
+                                "=password=p3",
+                                "=actual-profile=Pack350",
+                                "=uptime-used=0s",
+                                "=disabled=false",
+                            ] {
+                                write_w(&mut sock, w).await;
+                            }
+                            write_w(&mut sock, "").await;
+                            // 4) Expired card with cleared actual-profile (must NOT create UM-Imported)
+                            for w in [
+                                "!re",
+                                "=username=EXP_NOLINK",
+                                "=actual-profile=",
+                                "=uptime-used=3h",
+                                "=download-used=367001600",
+                                "=disabled=false",
+                            ] {
+                                write_w(&mut sock, w).await;
+                            }
+                            write_w(&mut sock, "").await;
+                            write_w(&mut sock, "!done").await;
+                            write_w(&mut sock, "").await;
+                        }
+                        _ => {
+                            write_w(&mut sock, "!done").await;
+                            write_w(&mut sock, "").await;
+                        }
+                    }
+                    sock.flush().await.unwrap();
+                }
+            });
+        }
+    });
+
+    // 1. Dry-run verify top-level shape, profile-limitation path, limits, and retired_expired_count
+    let dry_body = serde_json::json!({
+        "host": "127.0.0.1",
+        "port": api_port,
+        "username": "admin",
+        "password": "pw",
+        "source": "um_v6",
+        "default_profile": "UM-Imported",
+        "dry_run": true
+    })
+    .to_string();
+    let (st_dry, resp_dry, _) = http_req(
+        addr,
+        "POST",
+        "/api/import/mikrotik/api",
+        Some(&cookie),
+        Some(dry_body.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(st_dry, 200, "dry run failed: {resp_dry}");
+    let dj: serde_json::Value = serde_json::from_str(&resp_dry).unwrap();
+    assert_eq!(dj["total_found"].as_u64(), Some(3));
+    assert_eq!(dj["retired_expired_count"].as_u64(), Some(1));
+    let profs_create = dj["profiles_to_create"].as_array().unwrap();
+    assert_eq!(profs_create.len(), 1);
+    assert_eq!(profs_create[0]["name"].as_str(), Some("Pack350"));
+    assert_eq!(profs_create[0]["uptime_limit_sec"].as_i64(), Some(10_800));
+    assert_eq!(profs_create[0]["quota_limit_bytes"].as_i64(), Some(350 * 1024 * 1024));
+    assert!(
+        cmds_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "/tool/user-manager/profile/profile-limitation/print"),
+        "expected pull_um_v6 to call /tool/user-manager/profile/profile-limitation/print"
+    );
+
+    // 2. Execute import
+    let exec_body = serde_json::json!({
+        "host": "127.0.0.1",
+        "port": api_port,
+        "username": "admin",
+        "password": "pw",
+        "source": "um_v6",
+        "default_profile": "UM-Imported",
+        "dry_run": false
+    })
+    .to_string();
+    let (st_ex, resp_ex, _) = http_req(
+        addr,
+        "POST",
+        "/api/import/mikrotik/api",
+        Some(&cookie),
+        Some(exec_body.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(st_ex, 200, "exec failed: {resp_ex}");
+    let ej: serde_json::Value = serde_json::from_str(&resp_ex).unwrap();
+    assert_eq!(ej["imported_count"].as_u64(), Some(3));
+    assert_eq!(ej["retired_expired_count"].as_u64(), Some(1));
+
+    // Verify DB state directly
+    {
+        let conn = Connection::open(dir.join("qanas_radius.db")).unwrap();
+        let dummy_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM profiles WHERE name IN ('UM-Imported', 'MikroTik-Imported')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dummy_cnt, 0, "dummy profile must NOT be created for expired profile-less vouchers");
+
+        let (dl, ul): (i64, i64) = conn
+            .query_row(
+                "SELECT download_limit_bytes, upload_limit_bytes FROM profiles WHERE name = 'Pack350'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(dl, 800 * 1024 * 1024);
+        assert_eq!(ul, 2 * 1024 * 1024 * 1024);
+
+        let retired_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM retired_voucher_codes WHERE code = 'EXP_NOLINK'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired_cnt, 1);
+
+        let noexp_first: Option<i64> = conn
+            .query_row(
+                "SELECT first_login_at FROM vouchers WHERE username = 'ACT_NOEXP'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(noexp_first, None, "active import without end-time must keep first_login_at = NULL");
+    }
+
+    // 3. Today's analytics & sales report must NOT be inflated by historical imported vouchers
+    let (st_an, resp_an, _) = http_req(addr, "GET", "/api/analytics/dashboard?period=today", Some(&cookie), None, None).await;
+    assert_eq!(st_an, 200);
+    let an_j: serde_json::Value = serde_json::from_str(&resp_an).unwrap();
+    assert_eq!(an_j["activated_count"].as_i64(), Some(0));
+    assert_eq!(an_j["gross_revenue"].as_f64(), Some(0.0));
+
+    let (st_rep, resp_rep, _) = http_req(addr, "GET", "/api/reports/sales?group_by=summary", Some(&cookie), None, None).await;
+    assert_eq!(st_rep, 200);
+    let rep_j: serde_json::Value = serde_json::from_str(&resp_rep).unwrap();
+    assert_eq!(rep_j["total_cards"].as_i64(), Some(0));
+    assert_eq!(rep_j["total_gross"].as_f64(), Some(0.0));
+
+    // 4. Reverse UM v6 RSC export uses `profile-limitation add` (not `profile limitation add`)
+    let (st_rsc, body_rsc, _) = http_req(addr, "GET", "/api/export/mikrotik/rsc?target=um_v6", Some(&cookie), None, None).await;
+    assert_eq!(st_rsc, 200);
+    assert!(body_rsc.contains("profile-limitation add"));
+    assert!(!body_rsc.contains("profile limitation add"));
+
+    // 5. Simulate real post-import activation on UNU200 (first_login_at > created_at) -> MUST count in Today sales
+    {
+        let conn = Connection::open(dir.join("qanas_radius.db")).unwrap();
+        conn.execute(
+            "UPDATE vouchers SET status = 'active', first_login_at = created_at + 5 WHERE username = 'UNU200'",
+            [],
+        )
+        .unwrap();
+    }
+    let (st_an2, resp_an2, _) = http_req(addr, "GET", "/api/analytics/dashboard?period=today", Some(&cookie), None, None).await;
+    assert_eq!(st_an2, 200);
+    let an2_j: serde_json::Value = serde_json::from_str(&resp_an2).unwrap();
+    assert_eq!(an2_j["activated_count"].as_i64(), Some(1));
+    assert_eq!(an2_j["gross_revenue"].as_f64(), Some(250.0));
+
     let _ = std::fs::remove_dir_all(&dir);
 }

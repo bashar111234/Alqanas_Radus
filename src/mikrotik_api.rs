@@ -296,10 +296,17 @@ impl RouterOsApiClient {
             .command(&["/tool/user-manager/limitation/print"])
             .await
             .unwrap_or_default();
-        let plim_rows = self
-            .command(&["/tool/user-manager/profile/limitation/print"])
+        let plim_primary = self
+            .command(&["/tool/user-manager/profile/profile-limitation/print"])
             .await
             .unwrap_or_default();
+        let plim_rows = if plim_primary.is_empty() {
+            self.command(&["/tool/user-manager/profile/limitation/print"])
+                .await
+                .unwrap_or_default()
+        } else {
+            plim_primary
+        };
         let prof_rows = self
             .command(&["/tool/user-manager/profile/print"])
             .await
@@ -334,6 +341,12 @@ impl RouterOsApiClient {
                 .and_then(|s| s.trim().parse::<f64>().ok())
                 .unwrap_or(0.0);
             let validity_sec = p.get("validity").map(|s| parse_ros_duration_sec(s)).unwrap_or(0);
+            let shared_users = p
+                .get("override-shared-users")
+                .or_else(|| p.get("shared-users"))
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .unwrap_or(1)
+                .max(1);
 
             let mut up_lim = 0i64;
             let mut tr_lim = 0i64;
@@ -380,7 +393,7 @@ impl RouterOsApiClient {
                 validity_sec,
                 uptime_limit_sec: up_lim,
                 quota_limit_bytes: tr_lim,
-                shared_users: 1,
+                shared_users,
             };
             profiles_map.insert(name.to_string(), spec);
             profile_extras.insert(
@@ -398,6 +411,8 @@ impl RouterOsApiClient {
         }
 
         let mut vouchers = Vec::new();
+        let mut voucher_extras: HashMap<String, VoucherUmExtras> = HashMap::new();
+        let mut retired_codes = Vec::new();
         for u in &user_rows {
             let Some(username) = u
                 .get("username")
@@ -408,13 +423,46 @@ impl RouterOsApiClient {
                 continue;
             };
             let password = u.get("password").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-            let profile_name = u
+            let raw_profile = u
                 .get("actual-profile")
                 .or_else(|| u.get("profile"))
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(default_profile)
-                .to_string();
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let uptime_used_sec = u.get("uptime-used").map(|s| parse_ros_duration_sec(s)).unwrap_or(0);
+            let bytes_out = u.get("download-used").map(|s| parse_ros_bytes(s)).unwrap_or(0);
+            let bytes_in = u.get("upload-used").map(|s| parse_ros_bytes(s)).unwrap_or(0);
+            let disabled = u.get("disabled").map(|s| matches!(s.as_str(), "true" | "yes" | "1")).unwrap_or(false);
+            let locked_mac = u.get("caller-id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "00:00:00:00:00:00");
+            let expires_at = u.get("end-time").and_then(|s| parse_ros_end_time_in_tz(s, tz_name));
+            let has_last_seen = u
+                .get("last-seen")
+                .map(|s| {
+                    let t = s.trim();
+                    !t.is_empty() && t != "never"
+                })
+                .unwrap_or(false);
+            let comment = u.get("comment").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+            // In RouterOS v6, expired vouchers clear `actual-profile`. Retire them cleanly into `retired_voucher_codes`
+            // without polluting profiles with a phantom `UM-Imported` profile.
+            let expired_or_used = disabled
+                || uptime_used_sec > 0
+                || bytes_in > 0
+                || bytes_out > 0
+                || has_last_seen
+                || expires_at.map(|e| e > 0 && now >= e).unwrap_or(false);
+            let profile_known = raw_profile
+                .as_ref()
+                .map(|p| profiles_map.contains_key(p))
+                .unwrap_or(false);
+            if raw_profile.is_none() || (!profile_known && expired_or_used) {
+                if expired_or_used || expires_at.is_none() {
+                    retired_codes.push(username.to_string());
+                    continue;
+                }
+            }
+
+            let profile_name = raw_profile.unwrap_or_else(|| default_profile.to_string());
             profiles_map.entry(profile_name.clone()).or_insert_with(|| ImportedProfileSpec {
                 name: profile_name.clone(),
                 mikrotik_group: profile_name.clone(),
@@ -424,21 +472,40 @@ impl RouterOsApiClient {
                 quota_limit_bytes: 0,
                 shared_users: 1,
             });
-            let uptime_used_sec = u.get("uptime-used").map(|s| parse_ros_duration_sec(s)).unwrap_or(0);
-            let bytes_out = u.get("download-used").map(|s| parse_ros_bytes(s)).unwrap_or(0);
-            let bytes_in = u.get("upload-used").map(|s| parse_ros_bytes(s)).unwrap_or(0);
-            let disabled = u.get("disabled").map(|s| matches!(s.as_str(), "true" | "yes" | "1")).unwrap_or(false);
-            let locked_mac = u.get("caller-id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "00:00:00:00:00:00");
-            let expires_at = u.get("end-time").and_then(|s| parse_ros_end_time_in_tz(s, tz_name));
-            let comment = u.get("comment").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+            let prof_ref = profiles_map.get(&profile_name);
             let status = infer_voucher_status(
                 disabled,
                 uptime_used_sec,
                 bytes_in.saturating_add(bytes_out),
                 expires_at,
-                profiles_map.get(&profile_name),
+                prof_ref,
                 now,
             );
+            let prof_validity = prof_ref.map(|p| p.validity_sec).unwrap_or(0);
+            let est_first_login_at = match expires_at {
+                Some(exp) if prof_validity > 0 => {
+                    let cand = exp.saturating_sub(prof_validity);
+                    if cand > 0 && cand <= now {
+                        Some(cand)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if est_first_login_at.is_some() {
+                voucher_extras.insert(
+                    username.to_lowercase(),
+                    VoucherUmExtras {
+                        download_limit_bytes: 0,
+                        upload_limit_bytes: 0,
+                        framed_ip_address: None,
+                        framed_pool: None,
+                        first_login_at: est_first_login_at,
+                    },
+                );
+            }
             vouchers.push(ImportedVoucherRecord {
                 username: username.to_string(),
                 password,
@@ -453,7 +520,7 @@ impl RouterOsApiClient {
             });
         }
 
-        if vouchers.is_empty() {
+        if vouchers.is_empty() && retired_codes.is_empty() {
             bail!("لم يتم العثور على مستخدمين في User Manager v6 على هذا الراوتر");
         }
 
@@ -465,8 +532,9 @@ impl RouterOsApiClient {
                 warnings: Vec::new(),
             },
             profile_extras,
-            voucher_extras: HashMap::new(),
+            voucher_extras,
             sessions: Vec::new(),
+            retired_codes,
         })
     }
 
@@ -652,6 +720,7 @@ impl RouterOsApiClient {
             profile_extras,
             voucher_extras: HashMap::new(),
             sessions: Vec::new(),
+            retired_codes: Vec::new(),
         })
     }
 
@@ -801,6 +870,7 @@ impl RouterOsApiClient {
             profile_extras,
             voucher_extras,
             sessions: Vec::new(),
+            retired_codes: Vec::new(),
         })
     }
 
@@ -981,7 +1051,7 @@ impl RouterOsApiClient {
                         prof_count += 1;
                     }
                     let link_args = [
-                        "/tool/user-manager/profile/limitation/add".to_string(),
+                        "/tool/user-manager/profile/profile-limitation/add".to_string(),
                         format!("=profile={}", p.name),
                         format!("=limitation={lim_name}"),
                     ];
@@ -1030,7 +1100,7 @@ impl RouterOsApiClient {
                                 prof_count += 1;
                             }
                             let link_args = [
-                                "/tool/user-manager/profile/limitation/add".to_string(),
+                                "/tool/user-manager/profile/profile-limitation/add".to_string(),
                                 format!("=profile={rp}"),
                                 format!("=limitation={rlim}"),
                             ];
@@ -1341,7 +1411,7 @@ pub fn generate_reverse_export_rsc(
                 out.push_str(" } on-error={}\n");
                 let lim_name = format!("qlim_{}", sanitize_ros_ident(&p.name));
                 out.push_str(&format!(
-                    ":do {{ limitation add profile={} limitation={} }} on-error={{}}\n",
+                    ":do {{ profile-limitation add profile={} limitation={} }} on-error={{}}\n",
                     rsc_quote(&p.name),
                     rsc_quote(&lim_name)
                 ));
@@ -1382,7 +1452,7 @@ pub fn generate_reverse_export_rsc(
                         }
                         out.push_str(" } on-error={}\n");
                         out.push_str(&format!(
-                            ":do {{ /tool user-manager profile limitation add profile={} limitation={} }} on-error={{}}\n",
+                            ":do {{ /tool user-manager profile profile-limitation add profile={} limitation={} }} on-error={{}}\n",
                             rsc_quote(&rp),
                             rsc_quote(&rlim)
                         ));

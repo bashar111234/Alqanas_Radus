@@ -3369,12 +3369,15 @@ async function runImportRequest(dryRun) {
 document.getElementById('imp-dry-run-btn').addEventListener('click', async () => {
   try {
     const res = await runImportRequest(true);
-    const p = res.preview;
+    const p = res.preview || res;
     state.importDryRunOk = true;
     document.getElementById('imp-exec-btn').disabled = false;
     document.getElementById('imp-print-after-btn').style.display = 'none';
-    const warnHtml = p.warnings.length ? `<div class="sub-card" style="margin-bottom:10px;border-color:var(--warn-text);">${p.warnings.map((w) => `<div style="color:var(--warn-text);">${esc(w)}</div>`).join('')}</div>` : '';
-    const mapRows = p.profiles_to_create.map((sp) => `
+    const warns = Array.isArray(p.warnings) ? p.warnings : [];
+    const profilesToCreate = Array.isArray(p.profiles_to_create) ? p.profiles_to_create : [];
+    const sampleRows = Array.isArray(p.sample_rows) ? p.sample_rows : [];
+    const warnHtml = warns.length ? `<div class="sub-card" style="margin-bottom:10px;border-color:var(--warn-text);">${warns.map((w) => `<div style="color:var(--warn-text);">${esc(w)}</div>`).join('')}</div>` : '';
+    const mapRows = profilesToCreate.map((sp) => `
       <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px;">
         <span style="min-width:150px;">باقة: <strong>${esc(sp.name)}</strong></span>
         <select class="imp-prof-map control-input" data-src="${esc(sp.name)}" style="max-width:260px;">
@@ -3383,17 +3386,19 @@ document.getElementById('imp-dry-run-btn').addEventListener('click', async () =>
         </select>
       </div>
     `).join('');
+    const retiredCount = Number(p.retired_expired_count || 0);
     document.getElementById('imp-preview-body').innerHTML = `
       ${warnHtml}
-      <div class="status-strip" style="grid-template-columns:repeat(4,1fr);">
-        <div class="status-box"><span>إجمالي السجلات</span><strong>${fmtNum(p.total_found)}</strong></div>
-        <div class="status-box"><span>جديد</span><strong style="color:var(--ok-text);">${fmtNum(p.new_count)}</strong></div>
-        <div class="status-box"><span>مكرر</span><strong style="color:var(--warn-text);">${fmtNum(p.duplicate_count)}</strong></div>
-        <div class="status-box"><span>الصيغة المكتشفة</span><strong class="mono" style="font-size:13px;">${esc(p.detected_format)}</strong></div>
+      <div class="status-strip" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));">
+        <div class="status-box"><span>إجمالي السجلات</span><strong>${fmtNum(p.total_found || 0)}</strong></div>
+        <div class="status-box"><span>جديد</span><strong style="color:var(--ok-text);">${fmtNum(p.new_count || 0)}</strong></div>
+        <div class="status-box"><span>مكرر</span><strong style="color:var(--warn-text);">${fmtNum(p.duplicate_count || 0)}</strong></div>
+        ${retiredCount > 0 ? `<div class="status-box"><span>منتهي محال للتقاعد</span><strong style="color:var(--text-muted);">${fmtNum(retiredCount)}</strong></div>` : ''}
+        <div class="status-box"><span>الصيغة المكتشفة</span><strong class="mono" style="font-size:13px;">${esc(p.detected_format || '-')}</strong></div>
       </div>
       ${mapRows}
       <div class="table-wrap"><table class="responsive-cards"><thead><tr><th>المستخدم</th><th>المرور</th><th>الباقة</th><th>الحالة</th><th>الوقت</th><th>التحميل</th><th>MAC</th></tr></thead>
-      <tbody>${p.sample_rows.map((r) => `<tr><td data-label="المستخدم" class="mono">${esc(r.username)}</td><td data-label="المرور" class="mono">${esc(r.password || '-')}</td><td data-label="الباقة">${esc(r.profile_name)}</td><td data-label="الحالة">${statusBadge(r.status)}</td><td data-label="الوقت" class="num">${fmtDuration(r.uptime_used_sec)}</td><td data-label="التحميل" class="num">${fmtBytes(r.bytes_in + r.bytes_out)}</td><td data-label="MAC" class="mono">${esc(r.locked_mac || '-')}</td></tr>`).join('')}</tbody></table></div>
+      <tbody>${sampleRows.map((r) => `<tr><td data-label="المستخدم" class="mono">${esc(r.username)}</td><td data-label="المرور" class="mono">${esc(r.password || '-')}</td><td data-label="الباقة">${esc(r.profile_name)}</td><td data-label="الحالة">${statusBadge(r.status)}</td><td data-label="الوقت" class="num">${fmtDuration(r.uptime_used_sec)}</td><td data-label="التحميل" class="num">${fmtBytes(r.bytes_in + r.bytes_out)}</td><td data-label="MAC" class="mono">${esc(r.locked_mac || '-')}</td></tr>`).join('')}</tbody></table></div>
     `;
     document.getElementById('imp-preview-panel').style.display = 'block';
   } catch (err) { toast(err.message, true); }
@@ -3402,8 +3407,11 @@ document.getElementById('imp-dry-run-btn').addEventListener('click', async () =>
 document.getElementById('imp-exec-btn').addEventListener('click', async () => {
   try {
     const res = await runImportRequest(false);
-    const r = res.result;
-    toast(`تم استيراد ${fmtNum(r.imported_count)} كرت (تحديث: ${fmtNum(r.updated_count)} / متخطى: ${fmtNum(r.skipped_duplicates)})`);
+    const r = res.result || res;
+    let extra = '';
+    if (Number(r.retired_expired_count || 0) > 0) extra += ` / متقاعد: ${fmtNum(r.retired_expired_count)}`;
+    if (Number(r.sessions_imported || 0) > 0) extra += ` / جلسات: ${fmtNum(r.sessions_imported)}`;
+    toast(`تم استيراد ${fmtNum(r.imported_count || 0)} كرت (تحديث: ${fmtNum(r.updated_count || 0)} / متخطى: ${fmtNum(r.skipped_duplicates || 0)}${extra})`);
     document.getElementById('imp-exec-btn').disabled = true;
     state.importLastBatchId = r.batch_id || null;
     if (r.batch_id) document.getElementById('imp-print-after-btn').style.display = 'inline-flex';
