@@ -4038,6 +4038,7 @@ pub async fn import_um_v6_sqldb(
     let import_sessions = bool_field(&mp_fields, "import_sessions")
         .or(q.import_sessions)
         .unwrap_or(false);
+    let retire_expired = bool_field(&mp_fields, "retire_expired").unwrap_or(false);
     let duplicate_policy = mp_fields
         .get("duplicate_policy")
         .cloned()
@@ -4079,7 +4080,7 @@ pub async fn import_um_v6_sqldb(
 
     let parse_path = tmp_path.clone();
     let parsed = tokio::task::spawn_blocking(move || {
-        um_v6_sqldb::parse_um_v6_sqldb(&parse_path, &def_prof, import_sessions, now)
+        um_v6_sqldb::parse_um_v6_sqldb_with_options(&parse_path, &def_prof, import_sessions, retire_expired, now)
     })
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?
@@ -4196,6 +4197,99 @@ async fn run_sqldb_import_flow(
     let mut val = serde_json::to_value(&exec_res).map_err(|e| ApiError::internal(e.to_string()))?;
     if let Some(obj) = val.as_object_mut() {
         obj.insert("sessions_imported".to_string(), serde_json::json!(sessions_imported));
+    }
+    Ok(Json(val))
+}
+
+#[derive(Deserialize)]
+pub struct FtpSqldbImportReq {
+    pub host: String,
+    pub ftp_port: Option<u16>,
+    pub username: String,
+    pub password: String,
+    pub remote_path: Option<String>,
+    pub dry_run: Option<bool>,
+    pub import_sessions: Option<bool>,
+    pub retire_expired: Option<bool>,
+    pub duplicate_policy: Option<String>,
+    pub default_profile: Option<String>,
+    pub reseller_id: Option<i64>,
+    pub template_id: Option<i64>,
+    pub append_batch_id: Option<i64>,
+    pub batch_code: Option<String>,
+    pub lock_mac_on_first_login: Option<bool>,
+    pub default_shared_users: Option<i64>,
+    pub profile_map: Option<HashMap<String, i64>>,
+}
+
+pub async fn import_um_v6_ftp(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<FtpSqldbImportReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
+    let dl = crate::importer::ftp_pull::pull_sqldb_over_ftp(
+        &req.host,
+        req.ftp_port.unwrap_or(21),
+        &req.username,
+        &req.password,
+        req.remote_path.as_deref(),
+    )
+    .await
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let resolved_path = dl.resolved_path.clone();
+    let file_size_bytes = dl.file_size_bytes;
+    let now = chrono::Utc::now().timestamp();
+    let def_prof = req
+        .default_profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("UM6-Sqldb")
+        .to_string();
+    let import_sessions = req.import_sessions.unwrap_or(false);
+    let retire_expired = req.retire_expired.unwrap_or(true);
+    let parse_path = dl.path.clone();
+
+    let parsed = tokio::task::spawn_blocking(move || {
+        um_v6_sqldb::parse_um_v6_sqldb_with_options(
+            &parse_path,
+            &def_prof,
+            import_sessions,
+            retire_expired,
+            now,
+        )
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    drop(dl);
+
+    let opts = build_import_opts(
+        req.reseller_id,
+        req.template_id,
+        req.append_batch_id,
+        req.lock_mac_on_first_login,
+        req.default_shared_users,
+    );
+    let Json(mut val) = run_sqldb_import_flow(
+        &state,
+        admin.0.admin_id,
+        "import_um6_ftp",
+        parsed,
+        req.dry_run.unwrap_or(true),
+        req.duplicate_policy.as_deref().unwrap_or("skip"),
+        req.profile_map.unwrap_or_default(),
+        req.batch_code,
+        opts,
+        now,
+    )
+    .await?;
+
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("resolved_path".to_string(), serde_json::json!(resolved_path));
+        obj.insert("file_size_bytes".to_string(), serde_json::json!(file_size_bytes));
     }
     Ok(Json(val))
 }

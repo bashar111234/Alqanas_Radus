@@ -130,6 +130,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/import/v6/sqldb",
             post(api::import_um_v6_sqldb).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
         )
+        .route("/api/import/v6/ftp", post(api::import_um_v6_ftp))
         .route(
             "/api/import/v7/csv",
             post(api::import_um_v7_csv).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),

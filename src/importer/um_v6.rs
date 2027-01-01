@@ -16,7 +16,7 @@ pub struct ParsedImportBundle {
 /// Ready-to-run RouterOS v6 Terminal script using `print detail without-paging file=...`
 /// (bypasses the 4KB `/file set` variable limit and safely exports 15,000+ users + profiles + limits).
 pub const ROUTEROS_V6_EXPORT_SCRIPT: &str = r#"{
-  /tool user-manager limitation print detail without-paging file=um6_limits.txt;
+  /tool user-manager profile limitation print detail without-paging file=um6_limits.txt;
   :delay 500ms;
   /tool user-manager profile profile-limitation print detail without-paging file=um6_prof_limits.txt;
   :delay 500ms;

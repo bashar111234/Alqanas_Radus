@@ -764,6 +764,7 @@ async fn rbac_enforces_403_for_viewer_and_reseller_and_admin_only_guards() {
         ("GET", "/api/maintenance/backup", None),
         ("GET", "/api/export/mikrotik/rsc?target=um_v6", None),
         ("GET", "/api/mikrotik-script?ros_version=v6", None),
+        ("POST", "/api/import/v6/ftp", Some(br#"{"host":"127.0.0.1","username":"admin","password":"pw"}"#)),
         ("POST", "/api/pos", Some(br#"{"name":"NewPOS"}"#)),
     ];
 
@@ -787,6 +788,8 @@ async fn rbac_enforces_403_for_viewer_and_reseller_and_admin_only_guards() {
     assert_eq!(st_omk, 403);
     let (st_admk, _, _) = http_req(addr, "GET", "/api/mikrotik-script?ros_version=v6", Some(&owner_cookie), None, None).await;
     assert_eq!(st_admk, 200);
+    let (st_opftp, _, _) = http_req(addr, "POST", "/api/import/v6/ftp", Some(&o_cookie), Some(br#"{"host":"127.0.0.1","username":"admin","password":"pw"}"#), Some("application/json")).await;
+    assert_eq!(st_opftp, 403);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -946,7 +949,7 @@ async fn um_v6_api_pull_uses_profile_limitation_retires_expired_and_guards_today
                             write_w(&mut sock, "!done").await;
                             write_w(&mut sock, "").await;
                         }
-                        "/tool/user-manager/limitation/print" => {
+                        "/tool/user-manager/profile/limitation/print" => {
                             for w in [
                                 "!re",
                                 "=name=Lim350",
@@ -1078,6 +1081,14 @@ async fn um_v6_api_pull_uses_profile_limitation_retires_expired_and_guards_today
             .lock()
             .unwrap()
             .iter()
+            .any(|c| c == "/tool/user-manager/profile/limitation/print"),
+        "expected pull_um_v6 to call /tool/user-manager/profile/limitation/print"
+    );
+    assert!(
+        cmds_seen
+            .lock()
+            .unwrap()
+            .iter()
             .any(|c| c == "/tool/user-manager/profile/profile-limitation/print"),
         "expected pull_um_v6 to call /tool/user-manager/profile/profile-limitation/print"
     );
@@ -1161,11 +1172,12 @@ async fn um_v6_api_pull_uses_profile_limitation_retires_expired_and_guards_today
     assert_eq!(rep_j["total_cards"].as_i64(), Some(0));
     assert_eq!(rep_j["total_gross"].as_f64(), Some(0.0));
 
-    // 4. Reverse UM v6 RSC export uses `profile-limitation add` (not `profile limitation add`)
+    // 4. Reverse UM v6 RSC export uses `/tool user-manager profile limitation` & `profile-limitation add`
     let (st_rsc, body_rsc, _) = http_req(addr, "GET", "/api/export/mikrotik/rsc?target=um_v6", Some(&cookie), None, None).await;
     assert_eq!(st_rsc, 200);
+    assert!(body_rsc.contains("/tool user-manager profile limitation"));
     assert!(body_rsc.contains("profile-limitation add"));
-    assert!(!body_rsc.contains("profile limitation add"));
+    assert!(!body_rsc.contains("/tool user-manager profile limitation add profile="));
 
     // 5. Simulate real post-import activation on UNU200 (first_login_at > created_at) -> MUST count in Today sales
     {
@@ -1181,6 +1193,225 @@ async fn um_v6_api_pull_uses_profile_limitation_retires_expired_and_guards_today
     let an2_j: serde_json::Value = serde_json::from_str(&resp_an2).unwrap();
     assert_eq!(an2_j["activated_count"].as_i64(), Some(1));
     assert_eq!(an2_j["gross_revenue"].as_f64(), Some(250.0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn ftp_sqldb_pull_auto_path_quick_check_retry_and_accurate_import() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let (addr, _state, cookie, dir) = spawn_test_server("ftp_sqldb").await;
+    let now = chrono::Utc::now().timestamp();
+
+    // 1. Create a real sqldb SQLite file covering all required columns including profileTillTime, lastSeenAt, state=3 expired, sessions
+    let src_sqldb = dir.join("mock_router_sqldb");
+    let prof_till = now + 500_000;
+    let last_seen = now - 600;
+    let activated_ts = now - 3_600; // earlier today before import (must NOT inflate Today sales!)
+    {
+        let conn = Connection::open(&src_sqldb).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE limitation (id INTEGER PRIMARY KEY, downloadLimit INTEGER, uploadLimit INTEGER, transferLimit INTEGER, rateLimit BLOB, uptimeLimit INTEGER, groupName BLOB, ipPool BLOB, addrList BLOB);
+             CREATE TABLE profile (id INTEGER PRIMARY KEY, name BLOB, validity INTEGER, startsAt BLOB, price INTEGER, nameForUser BLOB, sharedUsers INTEGER);
+             CREATE TABLE pparts (id INTEGER PRIMARY KEY, profileId INTEGER, limitId INTEGER, fromTime INTEGER, tillTime INTEGER, weekdays INTEGER);
+             CREATE TABLE \"user\" (id INTEGER PRIMARY KEY, username BLOB, password BLOB, actualProfileId INTEGER, actualProfileName BLOB, uptimeUsed INTEGER, downloadUsed INTEGER, uploadUsed INTEGER, disabled INTEGER, callerId BLOB, comment BLOB, lastIp BLOB, profileTillTime INTEGER, lastSeenAt INTEGER);
+             CREATE TABLE userprofile (id INTEGER PRIMARY KEY, userId INTEGER, profileId INTEGER, activated INTEGER, endTime INTEGER, state INTEGER, price INTEGER);
+             CREATE TABLE session (id INTEGER PRIMARY KEY, userId INTEGER, nasPortId BLOB, callingStationId BLOB, ipUser BLOB, ipRouter BLOB, acctSessionId BLOB, terminCause BLOB, fromTime INTEGER, tillTime INTEGER, upTime INTEGER, bytesDownload INTEGER, bytesUpload INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO limitation VALUES (1, 400000000, 100000000, 500000000, X'324D2F344D', 14400, X'68732D3530306D', X'706F6F6C2D667470', X'7669702D6C697374')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO profile VALUES (10, X'4654502D353030', 604800, X'6C6F676F6E', 35000, X'46353030', 2)",
+            [],
+        ).unwrap();
+        conn.execute("INSERT INTO pparts VALUES (1, 10, 1, 0, 86400, 127)", []).unwrap();
+        // Active card using user.profileTillTime and user.lastSeenAt
+        conn.execute(
+            "INSERT INTO \"user\" VALUES (1, X'4654505F414354', X'7031', 10, X'4654502D353030', 1200, 2000000, 500000, 0, NULL, X'6F6B', X'AC100055', ?1, ?2)",
+            [prof_till, last_seen],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO userprofile VALUES (11, 1, 10, ?1, 0, 2, 35000)",
+            [activated_ts],
+        ).unwrap();
+        // Expired card (state=3) -> retired into retired_voucher_codes when retire_expired=true
+        conn.execute(
+            "INSERT INTO \"user\" VALUES (2, X'4654505F455850', X'7032', -1, NULL, 14400, 1000, 500, 0, NULL, NULL, NULL, 0, ?1)",
+            [now - 90_000],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO userprofile VALUES (12, 2, 10, ?1, ?2, 3, 35000)",
+            [now - 700_000, now - 10_000],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO session VALUES (1, 1, X'41502D31', X'41413A42423A43433A44443A45453A4646', X'AC100055', X'C0A85801', X'732D31', X'55736572', ?1, ?2, 1200, 2000000, 500000)",
+            [now - 1800, now - 600],
+        ).unwrap();
+    }
+    let valid_sqldb_bytes = Arc::new(std::fs::read(&src_sqldb).unwrap());
+    let retr_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    // 2. Spawn Mock PASV FTP Server:
+    //    - `disk1/user-manager/sqldb` -> 550 (tests fallback discovery)
+    //    - `user-manager/sqldb` -> 1st attempt sends corrupt data (quick_check fails -> triggers 500ms retry); 2nd attempt sends valid SQLite
+    let ftp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ftp_port = ftp_listener.local_addr().unwrap().port();
+    let bytes_ref = valid_sqldb_bytes.clone();
+    let retr_ref = retr_attempts.clone();
+
+    tokio::spawn(async move {
+        while let Ok((ctrl, _)) = ftp_listener.accept().await {
+            let b_ref = bytes_ref.clone();
+            let r_ref = retr_ref.clone();
+            tokio::spawn(async move {
+                let (rh, mut wh) = ctrl.into_split();
+                let mut reader = BufReader::new(rh);
+                let _ = wh.write_all(b"220 MikroTik FTP ready\r\n").await;
+                let _ = wh.flush().await;
+
+                let mut pending_data: Option<TcpListener> = None;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let n = reader.read_line(&mut line).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    let cmd = line.trim();
+                    let upper = cmd.to_ascii_uppercase();
+                    if upper.starts_with("USER ") {
+                        let _ = wh.write_all(b"331 Password required\r\n").await;
+                    } else if upper.starts_with("PASS ") {
+                        let _ = wh.write_all(b"230 User logged in\r\n").await;
+                    } else if upper == "TYPE I" {
+                        let _ = wh.write_all(b"200 Type set to I\r\n").await;
+                    } else if upper == "PASV" {
+                        let dl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                        let dp = dl.local_addr().unwrap().port();
+                        pending_data = Some(dl);
+                        let msg = format!("227 Entering Passive Mode (127,0,0,1,{},{}).\r\n", dp >> 8, dp & 0xff);
+                        let _ = wh.write_all(msg.as_bytes()).await;
+                    } else if upper.starts_with("RETR ") {
+                        let path = cmd[5..].trim();
+                        if path == "user-manager/sqldb" {
+                            if let Some(dl) = pending_data.take() {
+                                let _ = wh.write_all(b"150 Opening BINARY data connection\r\n").await;
+                                let _ = wh.flush().await;
+                                let (mut ds, _) = dl.accept().await.unwrap();
+                                let try_idx = r_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                if try_idx == 0 {
+                                    let _ = ds.write_all(b"CORRUPTED_TORN_SQLITE_STREAM").await;
+                                } else {
+                                    let _ = ds.write_all(&b_ref).await;
+                                }
+                                let _ = ds.shutdown().await;
+                                drop(ds);
+                                let _ = wh.write_all(b"226 Transfer complete\r\n").await;
+                            }
+                        } else {
+                            pending_data.take();
+                            let _ = wh.write_all(b"550 File not found\r\n").await;
+                        }
+                    } else if upper == "QUIT" {
+                        let _ = wh.write_all(b"221 Goodbye\r\n").await;
+                        let _ = wh.flush().await;
+                        break;
+                    } else {
+                        let _ = wh.write_all(b"500 Unknown command\r\n").await;
+                    }
+                    let _ = wh.flush().await;
+                }
+            });
+        }
+    });
+
+    // 3. Call POST /api/import/v6/ftp with empty remote_path (auto-detect + retry + execute)
+    let req_body = serde_json::json!({
+        "host": "127.0.0.1",
+        "ftp_port": ftp_port,
+        "username": "admin",
+        "password": "secret",
+        "remote_path": "",
+        "dry_run": false,
+        "import_sessions": true,
+        "retire_expired": true,
+        "duplicate_policy": "skip"
+    })
+    .to_string();
+    let (st, resp, _) = http_req(
+        addr,
+        "POST",
+        "/api/import/v6/ftp",
+        Some(&cookie),
+        Some(req_body.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(st, 200, "ftp import failed: {resp}");
+    let rj: serde_json::Value = serde_json::from_str(&resp).unwrap();
+    assert_eq!(rj["resolved_path"].as_str(), Some("user-manager/sqldb"));
+    assert_eq!(rj["file_size_bytes"].as_u64(), Some(valid_sqldb_bytes.len() as u64));
+    assert_eq!(rj["imported_count"].as_u64(), Some(1));
+    assert_eq!(rj["retired_expired_count"].as_u64(), Some(1));
+    assert_eq!(rj["sessions_imported"].as_u64(), Some(1));
+    assert!(retr_attempts.load(std::sync::atomic::Ordering::SeqCst) >= 2, "expected automatic retry after quick_check failure");
+
+    // 4. Verify SQLite target values & zero leftover temp files
+    {
+        let conn = Connection::open(dir.join("qanas_radius.db")).unwrap();
+        let (tr, dl, ul, up, val, acc_p, prt_p, grp, pool, al): (i64, i64, i64, i64, i64, f64, f64, String, Option<String>, Option<String>) = conn.query_row(
+            "SELECT quota_limit_bytes, download_limit_bytes, upload_limit_bytes, uptime_limit_sec, validity_sec, accounting_price, printed_price, mikrotik_group, framed_pool, address_list
+             FROM profiles WHERE name = 'FTP-500'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+        ).unwrap();
+        assert_eq!(tr, 500_000_000);
+        assert_eq!(dl, 400_000_000);
+        assert_eq!(ul, 100_000_000);
+        assert_eq!(up, 14_400);
+        assert_eq!(val, 604_800);
+        assert!((acc_p - 350.0).abs() < 0.01);
+        assert!((prt_p - 350.0).abs() < 0.01);
+        assert_eq!(grp, "hs-500m");
+        assert_eq!(pool.as_deref(), Some("pool-ftp"));
+        assert_eq!(al.as_deref(), Some("vip-list"));
+
+        let (v_first, v_last, v_exp, v_up, v_in, v_out): (Option<i64>, Option<i64>, Option<i64>, i64, i64, i64) = conn.query_row(
+            "SELECT first_login_at, last_login_at, expires_at, uptime_used_sec, bytes_in, bytes_out FROM vouchers WHERE username = 'FTP_ACT'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        ).unwrap();
+        assert_eq!(v_first, Some(activated_ts));
+        assert_eq!(v_last, Some(last_seen));
+        assert_eq!(v_exp, Some(prof_till));
+        assert_eq!(v_up, 1200);
+        assert_eq!(v_out, 2_000_000);
+        assert_eq!(v_in, 500_000);
+
+        let retired: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM retired_voucher_codes WHERE code = 'FTP_EXP'",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(retired, 1);
+    }
+
+    // Verify temporary `/tmp/qanas_ftp_sqldb_*.db` file was automatically cleaned up
+    let leftover_tmp = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("qanas_ftp_sqldb_"))
+        .count();
+    assert_eq!(leftover_tmp, 0, "expected FTP temporary sqldb files to be automatically removed");
+
+    // 5. Verify Today's analytics stayed 0 (historical imported activation does not inflate Today sales)
+    let (st_an, resp_an, _) = http_req(addr, "GET", "/api/analytics/dashboard?period=today", Some(&cookie), None, None).await;
+    assert_eq!(st_an, 200);
+    let an_j: serde_json::Value = serde_json::from_str(&resp_an).unwrap();
+    assert_eq!(an_j["activated_count"].as_i64(), Some(0));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

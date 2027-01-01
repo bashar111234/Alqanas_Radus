@@ -175,6 +175,17 @@ pub fn parse_um_v6_sqldb(
     import_sessions: bool,
     now: i64,
 ) -> Result<ParsedSqldbBundle> {
+    parse_um_v6_sqldb_with_options(sqlite_path, default_profile, import_sessions, false, now)
+}
+
+/// Parse RouterOS v6 User Manager `sqldb` SQLite file with explicit `retire_expired` toggle.
+pub fn parse_um_v6_sqldb_with_options(
+    sqlite_path: &Path,
+    default_profile: &str,
+    import_sessions: bool,
+    retire_expired: bool,
+    now: i64,
+) -> Result<ParsedSqldbBundle> {
     let conn = Connection::open_with_flags(sqlite_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("تعذر فتح قاعدة بيانات sqldb: {}", sqlite_path.display()))?;
 
@@ -411,7 +422,7 @@ pub fn parse_um_v6_sqldb(
     // 5. Read user table
     let ucols = table_columns(&conn, "user");
     let u_sql = format!(
-        "SELECT {id}, {uname}, {pw}, {apid}, {apname}, {up}, {dl}, {ul}, {dis}, {mac}, {cmt}, {lip}, {et} FROM \"user\"",
+        "SELECT {id}, {uname}, {pw}, {apid}, {apname}, {up}, {dl}, {ul}, {dis}, {mac}, {cmt}, {lip}, {et}, {pt}, {lsa} FROM \"user\"",
         id = pick_col(&ucols, &["id"], "rowid"),
         uname = pick_col(&ucols, &["username", "name"], "''"),
         pw = pick_col(&ucols, &["password"], "NULL"),
@@ -425,10 +436,13 @@ pub fn parse_um_v6_sqldb(
         cmt = pick_col(&ucols, &["comment"], "NULL"),
         lip = pick_col(&ucols, &["lastIp", "last_ip"], "NULL"),
         et = pick_col(&ucols, &["endTime", "end_time"], "0"),
+        pt = pick_col(&ucols, &["profileTillTime", "profile_till_time", "tillTime"], "0"),
+        lsa = pick_col(&ucols, &["lastSeenAt", "last_seen_at", "lastSeen"], "0"),
     );
 
     let mut u_stmt = conn.prepare(&u_sql)?;
     let mut vouchers = Vec::new();
+    let mut retired_codes = Vec::new();
     let mut voucher_extras: HashMap<String, VoucherUmExtras> = HashMap::new();
     let mut users_by_id: HashMap<i64, String> = HashMap::new();
     let mut fallback_profile_count = 0usize;
@@ -449,6 +463,8 @@ pub fn parse_um_v6_sqldb(
         let comment = get_opt_text_or_blob(r, 10);
         let last_ip = decode_ipv4_blob(r, 11);
         let u_end_time = get_i64_flex(r, 12);
+        let u_profile_till = get_i64_flex(r, 13);
+        let u_last_seen = get_i64_flex(r, 14);
         Ok((
             uid,
             username,
@@ -463,6 +479,8 @@ pub fn parse_um_v6_sqldb(
             comment,
             last_ip,
             u_end_time,
+            u_profile_till,
+            u_last_seen,
         ))
     })?;
 
@@ -481,6 +499,8 @@ pub fn parse_um_v6_sqldb(
             comment,
             last_ip,
             u_end_time,
+            u_profile_till,
+            u_last_seen,
         ) = row;
         let username = username.trim().to_string();
         if username.is_empty() {
@@ -490,27 +510,60 @@ pub fn parse_um_v6_sqldb(
         users_by_id.insert(uid, username_norm.clone());
 
         let up_row = latest_up_by_user.get(&uid);
-        let profile_name = if !actual_pname.is_empty() {
-            actual_pname
+        let raw_profile_name = if !actual_pname.is_empty() {
+            Some(actual_pname)
         } else if actual_pid > 0 {
-            profiles_by_id
-                .get(&actual_pid)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| default_profile.to_string())
+            profiles_by_id.get(&actual_pid).map(|p| p.name.clone())
         } else if let Some(up) = up_row {
-            profiles_by_id
-                .get(&up.profile_id)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| {
-                    fallback_profile_count += 1;
-                    default_profile.to_string()
-                })
+            profiles_by_id.get(&up.profile_id).map(|p| p.name.clone())
         } else {
-            fallback_profile_count += 1;
-            default_profile.to_string()
+            None
         };
 
-        let prof_spec = profiles_by_name_lower
+        let expires_at = up_row
+            .and_then(|u| u.end_time)
+            .or_else(|| if u_profile_till > 0 { Some(u_profile_till) } else { None })
+            .or_else(|| if u_end_time > 0 { Some(u_end_time) } else { None });
+        let first_login_at = up_row.and_then(|u| u.activated);
+        let last_login_at = if u_last_seen > 0 { Some(u_last_seen) } else { None };
+
+        let resolved_spec = raw_profile_name
+            .as_deref()
+            .and_then(|n| profiles_by_name_lower.get(&n.to_lowercase()));
+
+        let status = if disabled {
+            "disabled".to_string()
+        } else if up_row.map(|u| u.state == 3).unwrap_or(false) {
+            let total_b = bytes_in.saturating_add(bytes_out);
+            if resolved_spec.map(|p| p.uptime_limit_sec > 0 && uptime_used_sec >= p.uptime_limit_sec).unwrap_or(false) {
+                "expired_uptime".to_string()
+            } else if resolved_spec.map(|p| p.quota_limit_bytes > 0 && total_b >= p.quota_limit_bytes).unwrap_or(false) {
+                "expired_quota".to_string()
+            } else {
+                "expired_validity".to_string()
+            }
+        } else {
+            infer_voucher_status(
+                false,
+                uptime_used_sec,
+                bytes_in.saturating_add(bytes_out),
+                expires_at,
+                resolved_spec,
+                now,
+            )
+        };
+
+        if retire_expired && status.starts_with("expired_") {
+            retired_codes.push(username);
+            continue;
+        }
+
+        let profile_name = raw_profile_name.unwrap_or_else(|| {
+            fallback_profile_count += 1;
+            default_profile.to_string()
+        });
+
+        profiles_by_name_lower
             .entry(profile_name.to_lowercase())
             .or_insert_with(|| ImportedProfileSpec {
                 name: profile_name.clone(),
@@ -522,38 +575,9 @@ pub fn parse_um_v6_sqldb(
                 shared_users: 1,
             });
 
-        let expires_at = if u_end_time > 0 {
-            Some(u_end_time)
-        } else {
-            up_row.and_then(|u| u.end_time)
-        };
-        let first_login_at = up_row.and_then(|u| u.activated);
-
-        let status = if disabled {
-            "disabled".to_string()
-        } else if up_row.map(|u| u.state == 3).unwrap_or(false) {
-            // UM v6 userprofile state=3 means expired; refine if uptime/quota caused it
-            let total_b = bytes_in.saturating_add(bytes_out);
-            if prof_spec.uptime_limit_sec > 0 && uptime_used_sec >= prof_spec.uptime_limit_sec {
-                "expired_uptime".to_string()
-            } else if prof_spec.quota_limit_bytes > 0 && total_b >= prof_spec.quota_limit_bytes {
-                "expired_quota".to_string()
-            } else {
-                "expired_validity".to_string()
-            }
-        } else {
-            infer_voucher_status(
-                false,
-                uptime_used_sec,
-                bytes_in.saturating_add(bytes_out),
-                expires_at,
-                Some(prof_spec),
-                now,
-            )
-        };
-
         let extra_p = profile_extras.get(&profile_name.to_lowercase());
         if first_login_at.is_some()
+            || last_login_at.is_some()
             || last_ip.is_some()
             || extra_p.map(|e| e.download_limit_bytes > 0 || e.upload_limit_bytes > 0).unwrap_or(false)
         {
@@ -565,6 +589,7 @@ pub fn parse_um_v6_sqldb(
                     framed_ip_address: None,
                     framed_pool: extra_p.and_then(|e| e.framed_pool.clone()),
                     first_login_at,
+                    last_login_at,
                 },
             );
         }
@@ -583,7 +608,7 @@ pub fn parse_um_v6_sqldb(
         });
     }
 
-    if vouchers.is_empty() {
+    if vouchers.is_empty() && retired_codes.is_empty() {
         bail!("لم يتم العثور على أي كروت داخل جدول user في قاعدة بيانات sqldb");
     }
 
@@ -677,7 +702,7 @@ pub fn parse_um_v6_sqldb(
         profile_extras,
         voucher_extras,
         sessions,
-        retired_codes: Vec::new(),
+        retired_codes,
     })
 }
 

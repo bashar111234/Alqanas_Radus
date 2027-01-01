@@ -1012,6 +1012,7 @@
             <div class="panel-body">
               <div class="tab-strip">
                 <button type="button" class="tab-btn active" data-imp-tab="um7-sqlite">v7 (um5.sqlite)</button>
+                <button type="button" class="tab-btn" data-imp-tab="um6-ftp">سحب sqldb عبر FTP (موصى به لـ RouterOS v6)</button>
                 <button type="button" class="tab-btn" data-imp-tab="um6-sqldb">v6 مباشر (sqldb)</button>
                 <button type="button" class="tab-btn" data-imp-tab="api-import">استيراد RouterOS API</button>
                 <button type="button" class="tab-btn" data-imp-tab="um7-csv">v7 (CSV)</button>
@@ -1063,14 +1064,30 @@
                 <input id="imp-sqlite-file" type="file" accept=".sqlite,.db,.sqlite3">
               </div>
 
+              <div id="imp-ftp-box" class="sub-card" style="display:none;margin-bottom:14px;">
+                <div class="form-grid" style="grid-template-columns:repeat(auto-fit, minmax(165px, 1fr));">
+                  <div class="field"><label for="imp-ftp-host">IP الراوتر *</label><input id="imp-ftp-host" type="text" class="mono" placeholder="192.168.88.1"></div>
+                  <div class="field"><label for="imp-ftp-port">منفذ FTP</label><input id="imp-ftp-port" type="number" value="21"></div>
+                  <div class="field"><label for="imp-ftp-user">اسم المستخدم *</label><input id="imp-ftp-user" type="text" class="mono" value="admin"></div>
+                  <div class="field"><label for="imp-ftp-pass">كلمة المرور</label><input id="imp-ftp-pass" type="password"></div>
+                  <div class="field"><label for="imp-ftp-path">مسار الملف (اختياري)</label><input id="imp-ftp-path" type="text" class="mono" placeholder="تلقائي: disk1/user-manager/sqldb"></div>
+                </div>
+                <div class="toolbar-group" style="margin-top:10px;flex-wrap:wrap;gap:14px;">
+                  <label class="check-row"><input id="imp-ftp-sessions" type="checkbox"><span>استيراد سجل الجلسات التاريخي (sessions)</span></label>
+                  <label class="check-row"><input id="imp-ftp-retire" type="checkbox" checked><span>أرشفة المنتهي في سجل منع التكرار فقط (تنظيف القائمة)</span></label>
+                </div>
+                <span class="field-hint">يسحب القاعدة مباشرة بالتدفق على القرص ويفحصها عبر PRAGMA quick_check دون استهلاك الرام.</span>
+              </div>
+
               <div id="imp-sqldb-box" class="sub-card" style="display:none;margin-bottom:14px;">
                 <div class="form-grid" style="grid-template-columns:1fr 1fr;">
                   <div class="field">
                     <label for="imp-sqldb-file">اختر ملف قاعدة بيانات User Manager v6 (`sqldb` حتى 256MB)</label>
                     <input id="imp-sqldb-file" type="file">
                   </div>
-                  <div class="field" style="justify-content:flex-end;">
+                  <div class="field" style="justify-content:flex-end;gap:8px;">
                     <label class="check-row"><input id="imp-sqldb-sessions" type="checkbox"><span>استيراد سجل الجلسات التاريخي إلى session_history</span></label>
+                    <label class="check-row"><input id="imp-sqldb-retire" type="checkbox" checked><span>أرشفة المنتهي في سجل منع التكرار فقط</span></label>
                   </div>
                 </div>
                 <span class="field-hint">يدعم فك BLOBs، الأسعار ×100، الكروت المنتهية عبر `userprofile`، وعناوين IPv4 الثنائية.</span>

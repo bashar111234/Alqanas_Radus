@@ -292,21 +292,21 @@ impl RouterOsApiClient {
 
     /// Pull User Manager v6 profiles, limitations & users directly via API.
     pub async fn pull_um_v6(&mut self, default_profile: &str, tz_name: &str, now: i64) -> Result<ParsedSqldbBundle> {
-        let lim_rows = self
-            .command(&["/tool/user-manager/limitation/print"])
+        let lim_primary = self
+            .command(&["/tool/user-manager/profile/limitation/print"])
             .await
             .unwrap_or_default();
-        let plim_primary = self
-            .command(&["/tool/user-manager/profile/profile-limitation/print"])
-            .await
-            .unwrap_or_default();
-        let plim_rows = if plim_primary.is_empty() {
-            self.command(&["/tool/user-manager/profile/limitation/print"])
+        let lim_rows = if lim_primary.is_empty() {
+            self.command(&["/tool/user-manager/limitation/print"])
                 .await
                 .unwrap_or_default()
         } else {
-            plim_primary
+            lim_primary
         };
+        let plim_rows = self
+            .command(&["/tool/user-manager/profile/profile-limitation/print"])
+            .await
+            .unwrap_or_default();
         let prof_rows = self
             .command(&["/tool/user-manager/profile/print"])
             .await
@@ -503,6 +503,7 @@ impl RouterOsApiClient {
                         framed_ip_address: None,
                         framed_pool: None,
                         first_login_at: est_first_login_at,
+                        last_login_at: None,
                     },
                 );
             }
@@ -1006,7 +1007,7 @@ impl RouterOsApiClient {
                 for p in profiles {
                     let lim_name = format!("qlim_{}", sanitize_ros_ident(&p.name));
                     let mut largs = vec![
-                        "/tool/user-manager/limitation/add".to_string(),
+                        "/tool/user-manager/profile/limitation/add".to_string(),
                         format!("=name={lim_name}"),
                         format!("=owner={customer}"),
                     ];
@@ -1065,7 +1066,7 @@ impl RouterOsApiClient {
                         if created_rem_profiles.insert(rp.clone()) {
                             let rlim = format!("lim_{rp}");
                             let mut largs = vec![
-                                "/tool/user-manager/limitation/add".to_string(),
+                                "/tool/user-manager/profile/limitation/add".to_string(),
                                 format!("=name={rlim}"),
                                 format!("=owner={customer}"),
                                 format!("=group-name={}", v.mikrotik_group),
@@ -1374,7 +1375,7 @@ pub fn generate_reverse_export_rsc(
             }
         }
         ReverseExportTarget::UmV6 => {
-            out.push_str("/tool user-manager limitation\n");
+            out.push_str("/tool user-manager profile limitation\n");
             for p in profiles {
                 let lim_name = format!("qlim_{}", sanitize_ros_ident(&p.name));
                 out.push_str(&format!(
@@ -1425,7 +1426,7 @@ pub fn generate_reverse_export_rsc(
                     if rem_profiles_emitted.insert(rp.clone()) {
                         let rlim = format!("lim_{rp}");
                         out.push_str(&format!(
-                            ":do {{ /tool user-manager limitation add name={} owner={c} group-name={}",
+                            ":do {{ /tool user-manager profile limitation add name={} owner={c} group-name={}",
                             rsc_quote(&rlim),
                             rsc_quote(&v.mikrotik_group)
                         ));

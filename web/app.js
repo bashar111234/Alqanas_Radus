@@ -3145,11 +3145,12 @@ async function loadImporterView() {
 
 function updateImporterModeUI() {
   const m = state.importMode;
-  const isImportMode = ['um7-sqlite', 'um6-sqldb', 'api-import', 'um7-csv', 'um6-csv', 'flexible'].includes(m);
+  const isImportMode = ['um7-sqlite', 'um6-ftp', 'um6-sqldb', 'api-import', 'um7-csv', 'um6-csv', 'flexible'].includes(m);
   const needsApiCreds = ['api-import', 'hotspot-local', 'reverse-export'].includes(m);
   document.getElementById('imp-common-fields').style.display = isImportMode ? 'grid' : 'none';
   document.getElementById('imp-action-bar').style.display = isImportMode ? 'flex' : 'none';
   document.getElementById('imp-sqlite-box').style.display = m === 'um7-sqlite' ? 'flex' : 'none';
+  document.getElementById('imp-ftp-box').style.display = m === 'um6-ftp' ? 'block' : 'none';
   document.getElementById('imp-sqldb-box').style.display = m === 'um6-sqldb' ? 'block' : 'none';
   document.getElementById('imp-api-box').style.display = needsApiCreds ? 'block' : 'none';
   document.getElementById('mt-api-source-wrap').style.display = m === 'api-import' ? 'flex' : 'none';
@@ -3293,6 +3294,27 @@ async function runImportRequest(dryRun) {
     return data;
   }
 
+  if (m === 'um6-ftp') {
+    const host = document.getElementById('imp-ftp-host').value.trim();
+    const user = document.getElementById('imp-ftp-user').value.trim();
+    if (!host || !user) throw new Error('أدخل IP الراوتر واسم مستخدم FTP أولاً');
+    return await api('/api/import/v6/ftp', {
+      method: 'POST',
+      body: JSON.stringify({
+        host,
+        ftp_port: Number(document.getElementById('imp-ftp-port').value || 21),
+        username: user,
+        password: document.getElementById('imp-ftp-pass').value,
+        remote_path: document.getElementById('imp-ftp-path').value.trim() || null,
+        import_sessions: document.getElementById('imp-ftp-sessions').checked,
+        retire_expired: document.getElementById('imp-ftp-retire').checked,
+        ...common,
+        dry_run: dryRun,
+        profile_map: profileMap,
+      }),
+    });
+  }
+
   if (m === 'um6-sqldb') {
     const file = document.getElementById('imp-sqldb-file').files[0];
     if (!file) throw new Error('اختر ملف sqldb الخاص بـ User Manager v6 أولاً');
@@ -3302,6 +3324,7 @@ async function runImportRequest(dryRun) {
     fd.append('duplicate_policy', common.duplicate_policy);
     fd.append('default_profile', common.default_profile);
     fd.append('import_sessions', document.getElementById('imp-sqldb-sessions').checked ? '1' : '0');
+    fd.append('retire_expired', document.getElementById('imp-sqldb-retire')?.checked ? '1' : '0');
     if (common.batch_code) fd.append('batch_code', common.batch_code);
     if (common.reseller_id) fd.append('reseller_id', String(common.reseller_id));
     if (common.template_id) fd.append('template_id', String(common.template_id));
@@ -3387,7 +3410,9 @@ document.getElementById('imp-dry-run-btn').addEventListener('click', async () =>
       </div>
     `).join('');
     const retiredCount = Number(p.retired_expired_count || 0);
+    const ftpMetaHtml = p.resolved_path ? `<div class="sub-card" style="margin-bottom:10px;border-color:var(--ok-text);">المسار المكتشف عبر FTP: <strong class="mono">${esc(p.resolved_path)}</strong> — الحجم: <strong>${fmtBytes(Number(p.file_size_bytes || 0))}</strong></div>` : '';
     document.getElementById('imp-preview-body').innerHTML = `
+      ${ftpMetaHtml}
       ${warnHtml}
       <div class="status-strip" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));">
         <div class="status-box"><span>إجمالي السجلات</span><strong>${fmtNum(p.total_found || 0)}</strong></div>
@@ -3411,6 +3436,7 @@ document.getElementById('imp-exec-btn').addEventListener('click', async () => {
     let extra = '';
     if (Number(r.retired_expired_count || 0) > 0) extra += ` / متقاعد: ${fmtNum(r.retired_expired_count)}`;
     if (Number(r.sessions_imported || 0) > 0) extra += ` / جلسات: ${fmtNum(r.sessions_imported)}`;
+    if (r.resolved_path) extra += ` / FTP: ${r.resolved_path} (${fmtBytes(Number(r.file_size_bytes || 0))})`;
     toast(`تم استيراد ${fmtNum(r.imported_count || 0)} كرت (تحديث: ${fmtNum(r.updated_count || 0)} / متخطى: ${fmtNum(r.skipped_duplicates || 0)}${extra})`);
     document.getElementById('imp-exec-btn').disabled = true;
     state.importLastBatchId = r.batch_id || null;

@@ -4810,7 +4810,7 @@ fn execute_sqldb_import_tx(
                      framed_ip_address = COALESCE(framed_ip_address, ?4),
                      framed_pool = COALESCE(framed_pool, ?5),
                      first_login_at = COALESCE(?6, first_login_at),
-                     last_login_at = COALESCE(last_login_at, ?6)
+                     last_login_at = COALESCE(?7, last_login_at, ?6)
                  WHERE username_norm = ?1",
             )?;
             for (uname_norm, ex) in voucher_extras {
@@ -4821,6 +4821,7 @@ fn execute_sqldb_import_tx(
                     ex.framed_ip_address,
                     ex.framed_pool,
                     ex.first_login_at,
+                    ex.last_login_at,
                 ])?;
             }
         }

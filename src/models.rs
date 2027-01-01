@@ -1212,6 +1212,7 @@ pub struct VoucherUmExtras {
     pub framed_ip_address: Option<String>,
     pub framed_pool: Option<String>,
     pub first_login_at: Option<i64>,
+    pub last_login_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default)]
