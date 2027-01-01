@@ -89,10 +89,12 @@ pub async fn send_compressed_backup(state: &AppState, caption_prefix: &str) -> R
     let date_tag = date_str_in_tz(now, &cfg.timezone);
     let stamp = format!("{}_{}", date_tag.replace('-', ""), rand::random::<u32>());
     let raw_tmp = state.config.data_dir.join(format!(".tg_raw_{stamp}.db"));
+    let include_assets = cfg.telegram_backup_include_assets;
+    let out_ext = if include_assets { "tar.gz" } else { "db.gz" };
     let gz_tmp = state
         .config
         .data_dir
-        .join(format!("qanas-radius-backup-{}.db.gz", date_tag));
+        .join(format!("qanas-radius-backup-{}.{out_ext}", date_tag));
 
     let dest = raw_tmp.clone();
     state
@@ -104,17 +106,31 @@ pub async fn send_compressed_backup(state: &AppState, caption_prefix: &str) -> R
         })
         .await?;
 
-    let raw_bytes = tokio::fs::read(&raw_tmp).await?;
-    let _ = tokio::fs::remove_file(&raw_tmp).await;
+    let archive_size: usize = if include_assets {
+        let assets_dir = state.config.data_dir.join("template_assets");
+        let raw_clone = raw_tmp.clone();
+        let gz_clone = gz_tmp.clone();
+        let sz = tokio::task::spawn_blocking(move || {
+            crate::backup::build_tar_gz_backup(&raw_clone, &assets_dir, true, &gz_clone)
+        })
+        .await
+        .map_err(|e| anyhow!("فشل مهام ضغط النسخة: {e}"))??;
+        let _ = tokio::fs::remove_file(&raw_tmp).await;
+        sz as usize
+    } else {
+        let raw_bytes = tokio::fs::read(&raw_tmp).await?;
+        let _ = tokio::fs::remove_file(&raw_tmp).await;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&raw_bytes)?;
+        let gz_bytes = encoder.finish()?;
+        tokio::fs::write(&gz_tmp, &gz_bytes).await?;
+        gz_bytes.len()
+    };
 
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(&raw_bytes)?;
-    let gz_bytes = encoder.finish()?;
-    tokio::fs::write(&gz_tmp, &gz_bytes).await?;
-
+    let assets_note = if include_assets { " (شاملة صور القوالب)" } else { "" };
     let caption = format!(
-        "{caption_prefix}\nالتاريخ: {date_tag}\nالحجم المضغوط: {} KB",
-        (gz_bytes.len() / 1024).max(1)
+        "{caption_prefix}{assets_note}\nالتاريخ: {date_tag}\nالحجم المضغوط: {} KB",
+        (archive_size / 1024).max(1)
     );
     let send_res = send_document(&cfg, &gz_tmp, &caption).await;
     let _ = tokio::fs::remove_file(&gz_tmp).await;
@@ -136,5 +152,92 @@ pub async fn send_compressed_backup(state: &AppState, caption_prefix: &str) -> R
         w.last_backup_at = now;
     }
 
-    Ok(format!("تم إرسال النسخة الاحتياطية المضغوطة ({} KB) بنجاح", (gz_bytes.len() / 1024).max(1)))
+    Ok(format!("تم إرسال النسخة الاحتياطية المضغوطة ({} KB) بنجاح", (archive_size / 1024).max(1)))
+}
+
+fn fmt_gb(bytes: i64) -> String {
+    let gb = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    if gb >= 1.0 {
+        format!("{gb:.2} GB")
+    } else {
+        let mb = bytes as f64 / (1024.0 * 1024.0);
+        format!("{mb:.1} MB")
+    }
+}
+
+pub async fn build_daily_report_text(state: &AppState, stat_date: &str) -> Result<String> {
+    let cfg = state.settings_snapshot();
+    let summary = state
+        .db
+        .get_daily_telegram_summary(stat_date.to_string(), cfg.default_currency.clone())
+        .await?;
+
+    let mut lines = Vec::new();
+    lines.push(format!("التقرير اليومي - القناص RADIUS ({})", summary.stat_date));
+    lines.push("-----------------------------".to_string());
+    lines.push(format!(
+        "1) مبيعات وتفعيلات اليوم: {} كرت | الإيراد: {:.2} {}",
+        summary.total_activations, summary.total_revenue, summary.currency
+    ));
+
+    lines.push(String::new());
+    lines.push("2) تفصيل التفعيلات حسب الباقة:".to_string());
+    if summary.profile_breakdown.is_empty() {
+        lines.push("   • لا توجد تفعيلات جديدة اليوم".to_string());
+    } else {
+        for p in &summary.profile_breakdown {
+            let free_tag = if p.free_cards_count > 0 {
+                format!(" (منها {} مجاني)", p.free_cards_count)
+            } else {
+                String::new()
+            };
+            lines.push(format!(
+                "   • {}: {} كرت{} — {:.2} {}",
+                p.profile_name, p.cards_count, free_tag, p.revenue, summary.currency
+            ));
+        }
+    }
+
+    lines.push(String::new());
+    lines.push(format!(
+        "3) ملخص استهلاك الأكسسات/القطاعات اليوم (إجمالي البيانات: {}):",
+        fmt_gb(summary.total_sector_bytes)
+    ));
+    if summary.top_sectors.is_empty() {
+        lines.push("   • لا يوجد استهلاك مسجّل للأكسسات اليوم".to_string());
+    } else {
+        for (idx, s) in summary.top_sectors.iter().enumerate() {
+            lines.push(format!(
+                "   {}. {}: {} ({} جلسة)",
+                idx + 1,
+                s.sector_name,
+                fmt_gb(s.total_bytes),
+                s.sessions_count
+            ));
+        }
+    }
+
+    Ok(lines.join("\n"))
+}
+
+pub async fn send_daily_report(state: &AppState) -> Result<String> {
+    let cfg = state.settings_snapshot();
+    ensure_configured(&cfg)?;
+    let now = chrono::Utc::now().timestamp();
+    let today = date_str_in_tz(now, &cfg.timezone);
+    let text = build_daily_report_text(state, &today).await?;
+    send_message(&cfg, &text).await?;
+
+    let _ = state
+        .db
+        .send_write(|reply| DbWriteCmd::UpdateSettings {
+            settings: vec![("telegram_last_daily_report_date".to_string(), today.clone())],
+            reply,
+        })
+        .await;
+    {
+        let mut w = state.settings.write().unwrap();
+        w.telegram_last_daily_report_date = today.clone();
+    }
+    Ok(text)
 }

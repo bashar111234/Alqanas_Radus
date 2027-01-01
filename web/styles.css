@@ -1880,3 +1880,122 @@ tbody tr.selected-row {
   font-size: 14px;
   margin-top: 2px;
 }
+
+/* ---- Commercial Polish Pack additions (Offline Dark Glass + Light + Mobile-first) ---- */
+.global-qsearch-wrap {
+  position: relative;
+  flex: 1;
+  max-width: 380px;
+  min-width: 190px;
+}
+.global-qsearch-input {
+  width: 100%;
+  height: 36px;
+  border-radius: 999px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-primary);
+}
+.global-qsearch-dropdown {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  background: var(--bg-surface-strong, var(--bg-surface));
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-glass);
+  max-height: 320px;
+  overflow-y: auto;
+}
+.global-qsearch-dropdown.open {
+  display: block;
+}
+.qsearch-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+.qsearch-item:last-child { border-bottom: 0; }
+.qsearch-item:hover { background: var(--accent-tint); }
+
+.auto-refresh-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.auto-refresh-pill.active {
+  border-color: rgba(34, 197, 94, 0.45);
+  color: var(--ok-text);
+}
+.ar-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--neutral-text);
+}
+.auto-refresh-pill.active .ar-dot {
+  background: #22C55E;
+  box-shadow: 0 0 8px #22C55E;
+}
+
+.badge-online-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.42);
+  color: #4ADE80;
+  font-size: 11px;
+  font-weight: 700;
+  margin-right: 4px;
+}
+[data-theme="light"] .badge-online-now {
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803D;
+}
+.online-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22C55E;
+}
+
+@media (max-width: 900px) {
+  .topbar {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+  .global-qsearch-wrap {
+    order: 3;
+    max-width: 100%;
+    flex-basis: 100%;
+  }
+  .auto-refresh-pill {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+}

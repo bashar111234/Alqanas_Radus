@@ -406,5 +406,5 @@
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 ${dim} ${dim}" shape-rendering="crispEdges"><rect width="${dim}" height="${dim}" fill="#ffffff"/><path d="${d}" fill="#000000"/></svg>`;
   }
 
-  root.QanasQR = { generateMatrix, toSvg };
+  root.QanasQR = { generateMatrix, toSvg, svg: toSvg };
 })(window);

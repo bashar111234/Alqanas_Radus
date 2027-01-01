@@ -587,15 +587,13 @@ async fn end_to_end_radius_protocols_and_scale() {
         .unwrap();
     assert_eq!(row_mac.status, VoucherStatus::ExpiredQuota.as_str());
 
-    // 6. Test HTTP /check endpoint + Login + /api/dashboard + /api/mikrotik-script
-    let (chk_status, chk_body, _) = http_req(
+    // 6. Test HTTP /check access control + Login + /api/dashboard + /api/mikrotik-script
+    let (chk_closed_st, _, _) = http_req(
         http_addr,
         "GET /api/public/check?username=K10G HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
     .await;
-    assert_eq!(chk_status, 200);
-    assert!(chk_body.contains("\"found\":true"));
-    assert!(chk_body.contains("K10G"));
+    assert_eq!(chk_closed_st, 403, "public_check should be blocked by default");
 
     let login_body = r#"{"username":"admin","password":"admin123"}"#;
     let login_req = format!(
@@ -613,6 +611,39 @@ async fn end_to_end_radius_protocols_and_scale() {
         .unwrap()
         .trim()
         .to_string();
+
+    // Logged-in admin CAN access /api/public/check even when public_check_enabled=false
+    let (chk_admin_st, chk_admin_body, _) = http_req(
+        http_addr,
+        &format!(
+            "GET /api/public/check?username=K10G HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie_val}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(chk_admin_st, 200);
+    assert!(chk_admin_body.contains("\"found\":true"));
+    assert!(chk_admin_body.contains("K10G"));
+
+    // Enable public_check_enabled=true and confirm public visitor gets 200
+    let en_body = r#"{"public_check_enabled":true}"#;
+    let (st_en, _, _) = http_req(
+        http_addr,
+        &format!(
+            "PUT /api/settings HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie_val}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            en_body.len(),
+            en_body
+        ),
+    )
+    .await;
+    assert_eq!(st_en, 200);
+    let (chk_status, chk_body, _) = http_req(
+        http_addr,
+        "GET /api/public/check?username=K10G HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(chk_status, 200);
+    assert!(chk_body.contains("\"found\":true"));
+    assert!(chk_body.contains("K10G"));
 
     let dash_req = format!(
         "GET /api/dashboard HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie_val}\r\nConnection: close\r\n\r\n"

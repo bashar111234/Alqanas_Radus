@@ -95,12 +95,15 @@ pub async fn handle_accounting_request(
                 let calling_station_id = pkt.get_string(ATTR_CALLING_STATION_ID);
                 let called_station_id = pkt.get_string(ATTR_CALLED_STATION_ID);
                 let nas_port_id = pkt.get_string(ATTR_NAS_PORT_ID);
-                let sector_id = state.resolve_sector_id(
-                    nas.id,
-                    called_station_id.as_deref(),
-                    nas_port_id.as_deref(),
-                    framed_ip.as_deref(),
-                );
+                let sector_id = state
+                    .resolve_or_discover_sector(
+                        nas.id,
+                        called_station_id.as_deref(),
+                        nas_port_id.as_deref(),
+                        framed_ip.as_deref(),
+                        now,
+                    )
+                    .await;
                 let dl_limit = v.effective_download_limit();
                 let ul_limit = v.effective_upload_limit();
                 let seen_ip = clean_ip_opt(&framed_ip);
@@ -167,6 +170,8 @@ pub async fn handle_accounting_request(
 
             let key = (sess_id.clone(), nas.id);
             let mut voucher_id_opt: Option<i64> = None;
+            let mut existing_missing_sector: Option<(Option<String>, Option<String>, Option<String>)> = None;
+            let mut existing_sector_id: Option<i64> = None;
 
             if let Some(mut entry) = state.active_sessions.get_mut(&key) {
                 let s = entry.value_mut();
@@ -175,7 +180,7 @@ pub async fn handle_accounting_request(
                 s.bytes_in = s.bytes_in.max(bytes_in);
                 s.bytes_out = s.bytes_out.max(bytes_out);
                 if framed_ip.is_some() {
-                    s.framed_ip = framed_ip;
+                    s.framed_ip = framed_ip.clone();
                 }
                 if eff_ip.is_none() {
                     eff_ip = s.framed_ip.clone();
@@ -188,6 +193,15 @@ pub async fn handle_accounting_request(
                 }
                 if eff_mac.is_none() {
                     eff_mac = s.calling_station_id.clone();
+                }
+                if s.sector_id.is_none() {
+                    let pkt_port = pkt.get_string(ATTR_NAS_PORT_ID).or_else(|| s.nas_port_id.clone());
+                    let pkt_called = pkt.get_string(ATTR_CALLED_STATION_ID).or_else(|| s.called_station_id.clone());
+                    if pkt_port.is_some() || pkt_called.is_some() {
+                        existing_missing_sector = Some((pkt_called, pkt_port, eff_ip.clone()));
+                    }
+                } else {
+                    existing_sector_id = s.sector_id;
                 }
                 voucher_id_opt = Some(s.voucher_id);
             } else if let Some(raw_user) = pkt.get_string(ATTR_USER_NAME) {
@@ -205,12 +219,15 @@ pub async fn handle_accounting_request(
                     let calling_station_id = pkt.get_string(ATTR_CALLING_STATION_ID);
                     let called_station_id = pkt.get_string(ATTR_CALLED_STATION_ID);
                     let nas_port_id = pkt.get_string(ATTR_NAS_PORT_ID);
-                    let sector_id = state.resolve_sector_id(
-                        nas.id,
-                        called_station_id.as_deref(),
-                        nas_port_id.as_deref(),
-                        framed_ip.as_deref(),
-                    );
+                    let sector_id = state
+                        .resolve_or_discover_sector(
+                            nas.id,
+                            called_station_id.as_deref(),
+                            nas_port_id.as_deref(),
+                            framed_ip.as_deref(),
+                            now,
+                        )
+                        .await;
                     voucher_id_opt = Some(v.id);
                     let dl_limit = v.effective_download_limit();
                     let ul_limit = v.effective_upload_limit();
@@ -254,6 +271,22 @@ pub async fn handle_accounting_request(
                 }
             }
 
+            if let Some(sid) = existing_sector_id {
+                state.touch_sector_seen(sid, now);
+            } else if let Some((cs, np, ip)) = existing_missing_sector {
+                if let Some(sid) = state
+                    .resolve_or_discover_sector(nas.id, cs.as_deref(), np.as_deref(), ip.as_deref(), now)
+                    .await
+                {
+                    if let Some(mut entry) = state.active_sessions.get_mut(&key) {
+                        entry.value_mut().sector_id = Some(sid);
+                        if entry.value().nas_port_id.is_none() {
+                            entry.value_mut().nas_port_id = np;
+                        }
+                    }
+                }
+            }
+
             if let Some(vid) = voucher_id_opt {
                 state.db.update_voucher_last_seen(
                     vid,
@@ -293,21 +326,37 @@ pub async fn handle_accounting_request(
                 .unwrap_or_else(|| "User-Request".to_string());
 
             let removed_opt = state.remove_active_session(&sess_id, nas.id);
-            let stop_cmd_opt = if let Some(s) = removed_opt {
+            let mut stop_cmd_opt = if let Some(s) = removed_opt {
+                let pkt_called = pkt.get_string(ATTR_CALLED_STATION_ID).or(s.called_station_id);
+                let pkt_port = pkt.get_string(ATTR_NAS_PORT_ID).or(s.nas_port_id);
+                let eff_ip = pkt
+                    .get_ipv4(ATTR_FRAMED_IP_ADDRESS)
+                    .map(|ip| ip.to_string())
+                    .or(s.framed_ip);
+                let resolved_sec = if s.sector_id.is_some() {
+                    s.sector_id
+                } else {
+                    state
+                        .resolve_or_discover_sector(
+                            nas.id,
+                            pkt_called.as_deref(),
+                            pkt_port.as_deref(),
+                            eff_ip.as_deref(),
+                            now,
+                        )
+                        .await
+                };
                 Some(StopSessionCmd {
                     acct_session_id: sess_id.clone(),
                     nas_id: nas.id,
                     nas_ip: nas.ip_address.clone(),
                     username: s.username,
                     voucher_id: s.voucher_id,
-                    sector_id: s.sector_id,
-                    framed_ip: pkt
-                        .get_ipv4(ATTR_FRAMED_IP_ADDRESS)
-                        .map(|ip| ip.to_string())
-                        .or(s.framed_ip),
+                    sector_id: resolved_sec,
+                    framed_ip: eff_ip,
                     calling_station_id: pkt.get_string(ATTR_CALLING_STATION_ID).or(s.calling_station_id),
-                    called_station_id: pkt.get_string(ATTR_CALLED_STATION_ID).or(s.called_station_id),
-                    nas_port_id: pkt.get_string(ATTR_NAS_PORT_ID).or(s.nas_port_id),
+                    called_station_id: pkt_called,
+                    nas_port_id: pkt_port,
                     started_at: s.started_at,
                     stopped_at: now,
                     duration_sec: pkt_time.max(s.session_time_sec),
@@ -331,12 +380,15 @@ pub async fn handle_accounting_request(
                     let framed_ip = pkt.get_ipv4(ATTR_FRAMED_IP_ADDRESS).map(|ip| ip.to_string());
                     let called_station_id = pkt.get_string(ATTR_CALLED_STATION_ID);
                     let nas_port_id = pkt.get_string(ATTR_NAS_PORT_ID);
-                    let sector_id = state.resolve_sector_id(
-                        nas.id,
-                        called_station_id.as_deref(),
-                        nas_port_id.as_deref(),
-                        framed_ip.as_deref(),
-                    );
+                    let sector_id = state
+                        .resolve_or_discover_sector(
+                            nas.id,
+                            called_station_id.as_deref(),
+                            nas_port_id.as_deref(),
+                            framed_ip.as_deref(),
+                            now,
+                        )
+                        .await;
                     Some(StopSessionCmd {
                         acct_session_id: sess_id.clone(),
                         nas_id: nas.id,
@@ -362,6 +414,13 @@ pub async fn handle_accounting_request(
             } else {
                 None
             };
+
+            if let Some(ref cmd) = stop_cmd_opt {
+                if let Some(sid) = cmd.sector_id {
+                    state.touch_sector_seen(sid, now);
+                }
+            }
+            let _ = &mut stop_cmd_opt;
 
             if let Some(cmd) = stop_cmd_opt {
                 if let Err(e) = state

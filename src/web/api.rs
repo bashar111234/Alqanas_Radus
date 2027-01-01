@@ -188,11 +188,19 @@ pub async fn logout() -> Response {
     resp
 }
 
+pub fn has_valid_admin_session(state: &AppState, headers: &HeaderMap) -> bool {
+    let now = chrono::Utc::now().timestamp();
+    extract_cookie(headers, SESSION_COOKIE)
+        .and_then(|tok| security::verify_session_token(&state.session_secret, &tok, now))
+        .is_some()
+}
+
 pub async fn me(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Json<serde_json::Value> {
     let now = chrono::Utc::now().timestamp();
+    let cfg = state.settings_snapshot();
     if let Some(tok) = extract_cookie(&headers, SESSION_COOKIE) {
         if let Some(claims) = security::verify_session_token(&state.session_secret, &tok, now) {
             return Json(serde_json::json!({
@@ -200,11 +208,15 @@ pub async fn me(
                 "admin_id": claims.admin_id,
                 "username": claims.username,
                 "role": claims.role,
-                "reseller_id": claims.reseller_id
+                "reseller_id": claims.reseller_id,
+                "public_check_enabled": cfg.public_check_enabled
             }));
         }
     }
-    Json(serde_json::json!({ "authenticated": false }))
+    Json(serde_json::json!({
+        "authenticated": false,
+        "public_check_enabled": cfg.public_check_enabled
+    }))
 }
 
 // ---- Public /check API ----
@@ -216,9 +228,13 @@ pub struct PublicCheckQuery {
 
 pub async fn public_check(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Query(q): Query<PublicCheckQuery>,
 ) -> Result<Json<PublicCheckResponse>, ApiError> {
     let cfg = state.settings_snapshot();
+    if !cfg.public_check_enabled && !has_valid_admin_session(&state, &headers) {
+        return Err(ApiError::forbidden("صفحة الاستعلام العامة مغلقة من قبل الإدارة"));
+    }
     let raw = q.username;
     let uname = if cfg.trim_username {
         raw.trim().to_string()
@@ -721,6 +737,55 @@ pub async fn create_sector(
     Ok(Json(created))
 }
 
+#[derive(Deserialize)]
+pub struct UpdateSectorReq {
+    pub name: String,
+    pub notes: Option<String>,
+}
+
+pub async fn update_sector(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<UpdateSectorReq>,
+) -> Result<Json<crate::models::Sector>, ApiError> {
+    require_roles(&admin, &["admin"])?;
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("اسم الأكسس / القطاع مطلوب"));
+    }
+    let notes = req
+        .notes
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let updated = state
+        .db
+        .send_write(|reply| DbWriteCmd::UpdateSectorNameNotes {
+            id,
+            name,
+            notes,
+            reply,
+        })
+        .await?
+        .ok_or_else(|| ApiError::not_found("القطاع / الأكسس غير موجود"))?;
+
+    let all = state.db.list_sectors().await?;
+    *state.sectors.write().unwrap() = all;
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "update_sector",
+            Some(&updated.match_value),
+            Some(serde_json::json!({ "name": updated.name }).to_string()),
+        )
+        .await;
+    Ok(Json(updated))
+}
+
 pub async fn delete_sector(
     admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
@@ -990,6 +1055,141 @@ pub async fn create_batch(
 }
 
 #[derive(Deserialize)]
+pub struct InstantVouchersReq {
+    pub profile_id: i64,
+    pub quantity: Option<usize>,
+    pub reseller_id: Option<i64>,
+    pub prefix: Option<String>,
+    pub note: Option<String>,
+    pub template_id: Option<i64>,
+    pub username_len: Option<usize>,
+    pub charset: Option<String>,
+    pub password_mode: Option<String>,
+}
+
+pub async fn create_instant_vouchers(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<InstantVouchersReq>,
+) -> Result<Json<crate::models::BatchPrintResponse>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let scope = reseller_scope(&admin)?;
+    let qty = req.quantity.unwrap_or(1);
+    if qty == 0 || qty > 50 {
+        return Err(ApiError::bad_request("عدد الكروت الفورية يجب أن يكون بين 1 و 50"));
+    }
+    let profile = state
+        .profiles_by_id
+        .get(&req.profile_id)
+        .map(|r| r.value().clone())
+        .ok_or_else(|| ApiError::not_found("الباقة المحددة غير موجودة"))?;
+
+    let now = chrono::Utc::now().timestamp();
+    let cfg = state.settings_snapshot();
+    let prefix = req
+        .prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let note = req
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| Some("إصدار فوري".to_string()));
+    let uname_len = req.username_len.unwrap_or(8).clamp(4, 24);
+    let charset = CodeCharset::from_str(req.charset.as_deref().unwrap_or("upper"));
+    let pw_mode = req.password_mode.as_deref().unwrap_or("none");
+
+    let date_tag = date_str_in_tz(now, &cfg.timezone).replace('-', "");
+    let suf = security::generate_code(4, CodeCharset::UpperAlnum);
+    let batch_code = format!("INST-{date_tag}-{suf}");
+
+    let fixed_expires_at = if profile.validity_mode == "created" && profile.validity_sec > 0 {
+        Some(now + profile.validity_sec)
+    } else {
+        None
+    };
+
+    let mut seen = state.db.load_taken_voucher_codes().await?;
+    let mut vouchers = Vec::with_capacity(qty);
+    for _ in 0..qty {
+        let mut created = None;
+        for _ in 0..20_000 {
+            let core = security::generate_code(uname_len, charset);
+            let username = format!("{}{core}", prefix.as_deref().unwrap_or(""));
+            let username_norm = username.to_lowercase();
+            if !seen.insert(username_norm.clone()) {
+                continue;
+            }
+            let password = match pw_mode {
+                "same" => Some(username.clone()),
+                "random" => Some(security::generate_code(6, charset)),
+                _ => None,
+            };
+            created = Some(NewVoucherInsert {
+                username,
+                username_norm,
+                password,
+                expires_at: fixed_expires_at,
+                is_free_promo: false,
+                promo_code: None,
+                note: note.clone(),
+            });
+            break;
+        }
+        vouchers.push(created.ok_or_else(|| {
+            ApiError::bad_request("تم استنفاد مساحة أرقام الكروت المتاحة دون تكرار")
+        })?);
+    }
+
+    let unit_price = if profile.accounting_price > 0.0 {
+        profile.accounting_price
+    } else {
+        profile.price
+    };
+    let effective_tpl = req
+        .template_id
+        .filter(|&v| v > 0)
+        .or(profile.default_template_id);
+    let eff_reseller = scope.or_else(|| req.reseller_id.filter(|&v| v > 0));
+    let profile_id = profile.id;
+    let res = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateBatchAndVouchers {
+            batch_code: batch_code.clone(),
+            profile_id,
+            reseller_id: eff_reseller,
+            prefix,
+            suffix: None,
+            note,
+            promo_id: None,
+            append_batch_id: None,
+            unit_price,
+            template_id: effective_tpl,
+            printed_by: Some(admin.0.admin_id),
+            vouchers,
+            now,
+            reply,
+        })
+        .await?;
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "create_instant_vouchers",
+            Some(&res.batch_code),
+            Some(serde_json::json!({ "quantity": qty, "profile_id": profile_id }).to_string()),
+        )
+        .await;
+
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
 pub struct FreezeReq {
     pub is_frozen: bool,
 }
@@ -1153,8 +1353,40 @@ pub async fn list_vouchers(
         limit: q.limit.unwrap_or(100),
         offset: q.offset.unwrap_or(0),
     };
-    let (items, total) = state.db.list_vouchers_filtered(filter).await?;
+    let (mut items, total) = state.db.list_vouchers_filtered(filter).await?;
+    for it in &mut items {
+        it.is_online = state.voucher_sessions.contains_key(&it.id);
+    }
     Ok(Json(serde_json::json!({ "items": items, "total": total })))
+}
+
+#[derive(Deserialize)]
+pub struct QuickSearchQuery {
+    pub q: String,
+    pub limit: Option<i64>,
+}
+
+pub async fn quick_search_vouchers(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<QuickSearchQuery>,
+) -> Result<Json<Vec<crate::models::VoucherListItem>>, ApiError> {
+    let scope = reseller_scope(&admin)?;
+    let trimmed = q.q.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let mut items = state
+        .db
+        .quick_search_vouchers(trimmed, q.limit.unwrap_or(12))
+        .await?;
+    if let Some(rid) = scope {
+        items.retain(|v| v.reseller_id == Some(rid));
+    }
+    for it in &mut items {
+        it.is_online = state.voucher_sessions.contains_key(&it.id);
+    }
+    Ok(Json(items))
 }
 
 pub async fn get_voucher_details(
@@ -1162,11 +1394,12 @@ pub async fn get_voucher_details(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<crate::models::VoucherDetailResponse>, ApiError> {
-    let detail = state
+    let mut detail = state
         .db
         .get_voucher_details(id)
         .await?
         .ok_or_else(|| ApiError::not_found("الكرت غير موجود"))?;
+    detail.voucher.is_online = state.voucher_sessions.contains_key(&detail.voucher.id);
     Ok(Json(detail))
 }
 
@@ -1373,6 +1606,92 @@ pub async fn list_active_sessions(
 }
 
 #[derive(Deserialize)]
+pub struct CleanupStaleReq {
+    pub older_than_minutes: Option<i64>,
+    pub nas_ip: Option<String>,
+    pub force_all: Option<bool>,
+}
+
+pub async fn cleanup_stale_sessions_api(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CleanupStaleReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let now = chrono::Utc::now().timestamp();
+    let cfg = state.settings_snapshot();
+    let force_all = req.force_all.unwrap_or(false);
+    let threshold_sec = req
+        .older_than_minutes
+        .unwrap_or(cfg.stale_session_minutes)
+        .max(1)
+        * 60;
+    let nas_filter = req
+        .nas_ip
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let target_keys: Vec<(String, i64)> = state
+        .active_sessions
+        .iter()
+        .filter(|e| {
+            let s = e.value();
+            if let Some(ref nf) = nas_filter {
+                if s.nas_ip != *nf {
+                    return false;
+                }
+            }
+            force_all || now - s.last_interim_at >= threshold_sec
+        })
+        .map(|e| e.key().clone())
+        .collect();
+
+    if target_keys.is_empty() {
+        return Ok(Json(serde_json::json!({ "ok": true, "cleaned": 0 })));
+    }
+
+    let mut to_close = Vec::with_capacity(target_keys.len());
+    for (sid, nid) in target_keys {
+        if let Some(s) = state.remove_active_session(&sid, nid) {
+            state.recently_stopped.insert((sid, nid), now);
+            to_close.push(s);
+        }
+    }
+
+    let stat_date = date_str_in_tz(now, &cfg.timezone);
+    let cleaned = state
+        .db
+        .send_write(move |reply| DbWriteCmd::CleanupCustomStaleSessions {
+            sessions: to_close,
+            now,
+            stat_date,
+            reply,
+        })
+        .await?;
+
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "cleanup_stale_sessions",
+            None,
+            Some(
+                serde_json::json!({
+                    "cleaned": cleaned,
+                    "force_all": force_all,
+                    "nas_ip": nas_filter
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({ "ok": true, "cleaned": cleaned })))
+}
+
+#[derive(Deserialize)]
 pub struct DisconnectSessionReq {
     pub acct_session_id: String,
     pub nas_id: i64,
@@ -1544,6 +1863,14 @@ pub async fn update_settings(
         "telegram_api_base",
         "mass_outage_min_sessions",
         "acct_interim_interval",
+        "auto_maintenance_enabled",
+        "auto_maintenance_hour",
+        "auto_purge_expired_days",
+        "auto_purge_logs_days",
+        "public_check_enabled",
+        "telegram_daily_report_enabled",
+        "telegram_daily_report_time",
+        "telegram_backup_include_assets",
     ];
 
     let mut pairs = Vec::new();
@@ -3276,14 +3603,26 @@ pub async fn run_vacuum(
     Ok(Json(serde_json::json!({ "ok": true, "status": st })))
 }
 
+#[derive(Deserialize, Default)]
+pub struct BackupQuery {
+    pub include_assets: Option<String>,
+}
+
 pub async fn download_backup(
     admin: AuthAdmin,
     State(state): State<Arc<AppState>>,
+    Query(q): Query<BackupQuery>,
 ) -> Result<Response, ApiError> {
     require_roles(&admin, &["admin"])?;
     let now = chrono::Utc::now().timestamp();
     let cfg = state.settings_snapshot();
     let date_tag = date_str_in_tz(now, &cfg.timezone).replace('-', "");
+    let include_assets = q
+        .include_assets
+        .as_deref()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+
     let tmp_path = state
         .config
         .data_dir
@@ -3300,29 +3639,232 @@ pub async fn download_backup(
         .await
         .map_err(|e| ApiError::internal(format!("تعذر إنشاء النسخة الاحتياطية: {e}")))?;
 
-    let bytes = tokio::fs::read(&tmp_path)
+    let (bytes, ctype, filename): (Vec<u8>, &'static str, String) = if include_assets {
+        let tar_tmp = state
+            .config
+            .data_dir
+            .join(format!(".tmp_backup_{now}_{}.tar.gz", rand::random::<u32>()));
+        let assets_dir = state.config.data_dir.join("template_assets");
+        let src_db = tmp_path.clone();
+        let out_tar = tar_tmp.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::backup::build_tar_gz_backup(&src_db, &assets_dir, true, &out_tar)
+        })
         .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    let _ = tokio::fs::remove_file(&tmp_path).await;
+        .map_err(|e| ApiError::internal(format!("فشل بناء أرشيف النسخة: {e}")))?
+        .map_err(|e| ApiError::internal(format!("فشل إنشاء الأرشيف المضغوط: {e}")))?;
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        let data = tokio::fs::read(&tar_tmp)
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let _ = tokio::fs::remove_file(&tar_tmp).await;
+        (
+            data,
+            "application/gzip",
+            format!("qanas-radius-backup-{date_tag}.tar.gz"),
+        )
+    } else {
+        let data = tokio::fs::read(&tmp_path)
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        (
+            data,
+            "application/octet-stream",
+            format!("qanas-radius-backup-{date_tag}.db"),
+        )
+    };
 
     {
         let mut w = state.settings.write().unwrap();
         w.last_backup_at = now;
     }
-    state.db.audit(Some(admin.0.admin_id), "download_backup", None, None).await;
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "download_backup",
+            Some(&filename),
+            Some(serde_json::json!({ "include_assets": include_assets }).to_string()),
+        )
+        .await;
 
     let mut resp = (StatusCode::OK, bytes).into_response();
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
-        HeaderValue::from_static("application/octet-stream"),
+        HeaderValue::from_static(ctype),
     );
-    if let Ok(disp) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"qanas-radius-backup-{date_tag}.db\""
-    )) {
+    if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
         resp.headers_mut()
             .insert(axum::http::header::CONTENT_DISPOSITION, disp);
     }
     Ok(resp)
+}
+
+pub async fn run_system_maintenance(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<crate::models::MaintenanceRunReport>, ApiError> {
+    require_roles(&admin, &["admin"])?;
+    let now = chrono::Utc::now().timestamp();
+    let cfg = state.settings_snapshot();
+    let tz_name = cfg.timezone.clone();
+    let exp_days = cfg.auto_purge_expired_days;
+    let logs_days = cfg.auto_purge_logs_days;
+    let report = state
+        .db
+        .send_write(|reply| DbWriteCmd::RunMaintenance {
+            tz_name,
+            purge_expired_days: exp_days,
+            purge_logs_days: logs_days,
+            now,
+            reply,
+        })
+        .await?;
+    {
+        let mut w = state.settings.write().unwrap();
+        w.last_cleanup_at = report.ran_at;
+    }
+    state
+        .db
+        .audit(
+            Some(admin.0.admin_id),
+            "run_system_maintenance",
+            None,
+            Some(serde_json::to_string(&report).unwrap_or_default()),
+        )
+        .await;
+    Ok(Json(report))
+}
+
+pub async fn list_security_bans(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<crate::models::BruteForceBanItem>>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let now = chrono::Utc::now().timestamp();
+    Ok(Json(state.list_brute_force_bans(now)))
+}
+
+pub async fn unban_security_mac(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(mac): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let removed = state.unban_brute_force_mac(&mac);
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "unban_security_mac", Some(&mac), None)
+        .await;
+    Ok(Json(serde_json::json!({ "ok": true, "removed": removed })))
+}
+
+pub async fn restore_backup(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin"])?;
+    if body.is_empty() {
+        return Err(ApiError::bad_request("لم يتم استلام أي ملف للاستعادة"));
+    }
+    let ct = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let raw_bytes = if ct.to_ascii_lowercase().contains("multipart/form-data") {
+        let parsed = parse_multipart_payload(ct, &body)
+            .ok_or_else(|| ApiError::bad_request("صيغة رفع multipart غير صالحة"))?;
+        parsed
+            .file_bytes
+            .ok_or_else(|| ApiError::bad_request("لم يتم العثور على ملف النسخة الاحتياطية في الطلب"))?
+    } else {
+        body.to_vec()
+    };
+
+    let now = chrono::Utc::now().timestamp();
+    let stage_dir = std::env::temp_dir().join(format!(
+        "qanas_restore_stage_{now}_{}",
+        rand::random::<u32>()
+    ));
+    let stage_clone = stage_dir.clone();
+    let extracted = tokio::task::spawn_blocking(move || {
+        crate::backup::extract_and_validate_backup(&raw_bytes, &stage_clone)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("فشل معالجة النسخة: {e}")))?
+    .map_err(|e| {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        ApiError::bad_request(e.to_string())
+    })?;
+
+    let safety_filename = format!("pre_restore_{now}.db");
+    let safety_path = state.config.data_dir.join("backups").join(&safety_filename);
+    let assets_dir = state.config.data_dir.join("template_assets");
+
+    let boot_res = state
+        .db
+        .hot_restore_database(
+            extracted.staged_db_path,
+            extracted.staged_assets_dir,
+            assets_dir,
+            safety_path,
+        )
+        .await;
+    let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+    let boot = boot_res.map_err(|e| ApiError::internal(format!("فشلت عملية الاستعادة: {e}")))?;
+
+    // Refresh ALL RAM caches atomically from restored BootData
+    state.nas_by_ip.clear();
+    state.nas_by_id.clear();
+    for nas in boot.nas_clients {
+        state.nas_by_ip.insert(nas.ip_address.clone(), nas.clone());
+        state.nas_by_id.insert(nas.id, nas);
+    }
+    state.profiles_by_id.clear();
+    for prof in boot.profiles {
+        state.profiles_by_id.insert(prof.id, prof);
+    }
+    *state.sectors.write().unwrap() = boot.sectors;
+    *state.settings.write().unwrap() = boot.settings;
+    state.active_sessions.clear();
+    state.voucher_sessions.clear();
+    for sess in boot.active_sessions {
+        state.upsert_active_session(sess);
+    }
+    state.brute_force.clear();
+    state.sector_last_touch.clear();
+
+    let cfg = state.settings_snapshot();
+    let today = date_str_in_tz(now, &cfg.timezone);
+    let counts = state.db.get_dashboard_counts(today).await.ok();
+    state
+        .db
+        .audit(
+            None,
+            "restore_backup",
+            Some(&safety_filename),
+            Some(
+                serde_json::json!({
+                    "format": extracted.format,
+                    "assets_count": extracted.assets_count,
+                    "by_username": admin.0.username
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "format": extracted.format,
+        "assets_count": extracted.assets_count,
+        "safety_backup": format!("data/backups/{safety_filename}"),
+        "total_vouchers": counts.as_ref().map(|c| c.total_vouchers).unwrap_or(0),
+        "message": "تمت استعادة النسخة الاحتياطية بنجاح وتحديث الذاكرة فوراً"
+    })))
 }
 
 // ---- Stage 3: POS Inventory & Settlement, Finance Ledger, 6 Reports, Analytics, RBAC Users, Audit Logs & Telegram ----
@@ -3870,6 +4412,25 @@ pub async fn telegram_send_backup_now(
     Ok(Json(serde_json::json!({ "ok": true, "message": msg })))
 }
 
+pub async fn telegram_send_daily_report_now(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let text = crate::finance::telegram::send_daily_report(&state)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    state
+        .db
+        .audit(Some(admin.0.admin_id), "telegram_daily_report", None, None)
+        .await;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "تم إرسال التقرير اليومي إلى Telegram بنجاح",
+        "report_text": text
+    })))
+}
+
 // ---- Stage 3.5: UM v6 sqldb Importer, RouterOS API, Bi-Directional Export, Hotspot Local & Session History ----
 
 struct ParsedMultipart {
@@ -3952,8 +4513,16 @@ fn parse_multipart_payload(content_type: &str, body: &[u8]) -> Option<ParsedMult
             }
         }
 
-        if has_filename || name == "file" || payload.starts_with(b"SQLite format 3\0") {
-            if file_bytes.is_none() || payload.starts_with(b"SQLite format 3\0") {
+        if has_filename
+            || name == "file"
+            || name == "backup"
+            || payload.starts_with(b"SQLite format 3\0")
+            || (payload.len() >= 2 && payload[0] == 0x1f && payload[1] == 0x8b)
+        {
+            if file_bytes.is_none()
+                || payload.starts_with(b"SQLite format 3\0")
+                || (payload.len() >= 2 && payload[0] == 0x1f && payload[1] == 0x8b)
+            {
                 file_bytes = Some(payload.to_vec());
             }
         } else if !name.is_empty() {

@@ -1,6 +1,8 @@
 use crate::config::AppConfig;
-use crate::db::{BootData, DbHandle};
-use crate::models::{ActiveSession, AuthLogFlushItem, NasClient, Profile, Sector, SystemSettings};
+use crate::db::{BootData, DbHandle, DbWriteCmd};
+use crate::models::{
+    ActiveSession, AuthLogFlushItem, BruteForceBanItem, NasClient, Profile, Sector, SystemSettings,
+};
 use dashmap::DashMap;
 use ipnet::IpNet;
 use std::net::IpAddr;
@@ -61,6 +63,12 @@ pub struct AppState {
 
     /// Previous active-session counts per NAS router for mass-outage transition detection.
     pub prev_nas_sessions: DashMap<i64, usize>,
+
+    /// Throttled last_seen_at write tracker for auto-discovered / active sectors.
+    pub sector_last_touch: DashMap<i64, i64>,
+
+    /// Serializes auto-discovery inserts for unknown NAS-Port-Id sectors.
+    sector_discover_lock: Mutex<()>,
 }
 
 impl AppState {
@@ -81,6 +89,8 @@ impl AppState {
             auth_log_dedup: DashMap::new(),
             recently_stopped: DashMap::new(),
             prev_nas_sessions: DashMap::new(),
+            sector_last_touch: DashMap::new(),
+            sector_discover_lock: Mutex::new(()),
         });
 
         for nas in boot.nas_clients {
@@ -224,6 +234,44 @@ impl AppState {
         self.brute_force.remove(key);
     }
 
+    pub fn list_brute_force_bans(&self, now: i64) -> Vec<BruteForceBanItem> {
+        let mut items: Vec<BruteForceBanItem> = self
+            .brute_force
+            .iter()
+            .filter(|e| e.value().blocked_until > now)
+            .map(|e| BruteForceBanItem {
+                mac_key: e.key().clone(),
+                calling_station_id: e.key().clone(),
+                attempts: e.value().failures,
+                blocked_until: e.value().blocked_until,
+                remaining_sec: (e.value().blocked_until - now).max(0),
+            })
+            .collect();
+        items.sort_by(|a, b| b.remaining_sec.cmp(&a.remaining_sec));
+        items
+    }
+
+    pub fn unban_brute_force_mac(&self, mac: &str) -> bool {
+        let trimmed = mac.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let norm = trimmed.to_ascii_uppercase();
+        if self.brute_force.remove(&norm).is_some() || self.brute_force.remove(trimmed).is_some() {
+            return true;
+        }
+        let matched: Option<String> = self
+            .brute_force
+            .iter()
+            .find(|e| e.key().eq_ignore_ascii_case(trimmed))
+            .map(|e| e.key().clone());
+        if let Some(k) = matched {
+            self.brute_force.remove(&k).is_some()
+        } else {
+            false
+        }
+    }
+
     /// Record auth result in 60s dedup buffer to prevent auth_logs bloat on NAS retries.
     pub fn record_auth_log(
         &self,
@@ -302,9 +350,9 @@ impl AppState {
                         }
                     }
                 }
-                "nas_port" => {
+                "nas_port" | "nas_port_id" => {
                     if let Some(np) = nas_port_id {
-                        if np.eq_ignore_ascii_case(sec.match_value.trim()) {
+                        if np.trim().eq_ignore_ascii_case(sec.match_value.trim()) {
                             return Some(sec.id);
                         }
                     }
@@ -322,11 +370,70 @@ impl AppState {
         None
     }
 
+    pub fn touch_sector_seen(&self, sector_id: i64, now: i64) {
+        let should_write = self
+            .sector_last_touch
+            .get(&sector_id)
+            .map(|ts| now - *ts >= 60)
+            .unwrap_or(true);
+        if should_write {
+            self.sector_last_touch.insert(sector_id, now);
+            self.db.touch_sector_last_seen(sector_id, now);
+        }
+    }
+
+    pub async fn resolve_or_discover_sector(
+        &self,
+        nas_id: i64,
+        called_station: Option<&str>,
+        nas_port_id: Option<&str>,
+        framed_ip: Option<&str>,
+        now: i64,
+    ) -> Option<i64> {
+        if !self.settings_snapshot().sector_tracking_enabled {
+            return None;
+        }
+        if let Some(sid) = self.resolve_sector_id(nas_id, called_station, nas_port_id, framed_ip) {
+            self.touch_sector_seen(sid, now);
+            return Some(sid);
+        }
+        let port_val = nas_port_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 120)?;
+
+        let _guard = self.sector_discover_lock.lock().await;
+        // Double-check after lock acquisition to avoid duplicate writes
+        if let Some(sid) = self.resolve_sector_id(nas_id, called_station, nas_port_id, framed_ip) {
+            self.touch_sector_seen(sid, now);
+            return Some(sid);
+        }
+
+        let port_str = port_val.to_string();
+        match self
+            .db
+            .send_write(|reply| DbWriteCmd::EnsureAutoSector {
+                match_value: port_str,
+                now,
+                reply,
+            })
+            .await
+        {
+            Ok((sid, refreshed_sectors)) => {
+                *self.sectors.write().unwrap() = refreshed_sectors;
+                self.sector_last_touch.insert(sid, now);
+                Some(sid)
+            }
+            Err(_) => None,
+        }
+    }
+
     /// Periodic RAM housekeeping for unheld locks, expired brute-force windows, and stopped cache.
     pub fn housekeep(&self, now: i64) {
+        let win = self.settings_snapshot().brute_force_window_sec.max(600);
         self.user_locks.retain(|_, v| Arc::strong_count(v) > 1);
         self.brute_force
-            .retain(|_, v| v.blocked_until > now || now - v.window_start <= 600);
+            .retain(|_, v| v.blocked_until > now || now - v.window_start <= win);
         self.recently_stopped.retain(|_, ts| now - *ts <= 900);
+        self.sector_last_touch.retain(|_, ts| now - *ts <= 3600);
     }
 }

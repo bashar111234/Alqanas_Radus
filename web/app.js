@@ -44,6 +44,9 @@ const state = {
   shPage: 1,
   shTotal: 0,
   hsLastBatch: null,
+  lastInstantBatch: null,
+  autoRefreshEnabled: true,
+  publicCheckEnabled: false,
 };
 
 const VIEW_TITLES = {
@@ -163,17 +166,18 @@ function fmtTime(ts) {
   return new Date(ts * 1000).toLocaleString(locale);
 }
 
-function statusBadge(st) {
+function statusBadge(st, isOnline = false) {
   const map = {
     unused: ['badge-unused', 'جديد'],
-    active: ['badge-active', 'نشط'],
+    active: ['badge-active', 'مُفعّل'],
     disabled: ['badge-disabled', 'موقوف'],
     expired_validity: ['badge-expired', 'منتهي الصلاحية'],
     expired_uptime: ['badge-expired', 'منتهي الوقت'],
     expired_quota: ['badge-expired', 'منتهي الكوتا'],
   };
   const [cls, label] = map[st] || ['badge-disabled', st];
-  return `<span class="badge ${cls}">${esc(label)}</span>`;
+  const onHtml = isOnline ? ' <span class="badge-online-now"><span class="online-dot"></span>متصل الآن</span>' : '';
+  return `<span class="badge ${cls}">${esc(label)}</span>${onHtml}`;
 }
 
 function reasonArabic(code) {
@@ -225,6 +229,8 @@ async function api(url, opts = {}) {
 function showLogin() {
   document.getElementById('app-shell').style.display = 'none';
   document.getElementById('login-view').style.display = 'grid';
+  const chkLink = document.getElementById('login-check-link');
+  if (chkLink) chkLink.style.display = state.publicCheckEnabled ? 'inline' : 'none';
 }
 
 const ROLE_AR = {
@@ -262,6 +268,7 @@ function showApp(user) {
 async function boot() {
   try {
     const me = await api('/api/auth/me');
+    state.publicCheckEnabled = !!me.public_check_enabled;
     if (me.authenticated) {
       showApp(me);
       await loadAllCore();
@@ -342,6 +349,7 @@ async function loadAllCore() {
   try {
     const s = await api('/api/settings');
     state.settings = s;
+    state.publicCheckEnabled = !!s.public_check_enabled;
     applyTheme(s.ui_theme || 'dark');
   } catch {}
   const role = state.me?.role || 'owner';
@@ -366,7 +374,7 @@ async function refreshCurrentView() {
       case 'profiles': await Promise.all([loadNas(), loadTemplates(), loadProfiles()]); break;
       case 'pos': await loadPosView(); break;
       case 'nas': await Promise.all([loadNas(), loadSectors()]); break;
-      case 'logs': await loadAuthLogs(); break;
+      case 'logs': await Promise.all([loadSecurityBans(), loadAuthLogs()]); break;
       case 'mikrotik': await loadNas(); await generateMikrotikScript(); break;
       case 'settings': await Promise.all([loadSettings(), loadMaintenanceStatus('maint-status-box')]); break;
       case 'users': await loadUsersAndAudit(); break;
@@ -1620,7 +1628,7 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
   const usePlaceholders = !!opts.placeholders;
   const globalShowUnit = cfg.show_unit !== false;
   const curr = cfg.unit_currency || 'RY';
-  const qrImg = window.QanasQR ? QanasQR.svg(makeQrUrl(cfg, card), 64) : '';
+  const qrImg = window.QanasQR ? QanasQR.toSvg(makeQrUrl(cfg, card), 64) : '';
   const mmToCss = (mm) => scalePxPerMm > 0 ? `${(mm * scalePxPerMm).toFixed(1)}px` : `${mm}mm`;
 
   if (normType === 'thermal_80' || normType === 'thermal_58') {
@@ -1729,7 +1737,7 @@ function renderCardHtml(card, tplType, cfg, tplAssets, interactiveDrag = false, 
       const qW = Number(f.w_mm || 13);
       const qH = Number(f.h_mm || 13);
       innerHtml += `<div ${dataAttr} class="${dragCls}" style="left:${f.x}%;top:${f.y}%;width:${mmToCss(qW)};height:${mmToCss(qH)};background:#fff;padding:1.5px;border-radius:2px;">
-        ${window.QanasQR ? QanasQR.svg(makeQrUrl(cfg, card), 90).replace('<svg ', `<svg style="width:100%;height:100%;" `) : ''}
+        ${window.QanasQR ? QanasQR.toSvg(makeQrUrl(cfg, card), 90).replace('<svg ', `<svg style="width:100%;height:100%;" `) : ''}
       </div>`;
       continue;
     }
@@ -2658,7 +2666,7 @@ async function loadVouchers() {
     return `
       <tr data-vid="${v.id}" class="${checked ? 'selected-row' : ''}">
         <td data-label="تحديد"><input type="checkbox" class="v-row-chk" data-vid="${v.id}" ${checked}></td>
-        <td data-label="الحالة">${statusBadge(v.status)}${v.is_free_promo ? ' <span class="badge badge-warn">مجاني</span>' : ''}</td>
+        <td data-label="الحالة">${statusBadge(v.status, !!v.is_online)}${v.is_free_promo ? ' <span class="badge badge-warn">مجاني</span>' : ''}</td>
         <td data-label="الاسم" class="mono"><strong>${esc(v.username)}</strong></td>
         <td data-label="الباقة">${esc(v.profile_name)}</td>
         <td data-label="التسلسل" class="mono">#${fmtNum(v.serial_no)}</td>
@@ -2806,7 +2814,7 @@ async function openVoucherDetails(id) {
 
     document.getElementById('vd-body').innerHTML = `
       <div class="form-grid" style="grid-template-columns:repeat(3,1fr);margin-bottom:14px;">
-        <div class="sub-card"><div class="field-hint">الحالة</div><strong>${statusBadge(v.status)}</strong></div>
+        <div class="sub-card"><div class="field-hint">الحالة</div><strong>${statusBadge(v.status, !!v.is_online)}</strong></div>
         <div class="sub-card"><div class="field-hint">الباقة / المجموعة</div><strong>${esc(v.profile_name)}</strong> <span class="mono">(${esc(det.mikrotik_group)})</span></div>
         <div class="sub-card"><div class="field-hint">نقطة البيع / الدفعة</div><strong>${esc(v.pos_name || 'عام')}</strong> / <span class="mono">${esc(v.batch_code || '-')}</span></div>
         <div class="sub-card"><div class="field-hint">الوقت المستخدم / المتبقي</div><strong class="num">${fmtDuration(v.uptime_used_sec)} / ${v.remaining_uptime_sec != null ? fmtDuration(v.remaining_uptime_sec) : 'مفتوح'}</strong></div>
@@ -2822,6 +2830,7 @@ async function openVoucherDetails(id) {
         <div class="toolbar-group" style="justify-content:space-between;flex-wrap:wrap;">
           <div class="toolbar-group">
             <button type="button" class="btn btn-secondary btn-sm" onclick="editVoucherById(${v.id})">تعديل الكرت / القيود</button>
+            ${v.is_online ? `<button type="button" class="btn btn-danger btn-sm" onclick="disconnectVoucherNow(${v.id})">فصل الجلسة (PoD)</button>` : ''}
             <button type="button" class="btn btn-danger btn-sm" onclick="resetVoucherCounters(${v.id}, document.getElementById('vd-clear-mac')?.checked)">تصفير العدادات (Reset)</button>
             <label class="check-row"><input id="vd-clear-mac" type="checkbox"><span>فك MAC مع التصفير</span></label>
           </div>
@@ -3091,8 +3100,11 @@ async function doVacuum(boxId) {
 
 document.getElementById('maint-vacuum-btn').addEventListener('click', () => doVacuum('maint-status-box'));
 document.getElementById('cl-vacuum-btn').addEventListener('click', () => doVacuum('cl-maint-box'));
-document.getElementById('maint-backup-btn').addEventListener('click', () => { window.location.href = '/api/maintenance/backup'; });
-document.getElementById('cl-backup-btn').addEventListener('click', () => { window.location.href = '/api/maintenance/backup'; });
+document.getElementById('maint-backup-btn').addEventListener('click', () => {
+  const inc = document.getElementById('maint-include-assets')?.checked ? '1' : '0';
+  window.location.href = `/api/system/backup?include_assets=${inc}`;
+});
+document.getElementById('cl-backup-btn').addEventListener('click', () => { window.location.href = '/api/system/backup?include_assets=0'; });
 
 function getCleanupFilter() {
   const statuses = [...document.querySelectorAll('.cl-status:checked')].map((c) => c.value);
@@ -3740,18 +3752,50 @@ async function deleteNas(id) {
 
 async function loadSectors() {
   const sectors = await api('/api/sectors');
+  window._cachedSectors = sectors;
   const body = document.getElementById('sectors-body');
   body.innerHTML = !sectors.length
-    ? '<tr><td colspan="4" class="empty-state">لا توجد قطاعات مسجلة</td></tr>'
+    ? '<tr><td colspan="6" class="empty-state">لا توجد قطاعات أو أكسسات مسجلة بعد</td></tr>'
     : sectors.map((s) => `
       <tr>
-        <td data-label="القطاع">${esc(s.name)}</td>
-        <td data-label="النوع">${esc(s.match_type)}</td>
-        <td data-label="القيمة" class="mono">${esc(s.match_value)}</td>
-        <td data-label="حذف"><button type="button" class="btn btn-danger btn-sm" onclick="deleteSector(${s.id})">حذف</button></td>
+        <td data-label="القطاع / الأكسس"><strong>${esc(s.name)}</strong>${s.notes ? `<div class="field-hint">${esc(s.notes)}</div>` : ''}</td>
+        <td data-label="النوع والمطابقة"><span class="mono">${esc(s.match_type)}: ${esc(s.match_value)}</span></td>
+        <td data-label="المصدر">${s.auto_discovered ? '<span class="badge badge-active">اكتشاف تلقائي</span>' : '<span class="badge badge-unused">يدوي</span>'}</td>
+        <td data-label="آخر ظهور" class="num">${s.last_seen_at ? fmtTime(s.last_seen_at) : '-'}</td>
+        <td data-label="الاستهلاك" class="num">${fmtBytes(s.total_bytes || 0)} <span class="field-hint">(${fmtNum(s.sessions_count || 0)} جلسة)</span></td>
+        <td data-label="إجراءات">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="openRenameSector(${s.id})">تعديل الاسم</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="deleteSector(${s.id})">حذف</button>
+        </td>
       </tr>
     `).join('');
 }
+window.openRenameSector = function (id) {
+  const s = (window._cachedSectors || []).find((x) => x.id === id);
+  if (!s) return;
+  document.getElementById('sr-id').value = s.id;
+  document.getElementById('sr-match-ro').value = `${s.match_type}: ${s.match_value}`;
+  document.getElementById('sr-name').value = s.name;
+  document.getElementById('sr-notes').value = s.notes || '';
+  document.getElementById('sector-rename-modal').classList.add('open');
+};
+document.getElementById('sr-close')?.addEventListener('click', () => document.getElementById('sector-rename-modal').classList.remove('open'));
+document.getElementById('sr-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = Number(document.getElementById('sr-id').value);
+  try {
+    await api(`/api/sectors/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        name: document.getElementById('sr-name').value.trim(),
+        notes: document.getElementById('sr-notes').value.trim() || null,
+      }),
+    });
+    document.getElementById('sector-rename-modal').classList.remove('open');
+    toast('تم تحديث اسم الأكسس مع الحفاظ على التجميع التلقائي');
+    await loadSectors();
+  } catch (err) { toast(err.message, true); }
+});
 document.getElementById('sector-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
@@ -3805,10 +3849,16 @@ async function loadSettings() {
   const sInterim = document.getElementById('s-interim');
   if (sInterim) sInterim.value = s.acct_interim_interval ?? 300;
   document.getElementById('s-bf-max').value = s.brute_force_max_attempts;
+  if (document.getElementById('s-bf-window')) document.getElementById('s-bf-window').value = s.brute_force_window_sec ?? 60;
   document.getElementById('s-bf-block').value = s.brute_force_block_sec;
   document.getElementById('s-theme').value = s.ui_theme || 'dark';
   document.getElementById('s-numerals').value = s.ui_numerals || 'en';
   document.getElementById('s-bf-en').checked = s.brute_force_enabled;
+  if (document.getElementById('s-public-check')) document.getElementById('s-public-check').checked = !!s.public_check_enabled;
+  if (document.getElementById('s-auto-maint')) document.getElementById('s-auto-maint').checked = !!s.auto_maintenance_enabled;
+  if (document.getElementById('s-auto-maint-hour')) document.getElementById('s-auto-maint-hour').value = s.auto_maintenance_hour || '03:30';
+  if (document.getElementById('s-purge-exp-days')) document.getElementById('s-purge-exp-days').value = s.auto_purge_expired_days ?? 30;
+  if (document.getElementById('s-purge-logs-days')) document.getElementById('s-purge-logs-days').value = s.auto_purge_logs_days ?? 30;
   document.getElementById('s-trim').checked = s.trim_username;
   document.getElementById('s-ci').checked = s.case_insensitive_username;
   document.getElementById('s-tguard').checked = s.time_guard_enabled;
@@ -3831,6 +3881,9 @@ async function loadSettings() {
   // Telegram settings inputs
   setChk('s-tg-enabled', s.telegram_enabled);
   setChk('s-tg-backup-daily', s.telegram_backup_daily);
+  setChk('s-tg-backup-assets', s.telegram_backup_include_assets);
+  setChk('s-tg-daily-report', s.telegram_daily_report_enabled);
+  setVal('s-tg-daily-time', s.telegram_daily_report_time || '23:55');
   setChk('s-tg-outage', s.telegram_outage_alert);
   setChk('s-tg-smart', s.telegram_smart_alert);
   setVal('s-tg-chat-id', s.telegram_chat_id || '');
@@ -3861,10 +3914,16 @@ document.getElementById('settings-form').addEventListener('submit', async (e) =>
         flush_interval_sec: Number(document.getElementById('s-flush').value),
         acct_interim_interval: Number(document.getElementById('s-interim')?.value ?? 300),
         brute_force_max_attempts: Number(document.getElementById('s-bf-max').value),
+        brute_force_window_sec: Number(document.getElementById('s-bf-window')?.value ?? 60),
         brute_force_block_sec: Number(document.getElementById('s-bf-block').value),
         ui_theme: document.getElementById('s-theme').value,
         ui_numerals: document.getElementById('s-numerals').value,
         brute_force_enabled: document.getElementById('s-bf-en').checked,
+        public_check_enabled: !!document.getElementById('s-public-check')?.checked,
+        auto_maintenance_enabled: !!document.getElementById('s-auto-maint')?.checked,
+        auto_maintenance_hour: document.getElementById('s-auto-maint-hour')?.value || '03:30',
+        auto_purge_expired_days: Number(document.getElementById('s-purge-exp-days')?.value ?? 30),
+        auto_purge_logs_days: Number(document.getElementById('s-purge-logs-days')?.value ?? 30),
         trim_username: document.getElementById('s-trim').checked,
         case_insensitive_username: document.getElementById('s-ci').checked,
         time_guard_enabled: document.getElementById('s-tguard').checked,
@@ -3873,6 +3932,7 @@ document.getElementById('settings-form').addEventListener('submit', async (e) =>
       }),
     });
     state.settings = updated;
+    state.publicCheckEnabled = !!updated.public_check_enabled;
     applyTheme(updated.ui_theme);
     toast('تم حفظ الإعدادات وتطبيقها فوراً');
   } catch (err) { toast(err.message, true); }
@@ -4651,6 +4711,9 @@ document.getElementById('tg-save-btn')?.addEventListener('click', async () => {
     telegram_enabled: document.getElementById('s-tg-enabled').checked,
     telegram_chat_id: document.getElementById('s-tg-chat-id').value.trim(),
     telegram_backup_daily: document.getElementById('s-tg-backup-daily').checked,
+    telegram_backup_include_assets: !!document.getElementById('s-tg-backup-assets')?.checked,
+    telegram_daily_report_enabled: !!document.getElementById('s-tg-daily-report')?.checked,
+    telegram_daily_report_time: document.getElementById('s-tg-daily-time')?.value || '23:55',
     telegram_outage_alert: document.getElementById('s-tg-outage').checked,
     telegram_smart_alert: document.getElementById('s-tg-smart').checked,
     mass_outage_min_sessions: Number(document.getElementById('s-mass-outage').value || 5),
@@ -4677,6 +4740,269 @@ document.getElementById('tg-backup-btn')?.addEventListener('click', async () => 
     toast(res.message || 'تم إرسال النسخة الاحتياطية المضغوطة بنجاح');
     await loadSettings();
   } catch (err) { toast(err.message, true); }
+});
+
+document.getElementById('tg-daily-report-btn')?.addEventListener('click', async () => {
+  try {
+    const res = await api('/api/telegram/send-daily-report', { method: 'POST' });
+    toast(res.message || 'تم إرسال التقرير اليومي إلى Telegram');
+  } catch (err) { toast(err.message, true); }
+});
+
+// ---- Commercial Polish Pack: Auto-Refresh, Global Quick Search, Instant Vouchers, Stale Cleanup, Maintenance & Restore, Security Bans ----
+(function initAutoRefresh() {
+  try {
+    const saved = localStorage.getItem('qanas_auto_refresh');
+    if (saved === '0') state.autoRefreshEnabled = false;
+  } catch {}
+  const btn = document.getElementById('auto-refresh-toggle');
+  const lbl = document.getElementById('auto-refresh-label');
+  const syncUi = () => {
+    if (btn) btn.classList.toggle('active', !!state.autoRefreshEnabled);
+    if (lbl) lbl.textContent = state.autoRefreshEnabled ? 'تلقائي: 10ث' : 'تلقائي: متوقف';
+  };
+  syncUi();
+  btn?.addEventListener('click', () => {
+    state.autoRefreshEnabled = !state.autoRefreshEnabled;
+    try { localStorage.setItem('qanas_auto_refresh', state.autoRefreshEnabled ? '1' : '0'); } catch {}
+    syncUi();
+  });
+  setInterval(async () => {
+    if (!state.autoRefreshEnabled || document.hidden) return;
+    if (document.getElementById('app-shell')?.style.display === 'none') return;
+    if (document.querySelector('.modal-backdrop.open')) return;
+    try {
+      if (state.view === 'dashboard') {
+        await loadDashboard();
+      } else if (state.view === 'sessions' && state.sessTab === 'live') {
+        await loadSessions();
+      } else if (state.view === 'logs') {
+        await Promise.all([loadSecurityBans(), loadAuthLogs()]);
+      }
+    } catch {}
+  }, 10000);
+})();
+
+window.disconnectVoucherNow = async function (id) {
+  try {
+    await api(`/api/vouchers/${id}/disconnect`, { method: 'POST', body: '{}' });
+    toast('تم إرسال أمر فصل الجلسة للراوتر');
+    await openVoucherDetails(id);
+  } catch (err) { toast(err.message, true); }
+};
+
+document.getElementById('sess-cleanup-stale-btn')?.addEventListener('click', async () => {
+  const forceAll = !!document.getElementById('sess-cleanup-force-all')?.checked;
+  if (forceAll && !confirm('سيتم إغلاق ونقل جميع الجلسات النشطة الحالية إلى السجل؛ هل أنت متأكد؟')) return;
+  try {
+    const res = await api('/api/sessions/cleanup-stale', {
+      method: 'POST',
+      body: JSON.stringify({ force_all: forceAll }),
+    });
+    toast(`تم تنظيف ${fmtNum(res.cleaned || 0)} جلسة معلّقة`);
+    await loadSessions();
+  } catch (err) { toast(err.message, true); }
+});
+
+async function loadSecurityBans() {
+  const body = document.getElementById('bans-body');
+  if (!body) return;
+  try {
+    const bans = await api('/api/security/bans');
+    body.innerHTML = !bans.length
+      ? '<tr><td colspan="4" class="empty-state">لا توجد أجهزة محظورة حالياً</td></tr>'
+      : bans.map((b) => `
+        <tr>
+          <td data-label="MAC" class="mono"><strong>${esc(b.calling_station_id)}</strong></td>
+          <td data-label="المحاولات الفاشلة" class="num">${fmtNum(b.attempts)}</td>
+          <td data-label="المتبقي لفك الحظر" class="num">${fmtDuration(b.remaining_sec)}</td>
+          <td data-label="إجراء"><button type="button" class="btn btn-secondary btn-sm" onclick="unbanSecurityMac('${encodeURIComponent(b.calling_station_id)}')">فك الحظر</button></td>
+        </tr>
+      `).join('');
+  } catch {
+    body.innerHTML = '<tr><td colspan="4" class="empty-state">تعذر جلب المحظورين</td></tr>';
+  }
+}
+window.unbanSecurityMac = async function (encodedMac) {
+  try {
+    await api(`/api/security/bans/${encodedMac}`, { method: 'DELETE' });
+    toast('تم فك الحظر عن الجهاز فوراً');
+    await loadSecurityBans();
+  } catch (err) { toast(err.message, true); }
+};
+document.getElementById('bans-refresh-btn')?.addEventListener('click', () => loadSecurityBans());
+
+(function initGlobalQuickSearch() {
+  const inp = document.getElementById('global-qsearch-input');
+  const drop = document.getElementById('global-qsearch-results');
+  if (!inp || !drop) return;
+  let timer = null;
+  let lastItems = [];
+  const closeDrop = () => drop.classList.remove('open');
+
+  const runSearch = async () => {
+    const q = inp.value.trim();
+    if (!q) { closeDrop(); return; }
+    try {
+      const items = await api(`/api/vouchers/quick-search?q=${encodeURIComponent(q)}&limit=10`);
+      lastItems = items || [];
+      drop.innerHTML = !lastItems.length
+        ? '<div class="qsearch-item"><span class="field-hint">لا توجد نتائج مطابقة</span></div>'
+        : lastItems.map((v) => `
+          <div class="qsearch-item" data-qsid="${v.id}">
+            <div>
+              <strong class="mono">${esc(v.username)}</strong>
+              <span class="field-hint mono">#${fmtNum(v.serial_no)}</span>
+              <div class="field-hint">${esc(v.profile_name)}${v.last_ip ? ` · ${esc(v.last_ip)}` : ''}</div>
+            </div>
+            <div>${statusBadge(v.status, !!v.is_online)}</div>
+          </div>
+        `).join('');
+      drop.classList.add('open');
+      drop.querySelectorAll('[data-qsid]').forEach((el) => {
+        el.addEventListener('click', () => {
+          closeDrop();
+          openVoucherDetails(Number(el.dataset.qsid));
+        });
+      });
+    } catch {}
+  };
+
+  inp.addEventListener('input', () => {
+    clearTimeout(timer);
+    if (!inp.value.trim()) { closeDrop(); return; }
+    timer = setTimeout(runSearch, 240);
+  });
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { closeDrop(); inp.blur(); }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (lastItems.length === 1 && inp.value.trim()) {
+        closeDrop();
+        openVoucherDetails(lastItems[0].id);
+      } else {
+        runSearch();
+      }
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#global-quick-search-wrap')) closeDrop();
+  });
+})();
+
+function openInstantVoucherModal() {
+  const sel = document.getElementById('inst-profile');
+  const rsel = document.getElementById('inst-reseller');
+  if (sel) sel.innerHTML = state.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  if (rsel) {
+    rsel.innerHTML = '<option value="">بدون نقطة بيع</option>' +
+      state.pos.filter((r) => r.is_active).map((r) => `<option value="${r.id}">${esc(r.name)}</option>`).join('');
+  }
+  document.getElementById('inst-result-wrap').style.display = 'none';
+  document.getElementById('instant-voucher-modal').classList.add('open');
+}
+document.getElementById('dash-instant-btn')?.addEventListener('click', openInstantVoucherModal);
+document.getElementById('v-instant-btn')?.addEventListener('click', openInstantVoucherModal);
+document.getElementById('inst-close')?.addEventListener('click', () => document.getElementById('instant-voucher-modal').classList.remove('open'));
+
+document.getElementById('inst-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const res = await api('/api/vouchers/instant', {
+      method: 'POST',
+      body: JSON.stringify({
+        profile_id: Number(document.getElementById('inst-profile').value),
+        quantity: Number(document.getElementById('inst-qty').value || 1),
+        reseller_id: Number(document.getElementById('inst-reseller').value || 0) || null,
+        prefix: document.getElementById('inst-prefix').value.trim() || null,
+        note: document.getElementById('inst-note').value.trim() || null,
+      }),
+    });
+    state.lastInstantBatch = res;
+    document.getElementById('inst-result-title').textContent = `تم إصدار ${fmtNum(res.cards.length)} كرت فوري (${res.batch_code})`;
+    document.getElementById('inst-cards-list').innerHTML = res.cards.map((c) => `
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);gap:8px;">
+        <div>
+          <strong class="mono" style="font-size:14px;">${esc(c.username)}</strong>
+          ${c.password ? `<span class="field-hint mono">/ ${esc(c.password)}</span>` : ''}
+          <span class="field-hint mono">#${fmtNum(c.serial_no)}</span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="navigator.clipboard?.writeText('${esc(c.username)}');toast('تم نسخ الكود');">نسخ</button>
+      </div>
+    `).join('');
+    document.getElementById('inst-result-wrap').style.display = 'block';
+    toast('تم إصدار الكروت الفورية بنجاح');
+    if (state.view === 'vouchers') await loadVouchers();
+  } catch (err) { toast(err.message, true); }
+});
+
+document.getElementById('inst-copy-wa-btn')?.addEventListener('click', () => {
+  const b = state.lastInstantBatch;
+  if (!b || !b.cards?.length) return;
+  const lines = [`*كرت شبكة القناص — ${b.profile_name}*`];
+  for (const c of b.cards) {
+    lines.push(`• الكود: \`${c.username}\`${c.password ? ` | المرور: \`${c.password}\`` : ''} (#${c.serial_no})`);
+  }
+  if (b.uptime_limit_sec > 0) lines.push(`الوقت: ${fmtDuration(b.uptime_limit_sec)}`);
+  if (b.quota_limit_bytes > 0) lines.push(`البيانات: ${fmtBytes(b.quota_limit_bytes)}`);
+  navigator.clipboard?.writeText(lines.join('\n'));
+  toast('تم نسخ الكروت بصيغة الواتساب');
+});
+
+document.getElementById('inst-print-btn')?.addEventListener('click', () => {
+  if (!state.lastInstantBatch?.cards?.length) return;
+  openPrintPreview(state.lastInstantBatch, 'template');
+});
+
+document.getElementById('maint-run-now-btn')?.addEventListener('click', async () => {
+  const box = document.getElementById('maint-run-result');
+  try {
+    if (box) { box.style.display = 'block'; box.textContent = 'جاري الفحص والترحيل والصيانة...'; }
+    const rep = await api('/api/system/maintenance/run', { method: 'POST', body: '{}' });
+    const mb = (n) => `${(Number(n) / 1048576).toFixed(2)} MB`;
+    if (box) {
+      box.innerHTML = `
+        <strong>${rep.quick_check_ok ? '✅ فحص السلامة: سليم (OK)' : '⚠️ تنبيه الفحص: ' + esc(rep.quick_check_detail)}</strong>
+        <div class="field-hint" style="margin-top:6px;">
+          كروت منتهية محذوفة: <strong class="num">${fmtNum(rep.purged_vouchers)}</strong> |
+          سجلات جلسات محذوفة: <strong class="num">${fmtNum(rep.purged_history)}</strong> |
+          سجلات مصادقة محذوفة: <strong class="num">${fmtNum(rep.purged_auth_logs)}</strong><br>
+          الحجم قبل: <strong class="num">${mb(rep.db_size_before)}</strong> → بعد VACUUM: <strong class="num">${mb(rep.db_size_after)}</strong> (جميع التقارير التاريخية محفوظة 100%)
+        </div>
+      `;
+    }
+    toast('اكتملت الصيانة والفحص والضغط بنجاح');
+    await loadMaintenanceStatus('maint-status-box');
+  } catch (err) {
+    if (box) box.textContent = err.message;
+    toast(err.message, true);
+  }
+});
+
+document.getElementById('restore-exec-btn')?.addEventListener('click', async () => {
+  const fileEl = document.getElementById('restore-file-input');
+  const resBox = document.getElementById('restore-result-box');
+  const file = fileEl?.files?.[0];
+  if (!file) { toast('اختر ملف نسخة احتياطية (.db أو .tar.gz) أولاً', true); return; }
+  if (!confirm(`استعادة النسخة الاحتياطية "${file.name}"؟ سيتم حفظ نسخة أمان تلقائية للبيانات الحالية أولاً.`)) return;
+  try {
+    if (resBox) resBox.textContent = 'جاري التحقق من سلامة القاعدة (integrity_check) وتطبيق الاستعادة...';
+    const fd = new FormData();
+    fd.append('file', file);
+    const resp = await fetch('/api/system/restore-backup', { method: 'POST', body: fd });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || `خطأ (${resp.status})`);
+    if (resBox) {
+      resBox.textContent = `✅ تمت الاستعادة (${data.format}) | صور قوالب: ${fmtNum(data.assets_count || 0)} | إجمالي الكروت: ${fmtNum(data.total_vouchers || 0)} | نسخة الأمان: ${data.safety_backup}`;
+    }
+    fileEl.value = '';
+    toast(data.message || 'تمت استعادة النسخة بنجاح');
+    await loadAllCore();
+    await Promise.all([loadSettings(), loadMaintenanceStatus('maint-status-box')]);
+  } catch (err) {
+    if (resBox) resBox.textContent = err.message;
+    toast(err.message, true);
+  }
 });
 
 boot();

@@ -82,26 +82,29 @@ pub async fn handle_access_request(
     let include_msg_auth = pkt.msg_auth_offset.is_some() || nas.require_msg_auth;
     let now = chrono::Utc::now().timestamp();
 
-    let bf_key = match &calling_station_id {
-        Some(mac) => format!("{}:{}", nas.ip_address, mac.to_lowercase()),
-        None => format!("{}:{}", nas.ip_address, username_norm),
-    };
-    if state.is_brute_force_blocked(&bf_key, now) {
-        send_reject(
-            &state,
-            &sock,
-            peer,
-            &pkt,
-            &nas,
-            include_msg_auth,
-            &username,
-            &calling_station_id,
-            "brute_force_blocked",
-            "تم حظر المحاولات مؤقتاً بسبب تكرار الخطأ",
-            now,
-        )
-        .await;
-        return;
+    let bf_key: Option<String> = calling_station_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "00:00:00:00:00:00")
+        .map(|s| s.to_ascii_uppercase());
+    if let Some(ref key) = bf_key {
+        if state.is_brute_force_blocked(key, now) {
+            send_reject(
+                &state,
+                &sock,
+                peer,
+                &pkt,
+                &nas,
+                include_msg_auth,
+                &username,
+                &calling_station_id,
+                "brute_force_blocked",
+                "محظور مؤقتاً (تخمين متكرر)",
+                now,
+            )
+            .await;
+            return;
+        }
     }
 
     // Atomic per-username lock prevents concurrent duplicate login race conditions
@@ -116,7 +119,9 @@ pub async fn handle_access_request(
     let voucher = match lookup_res {
         Ok(Some(v)) => v,
         Ok(None) => {
-            state.record_auth_failure(&bf_key, now);
+            if let Some(ref key) = bf_key {
+                state.record_auth_failure(key, now);
+            }
             send_reject(
                 &state,
                 &sock,
@@ -186,7 +191,6 @@ pub async fn handle_access_request(
     };
 
     if !auth_ok {
-        state.record_auth_failure(&bf_key, now);
         send_reject(
             &state,
             &sock,
@@ -584,12 +588,15 @@ pub async fn handle_access_request(
     };
 
     if current_status == VoucherStatus::Unused || new_locked_mac.is_some() {
-        let sector_id = state.resolve_sector_id(
-            nas.id,
-            called_station_id.as_deref(),
-            nas_port_id.as_deref(),
-            framed_ip.as_deref(),
-        );
+        let sector_id = state
+            .resolve_or_discover_sector(
+                nas.id,
+                called_station_id.as_deref(),
+                nas_port_id.as_deref(),
+                framed_ip.as_deref(),
+                now,
+            )
+            .await;
         let stat_date = date_str_in_tz(now, &cfg.timezone);
         let unit_price = if voucher.profile.accounting_price > 0.0 {
             voucher.profile.accounting_price
@@ -616,6 +623,19 @@ pub async fn handle_access_request(
             return;
         }
     } else {
+        if nas_port_id.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
+            || called_station_id.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
+        {
+            let _ = state
+                .resolve_or_discover_sector(
+                    nas.id,
+                    called_station_id.as_deref(),
+                    nas_port_id.as_deref(),
+                    framed_ip.as_deref(),
+                    now,
+                )
+                .await;
+        }
         state.db.touch_voucher_last_login(voucher.id, now);
     }
 
@@ -778,7 +798,9 @@ pub async fn handle_access_request(
     );
     let _ = sock.send_to(&encoded, peer).await;
 
-    state.clear_auth_failures(&bf_key);
+    if let Some(ref key) = bf_key {
+        state.clear_auth_failures(key);
+    }
     state.record_auth_log(
         voucher.username,
         nas.ip_address,

@@ -1,7 +1,7 @@
 use crate::db::DbWriteCmd;
 use crate::models::ActiveSession;
 use crate::state::AppState;
-use crate::time_guard::{date_str_in_tz, is_time_sane};
+use crate::time_guard::{date_str_in_tz, hm_str_in_tz, is_time_sane};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, info, warn};
@@ -14,6 +14,7 @@ pub async fn run_watchdog(state: Arc<AppState>, mut shutdown_rx: tokio::sync::wa
     let mut last_auto_archive = last_flush;
     let mut last_smart_scan = last_flush - 3570; // first scan ~30s after boot, then hourly
     let mut last_tg_backup_check = last_flush - 270;
+    let mut last_daily_tasks_check = last_flush - 45;
 
     loop {
         let interval = Duration::from_secs(5);
@@ -65,6 +66,66 @@ pub async fn run_watchdog(state: Arc<AppState>, mut shutdown_rx: tokio::sync::wa
             if cfg.telegram_last_backup_date != today {
                 if let Err(e) = crate::finance::telegram::send_compressed_backup(&state, "نسخة احتياطية يومية آلية").await {
                     warn!(error = %e, "Daily Telegram backup error");
+                }
+            }
+        }
+
+        if now - last_daily_tasks_check >= 60
+            && is_time_sane(now, cfg.last_known_time, cfg.time_guard_enabled)
+        {
+            last_daily_tasks_check = now;
+            let today = date_str_in_tz(now, &cfg.timezone);
+            let hm = hm_str_in_tz(now, &cfg.timezone);
+
+            if cfg.telegram_enabled
+                && cfg.telegram_daily_report_enabled
+                && cfg.telegram_last_daily_report_date != today
+                && hm >= cfg.telegram_daily_report_time
+            {
+                if let Err(e) = crate::finance::telegram::send_daily_report(&state).await {
+                    warn!(error = %e, "Scheduled daily Telegram report error");
+                }
+            }
+
+            if cfg.auto_maintenance_enabled
+                && cfg.last_auto_maintenance_date != today
+                && hm >= cfg.auto_maintenance_hour
+            {
+                let tz_name = cfg.timezone.clone();
+                let exp_days = cfg.auto_purge_expired_days;
+                let logs_days = cfg.auto_purge_logs_days;
+                match state
+                    .db
+                    .send_write(|reply| DbWriteCmd::RunMaintenance {
+                        tz_name,
+                        purge_expired_days: exp_days,
+                        purge_logs_days: logs_days,
+                        now,
+                        reply,
+                    })
+                    .await
+                {
+                    Ok(report) => {
+                        let _ = state
+                            .db
+                            .send_write(|reply| DbWriteCmd::UpdateSettings {
+                                settings: vec![("last_auto_maintenance_date".to_string(), today.clone())],
+                                reply,
+                            })
+                            .await;
+                        {
+                            let mut w = state.settings.write().unwrap();
+                            w.last_auto_maintenance_date = today.clone();
+                            w.last_cleanup_at = report.ran_at;
+                        }
+                        info!(
+                            purged_vouchers = report.purged_vouchers,
+                            purged_history = report.purged_history,
+                            purged_auth_logs = report.purged_auth_logs,
+                            "Scheduled daily maintenance finished"
+                        );
+                    }
+                    Err(e) => warn!(error = %e, "Scheduled daily maintenance error"),
                 }
             }
         }

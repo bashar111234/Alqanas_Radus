@@ -35,6 +35,17 @@ pub fn date_str_in_tz(ts: i64, tz_name: &str) -> String {
     dt.format("%Y-%m-%d").to_string()
 }
 
+/// Format `HH:MM` (24h) in the configured timezone.
+pub fn hm_str_in_tz(ts: i64, tz_name: &str) -> String {
+    let tz = parse_tz(tz_name);
+    let dt = Utc
+        .timestamp_opt(ts, 0)
+        .single()
+        .unwrap_or_else(Utc::now)
+        .with_timezone(&tz);
+    dt.format("%H:%M").to_string()
+}
+
 #[derive(Debug, Deserialize)]
 struct AllowedWindow {
     start: String,

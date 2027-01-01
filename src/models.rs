@@ -110,6 +110,16 @@ pub struct Sector {
     pub match_value: String,
     pub nas_id: Option<i64>,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub auto_discovered: bool,
+    #[serde(default)]
+    pub last_seen_at: Option<i64>,
+    #[serde(default)]
+    pub sessions_count: i64,
+    #[serde(default)]
+    pub total_bytes: i64,
+    #[serde(default)]
+    pub uptime_sec: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,6 +355,8 @@ pub struct VoucherListItem {
     pub last_login_at: Option<i64>,
     pub expires_at: Option<i64>,
     pub expired_at: Option<i64>,
+    #[serde(default)]
+    pub is_online: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -665,16 +677,27 @@ pub struct SystemSettings {
     pub telegram_api_base: String,
     pub mass_outage_min_sessions: i64,
     pub acct_interim_interval: i64,
+    // Commercial Polish Pack settings
+    pub auto_maintenance_enabled: bool,
+    pub auto_maintenance_hour: String,
+    pub auto_purge_expired_days: i64,
+    pub auto_purge_logs_days: i64,
+    pub public_check_enabled: bool,
+    pub telegram_daily_report_enabled: bool,
+    pub telegram_daily_report_time: String,
+    pub telegram_backup_include_assets: bool,
+    pub telegram_last_daily_report_date: String,
+    pub last_auto_maintenance_date: String,
 }
 
 impl Default for SystemSettings {
     fn default() -> Self {
         Self {
             brute_force_enabled: true,
-            brute_force_max_attempts: 10,
-            brute_force_window_sec: 300,
-            brute_force_block_sec: 300,
-            stale_session_minutes: 15,
+            brute_force_max_attempts: 20,
+            brute_force_window_sec: 60,
+            brute_force_block_sec: 600,
+            stale_session_minutes: 5,
             auto_cleanup_enabled: false,
             sector_tracking_enabled: true,
             default_currency: "YER".to_string(),
@@ -708,6 +731,16 @@ impl Default for SystemSettings {
             telegram_api_base: "https://api.telegram.org".to_string(),
             mass_outage_min_sessions: 5,
             acct_interim_interval: 300,
+            auto_maintenance_enabled: false,
+            auto_maintenance_hour: "03:30".to_string(),
+            auto_purge_expired_days: 30,
+            auto_purge_logs_days: 30,
+            public_check_enabled: false,
+            telegram_daily_report_enabled: false,
+            telegram_daily_report_time: "23:55".to_string(),
+            telegram_backup_include_assets: false,
+            telegram_last_daily_report_date: String::new(),
+            last_auto_maintenance_date: String::new(),
         }
     }
 }
@@ -791,6 +824,31 @@ impl SystemSettings {
         }
         s.mass_outage_min_sessions = i("mass_outage_min_sessions", s.mass_outage_min_sessions).clamp(2, 500);
         s.acct_interim_interval = i("acct_interim_interval", s.acct_interim_interval).clamp(0, 86400);
+
+        s.auto_maintenance_enabled = b("auto_maintenance_enabled", s.auto_maintenance_enabled);
+        if let Some(v) = map.get("auto_maintenance_hour") {
+            let trimmed = v.trim();
+            if trimmed.len() == 5 && trimmed.as_bytes()[2] == b':' {
+                s.auto_maintenance_hour = trimmed.to_string();
+            }
+        }
+        s.auto_purge_expired_days = i("auto_purge_expired_days", s.auto_purge_expired_days).clamp(0, 3650);
+        s.auto_purge_logs_days = i("auto_purge_logs_days", s.auto_purge_logs_days).clamp(0, 3650);
+        s.public_check_enabled = b("public_check_enabled", s.public_check_enabled);
+        s.telegram_daily_report_enabled = b("telegram_daily_report_enabled", s.telegram_daily_report_enabled);
+        if let Some(v) = map.get("telegram_daily_report_time") {
+            let trimmed = v.trim();
+            if trimmed.len() == 5 && trimmed.as_bytes()[2] == b':' {
+                s.telegram_daily_report_time = trimmed.to_string();
+            }
+        }
+        s.telegram_backup_include_assets = b("telegram_backup_include_assets", s.telegram_backup_include_assets);
+        if let Some(v) = map.get("telegram_last_daily_report_date") {
+            s.telegram_last_daily_report_date = v.trim().to_string();
+        }
+        if let Some(v) = map.get("last_auto_maintenance_date") {
+            s.last_auto_maintenance_date = v.trim().to_string();
+        }
         s
     }
 }
@@ -1264,4 +1322,54 @@ pub struct ExportVoucherSpec {
     pub framed_pool: Option<String>,
     pub address_list: Option<String>,
     pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MaintenanceRunReport {
+    pub quick_check_ok: bool,
+    pub quick_check_detail: String,
+    pub rolled_up_vouchers: usize,
+    pub rolled_up_sessions: usize,
+    pub purged_vouchers: usize,
+    pub purged_history: usize,
+    pub purged_auth_logs: usize,
+    pub db_size_before: u64,
+    pub db_size_after: u64,
+    pub wal_size_after: u64,
+    pub ran_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BruteForceBanItem {
+    pub mac_key: String,
+    pub calling_station_id: String,
+    pub attempts: u32,
+    pub blocked_until: i64,
+    pub remaining_sec: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DailyProfileSummaryRow {
+    pub profile_name: String,
+    pub cards_count: i64,
+    pub free_cards_count: i64,
+    pub revenue: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DailySectorSummaryRow {
+    pub sector_name: String,
+    pub sessions_count: i64,
+    pub total_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DailyTelegramSummary {
+    pub stat_date: String,
+    pub currency: String,
+    pub total_activations: i64,
+    pub total_revenue: f64,
+    pub total_sector_bytes: i64,
+    pub profile_breakdown: Vec<DailyProfileSummaryRow>,
+    pub top_sectors: Vec<DailySectorSummaryRow>,
 }

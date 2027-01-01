@@ -30,7 +30,7 @@
         <button type="submit" class="btn btn-primary" style="width:100%;">دخول إلى لوحة الإدارة</button>
       </form>
       <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
-        <a href="/check" style="color:var(--accent);text-decoration:none;font-size:13px;">صفحة استعلام الزبائن</a>
+        <a id="login-check-link" href="/check" style="color:var(--accent);text-decoration:none;font-size:13px;display:none;">صفحة استعلام الزبائن</a>
         <button id="login-theme-btn" type="button" class="btn btn-secondary btn-sm">تبديل المظهر</button>
       </div>
     </div>
@@ -153,11 +153,19 @@
           </button>
           <h1 id="page-title" class="page-title">لوحة العمليات</h1>
         </div>
+        <div id="global-quick-search-wrap" class="global-qsearch-wrap">
+          <input id="global-qsearch-input" type="search" class="control-input global-qsearch-input" placeholder="بحث سريع: رقم كرت، #تسلسل، MAC، IP..." autocomplete="off">
+          <div id="global-qsearch-results" class="global-qsearch-dropdown"></div>
+        </div>
         <div class="topbar-meta">
           <div class="clock-pill">
             <span id="time-guard-dot" class="dot"></span>
             <span id="server-clock-text" class="num">مزامنة...</span>
           </div>
+          <button id="auto-refresh-toggle" type="button" class="auto-refresh-pill active" title="تبديل التحديث التلقائي كل 10 ثوانٍ">
+            <span class="ar-dot"></span>
+            <span id="auto-refresh-label">تلقائي: 10ث</span>
+          </button>
           <button id="alerts-bell-btn" type="button" class="icon-btn topbar-bell" title="مركز التنبيهات الذكية">
             <svg class="icon" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
             <span id="alerts-unread-badge" class="bell-badge num" style="display:none;">0</span>
@@ -208,7 +216,7 @@
               <strong id="st-unused" class="num" style="color:var(--accent);">0</strong>
             </div>
             <div class="status-box">
-              <span>نشط حالياً</span>
+              <span>مُفعّل (قيد الاستخدام)</span>
               <strong id="st-active" class="num" style="color:var(--ok-text);">0</strong>
             </div>
             <div class="status-box">
@@ -233,7 +241,10 @@
             <div class="panel">
               <div class="panel-header">
                 <h2 class="panel-title">أحدث الجلسات الحية</h2>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="switchView('sessions')">عرض الكل</button>
+                <div class="toolbar-group">
+                  <button id="dash-instant-btn" type="button" class="btn btn-primary btn-sm">⚡ كرت فوري</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="switchView('sessions')">عرض الكل</button>
+                </div>
               </div>
               <div class="table-wrap">
                 <table class="responsive-cards">
@@ -880,7 +891,7 @@
                 <select id="v-status" class="control-input" style="width:auto;">
                   <option value="all">كل الحالات</option>
                   <option value="unused">جديد</option>
-                  <option value="active">نشط</option>
+                  <option value="active">مُفعّل</option>
                   <option value="disabled">موقوف</option>
                   <option value="expired_validity">منتهي الصلاحية</option>
                   <option value="expired_uptime">منتهي الوقت</option>
@@ -900,6 +911,7 @@
                   <option value="asc">تصاعدي</option>
                 </select>
                 <button id="v-search-btn" type="button" class="btn btn-primary btn-sm">تطبيق</button>
+                <button id="v-instant-btn" type="button" class="btn btn-primary btn-sm">⚡ كرت فوري</button>
                 <button id="v-new-btn" type="button" class="btn btn-secondary btn-sm">+ كرت فردي</button>
                 <button id="v-cleanup-btn" type="button" class="btn btn-danger btn-sm">الصيانة والتنظيف</button>
               </div>
@@ -1251,7 +1263,10 @@
                   <button type="button" class="seg-btn sess-tab-btn" data-sesstab="history">سجل الجلسات الكامل</button>
                 </div>
               </div>
-              <span class="field-hint">الفصل يرسل Disconnect-Request عبر المنفذ 3799</span>
+              <div class="toolbar-group">
+                <label class="check-row"><input id="sess-cleanup-force-all" type="checkbox"><span>إغلاق الكل (تبديل الراديوس)</span></label>
+                <button id="sess-cleanup-stale-btn" type="button" class="btn btn-danger btn-sm">تنظيف الجلسات المعلّقة</button>
+              </div>
             </div>
 
             <div id="sess-panel-live">
@@ -1745,7 +1760,7 @@
               </div>
               <div class="table-wrap">
                 <table class="responsive-cards">
-                  <thead><tr><th>القطاع</th><th>النوع</th><th>القيمة</th><th>حذف</th></tr></thead>
+                  <thead><tr><th>القطاع / الأكسس</th><th>النوع والمطابقة</th><th>المصدر</th><th>آخر ظهور</th><th>الاستهلاك</th><th>إجراءات</th></tr></thead>
                   <tbody id="sectors-body"></tbody>
                 </table>
               </div>
@@ -1763,8 +1778,21 @@
           </div>
         </section>
 
-        <!-- 10. سجل المصادقة -->
+        <!-- 10. سجل المصادقة وحماية التخمين -->
         <section id="view-logs" class="view-panel">
+          <div class="panel" style="margin-bottom:16px;">
+            <div class="panel-header">
+              <h2 class="panel-title">الأجهزة المحظورة مؤقتاً (حماية التخمين MAC)</h2>
+              <button id="bans-refresh-btn" type="button" class="btn btn-secondary btn-sm">تحديث المحظورين</button>
+            </div>
+            <div class="table-wrap">
+              <table class="responsive-cards">
+                <thead><tr><th>عنوان الجهاز (MAC)</th><th>محاولات كرت غير موجود</th><th>المتبقي لفك الحظر</th><th>إجراء</th></tr></thead>
+                <tbody id="bans-body"></tbody>
+              </table>
+            </div>
+          </div>
+
           <div class="panel">
             <div class="panel-header"><h2 class="panel-title">سجل المصادقة والرفض</h2></div>
             <div class="table-wrap">
@@ -1802,11 +1830,15 @@
                 <form id="settings-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
                   <div class="field"><label for="s-currency">العملة الافتراضية</label><input id="s-currency" type="text" value="YER"></div>
                   <div class="field"><label for="s-tz">المنطقة الزمنية</label><input id="s-tz" type="text" class="mono" value="Asia/Aden"></div>
-                  <div class="field"><label for="s-stale">تنظيف الجلسات العالقة (دقائق)</label><input id="s-stale" type="number" min="1" value="15"></div>
+                  <div class="field"><label for="s-stale">تنظيف الجلسات العالقة (دقائق)</label><input id="s-stale" type="number" min="1" value="5"></div>
                   <div class="field"><label for="s-flush">فترة تفريغ الرام للقرص (ثانية)</label><input id="s-flush" type="number" min="5" value="30"></div>
                   <div class="field"><label for="s-interim">فترة Acct-Interim الافتراضية (ثانية)</label><input id="s-interim" type="number" min="0" max="86400" value="300"></div>
-                  <div class="field"><label for="s-bf-max">الحد الأقصى للتخمين</label><input id="s-bf-max" type="number" min="1" value="10"></div>
-                  <div class="field"><label for="s-bf-block">مدة الحظر المؤقت (ثانية)</label><input id="s-bf-block" type="number" min="10" value="300"></div>
+                  <div class="field"><label for="s-bf-max">حد محاولات التخمين (not_found)</label><input id="s-bf-max" type="number" min="1" value="20"></div>
+                  <div class="field"><label for="s-bf-window">نافذة حساب التخمين (ثانية)</label><input id="s-bf-window" type="number" min="10" value="60"></div>
+                  <div class="field"><label for="s-bf-block">مدة الحظر المؤقت (ثانية)</label><input id="s-bf-block" type="number" min="10" value="600"></div>
+                  <div class="field"><label for="s-auto-maint-hour">ساعة الصيانة التلقائية اليومية</label><input id="s-auto-maint-hour" type="time" value="03:30"></div>
+                  <div class="field"><label for="s-purge-exp-days">حذف المنتهي بعد (أيام، 0=معطّل)</label><input id="s-purge-exp-days" type="number" min="0" value="30"></div>
+                  <div class="field"><label for="s-purge-logs-days">حذف السجلات القديمة بعد (أيام، 0=معطّل)</label><input id="s-purge-logs-days" type="number" min="0" value="30"></div>
                   <div class="field">
                     <label for="s-theme">المظهر الافتراضي</label>
                     <select id="s-theme"><option value="dark">داكن زجاجي (Dark Glass)</option><option value="light">فاتح (Light)</option></select>
@@ -1816,11 +1848,13 @@
                     <select id="s-numerals"><option value="en">أرقام إنجليزية (0-9)</option><option value="ar">أرقام عربية (٠-٩)</option></select>
                   </div>
                   <div class="field" style="grid-column:1 / -1;">
-                    <label class="check-row"><input id="s-bf-en" type="checkbox"><span>حماية التخمين (Brute-Force Protection)</span></label>
+                    <label class="check-row"><input id="s-bf-en" type="checkbox"><span>حماية التخمين (حظر MAC عند تكرار كرت غير موجود)</span></label>
+                    <label class="check-row"><input id="s-public-check" type="checkbox"><span>فتح صفحة استعلام الزبائن (/check) للعامة بدون تسجيل دخول</span></label>
+                    <label class="check-row"><input id="s-auto-maint" type="checkbox"><span>تفعيل الصيانة والتنظيف التلقائي اليومي (مع حفظ التقارير)</span></label>
                     <label class="check-row"><input id="s-trim" type="checkbox"><span>إزالة المسافات تلقائياً (trim_username)</span></label>
                     <label class="check-row"><input id="s-ci" type="checkbox"><span>تجاهل حالة الأحرف (case_insensitive_username)</span></label>
                     <label class="check-row"><input id="s-tguard" type="checkbox"><span>حارس منطقية الوقت (Time Sanity Guard)</span></label>
-                    <label class="check-row"><input id="s-sec" type="checkbox"><span>تتبع القطاعات عبر حزم RADIUS فقط</span></label>
+                    <label class="check-row"><input id="s-sec" type="checkbox"><span>تتبع واكتشاف الأكسسات تلقائياً عبر حزم RADIUS</span></label>
                     <label class="check-row"><input id="s-auto-archive" type="checkbox"><span>أرشفة الدفعات المستهلكة كلياً تلقائياً</span></label>
                   </div>
                   <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">حفظ الإعدادات</button></div>
@@ -1829,18 +1863,32 @@
             </div>
 
             <div class="panel">
-              <div class="panel-header"><h2 class="panel-title">لوحة الصيانة والنسخ الاحتياطي</h2></div>
+              <div class="panel-header"><h2 class="panel-title">لوحة الصيانة والنسخ الاحتياطي والاستعادة</h2></div>
               <div class="panel-body">
                 <div id="maint-status-box" class="sub-card" style="margin-bottom:14px;">جاري قراءة حالة القاعدة...</div>
-                <div class="toolbar-group" style="margin-bottom:18px;">
-                  <button id="maint-backup-btn" type="button" class="btn btn-primary">تحميل نسخة احتياطية (.db)</button>
-                  <button id="maint-vacuum-btn" type="button" class="btn btn-secondary">تنظيف وضغط القاعدة (VACUUM)</button>
+                <div style="margin-bottom:10px;">
+                  <label class="check-row"><input id="maint-include-assets" type="checkbox"><span>تضمين صور قوالب الكروت مع النسخة الاحتياطية (.tar.gz)</span></label>
+                </div>
+                <div class="toolbar-group" style="margin-bottom:12px;">
+                  <button id="maint-backup-btn" type="button" class="btn btn-primary">تحميل نسخة احتياطية</button>
+                  <button id="maint-run-now-btn" type="button" class="btn btn-secondary">تشغيل الصيانة والفحص الآن</button>
+                  <button id="maint-vacuum-btn" type="button" class="btn btn-secondary">ضغط القاعدة (VACUUM)</button>
                   <button id="maint-cleanup-open-btn" type="button" class="btn btn-danger">التنظيف المفلتر</button>
+                </div>
+                <div id="maint-run-result" class="sub-card" style="display:none;margin-bottom:14px;"></div>
+
+                <div class="sub-card" style="margin-bottom:14px;">
+                  <strong style="display:block;font-size:13.5px;margin-bottom:8px;">استعادة نسخة احتياطية (.db أو .tar.gz شاملة الصور)</strong>
+                  <div class="toolbar-group">
+                    <input id="restore-file-input" type="file" accept=".db,.gz,.tar.gz" class="control-input" style="flex:1;min-width:180px;">
+                    <button id="restore-exec-btn" type="button" class="btn btn-danger btn-sm">استعادة وتطبيق النسخة</button>
+                  </div>
+                  <div id="restore-result-box" class="field-hint" style="margin-top:6px;">يتم فحص سلامة القاعدة (integrity_check) وأخذ نسخة أمان تلقائية قبل التطبيق.</div>
                 </div>
 
                 <div class="sub-card">
                   <div class="panel-header" style="padding:0 0 10px;border:0;">
-                    <strong style="font-size:14px;">بوت Telegram (نسخ يومي + تنبيهات ذكية)</strong>
+                    <strong style="font-size:14px;">بوت Telegram (نسخ يومي + تقرير يومي واحد + تنبيهات)</strong>
                     <span id="s-tg-last-backup" class="field-hint">لم يرسل بعد</span>
                   </div>
                   <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;">
@@ -1854,10 +1902,13 @@
                     </div>
                     <div class="field"><label for="s-tg-chat-id">Chat ID</label><input id="s-tg-chat-id" type="text" class="mono" placeholder="-100123456789"></div>
                     <div class="field"><label for="s-mass-outage">عتبة السقوط الجماعي (متصلين)</label><input id="s-mass-outage" type="number" min="2" max="500" value="5"></div>
+                    <div class="field"><label for="s-tg-daily-time">وقت إرسال التقرير اليومي</label><input id="s-tg-daily-time" type="time" value="23:55"></div>
                     <div class="field" style="grid-column:1 / -1;">
                       <div class="toolbar-group">
                         <label class="check-row"><input id="s-tg-enabled" type="checkbox"><span>تفعيل Telegram</span></label>
-                        <label class="check-row"><input id="s-tg-backup-daily" type="checkbox"><span>نسخ يومي مضغوط (.db.gz)</span></label>
+                        <label class="check-row"><input id="s-tg-backup-daily" type="checkbox"><span>نسخ يومي مضغوط</span></label>
+                        <label class="check-row"><input id="s-tg-backup-assets" type="checkbox"><span>تضمين صور القوالب بالنسخة</span></label>
+                        <label class="check-row"><input id="s-tg-daily-report" type="checkbox"><span>تفعيل التقرير اليومي المختصر</span></label>
                         <label class="check-row"><input id="s-tg-outage" type="checkbox"><span>تنبيه السقوط الجماعي</span></label>
                         <label class="check-row"><input id="s-tg-smart" type="checkbox"><span>إرسال التنبيهات الذكية</span></label>
                       </div>
@@ -1866,7 +1917,8 @@
                       <div class="toolbar-group">
                         <button id="tg-save-btn" type="button" class="btn btn-primary btn-sm">حفظ إعدادات Telegram</button>
                         <button id="tg-test-btn" type="button" class="btn btn-secondary btn-sm">إرسال رسالة اختبار</button>
-                        <button id="tg-backup-btn" type="button" class="btn btn-secondary btn-sm">إرسال نسخة .db.gz الآن</button>
+                        <button id="tg-daily-report-btn" type="button" class="btn btn-secondary btn-sm">إرسال التقرير اليومي الآن (تجربة)</button>
+                        <button id="tg-backup-btn" type="button" class="btn btn-secondary btn-sm">إرسال نسخة الآن</button>
                       </div>
                     </div>
                   </div>
@@ -2175,6 +2227,49 @@
             <thead><tr><th>الاسم</th><th>النوع</th><th>كل N / المجاني</th><th>الحالة</th><th>إجراء</th></tr></thead>
             <tbody id="prm-body"></tbody>
           </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- نافذة تعديل اسم الأكسس / القطاع -->
+  <div id="sector-rename-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width:460px;">
+      <div class="modal-head"><strong>تعديل اسم الأكسس / القطاع</strong><button id="sr-close" type="button" class="btn btn-secondary btn-sm">إغلاق</button></div>
+      <div class="modal-body">
+        <form id="sr-form" class="form-grid" style="grid-template-columns:1fr;">
+          <input type="hidden" id="sr-id">
+          <div class="field"><label>معرف المطابقة (ثابت تلقائياً)</label><input id="sr-match-ro" type="text" class="mono" disabled></div>
+          <div class="field"><label for="sr-name">الاسم الظاهر في التقارير *</label><input id="sr-name" type="text" required placeholder="مثال: أكسس المسجد"></div>
+          <div class="field"><label for="sr-notes">ملاحظة (اختياري)</label><input id="sr-notes" type="text" placeholder="موقع الأكسس أو تفاصيل إضافية..."></div>
+          <div class="field"><button type="submit" class="btn btn-primary">حفظ الاسم</button></div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- نافذة إصدار كرت فوري سريع -->
+  <div id="instant-voucher-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width:560px;">
+      <div class="modal-head"><strong>⚡ إصدار كرت فوري سريع</strong><button id="inst-close" type="button" class="btn btn-secondary btn-sm">إغلاق</button></div>
+      <div class="modal-body">
+        <form id="inst-form" class="form-grid" style="grid-template-columns:1fr 1fr;">
+          <div class="field" style="grid-column:1 / -1;"><label for="inst-profile">الباقة *</label><select id="inst-profile" required></select></div>
+          <div class="field"><label for="inst-qty">العدد (1 إلى 50)</label><input id="inst-qty" type="number" min="1" max="50" value="1"></div>
+          <div class="field"><label for="inst-reseller">نقطة البيع (اختياري)</label><select id="inst-reseller"></select></div>
+          <div class="field"><label for="inst-prefix">بادئة اختيارية</label><input id="inst-prefix" type="text" class="mono" placeholder="اختياري..."></div>
+          <div class="field"><label for="inst-note">ملاحظة</label><input id="inst-note" type="text" placeholder="إصدار فوري"></div>
+          <div class="field" style="grid-column:1 / -1;"><button type="submit" class="btn btn-primary">إنشاء الكروت فوراً</button></div>
+        </form>
+        <div id="inst-result-wrap" style="display:none;margin-top:16px;">
+          <div class="toolbar-group" style="justify-content:space-between;margin-bottom:10px;">
+            <strong id="inst-result-title" style="color:var(--ok-text);">تم الإصدار بنجاح</strong>
+            <div class="toolbar-group">
+              <button id="inst-copy-wa-btn" type="button" class="btn btn-secondary btn-sm">نسخ للواتساب</button>
+              <button id="inst-print-btn" type="button" class="btn btn-primary btn-sm">طباعة فورية</button>
+            </div>
+          </div>
+          <div id="inst-cards-list" class="sub-card" style="max-height:240px;overflow:auto;"></div>
         </div>
       </div>
     </div>

@@ -7,13 +7,15 @@ use crate::importer::{
 use crate::models::{
     ActiveSession, AdminUser, AdminUserView, AuditLogItem, AuthLogFlushItem, AuthLogView,
     BatchPrintLogItem, BatchPrintResponse, BatchSummary, CardTemplate, CleanupFilter,
-    CleanupPreviewResponse, DashboardStats, ExportVoucherSpec, ExtendedVoucherInfo,
-    FinancialLedgerEntry, HistoricalSessionInsert, ImportOptions, MaintenanceStatus, NasClient,
+    CleanupPreviewResponse, DailyProfileSummaryRow, DailySectorSummaryRow, DailyTelegramSummary,
+    DashboardStats, ExportVoucherSpec, ExtendedVoucherInfo, FinancialLedgerEntry,
+    HistoricalSessionInsert, ImportOptions, MaintenanceRunReport, MaintenanceStatus, NasClient,
     NewVoucherInsert, PosPoint, PrintVoucherCard, Profile, ProfileUmExtras, ProfileView, Promotion,
     QueuedProfileItem, Sector, SessionHistoryFilter, SessionHistoryResponse, SessionHistoryRow,
     SessionHistoryTotals, SettlementResult, SmartAlertItem, SystemSettings, VoucherDetailResponse,
     VoucherListItem, VoucherLookupRow, VoucherSessionHistoryItem, VoucherUmExtras,
 };
+use crate::time_guard::date_str_in_tz;
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
@@ -24,31 +26,40 @@ use tracing::{error, info, warn};
 
 /// Read-Only SQLite WAL connection pool for non-blocking queries & reprints.
 pub struct ReadPool {
+    db_path: PathBuf,
+    size: usize,
     sem: Semaphore,
     conns: Mutex<Vec<Connection>>,
+}
+
+fn open_ro_connections(db_path: &Path, count: usize) -> Result<Vec<Connection>> {
+    let mut conns = Vec::with_capacity(count);
+    for _ in 0..count {
+        let conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .with_context(|| format!("Failed to open RO SQLite connection: {}", db_path.display()))?;
+        conn.execute_batch(
+            "PRAGMA query_only = ON;
+             PRAGMA cache_size = -2048;
+             PRAGMA mmap_size = 0;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA busy_timeout = 5000;",
+        )
+        .context("Failed to configure RO SQLite PRAGMAs")?;
+        conns.push(conn);
+    }
+    Ok(conns)
 }
 
 impl ReadPool {
     pub fn open(db_path: &Path, size: usize) -> Result<Self> {
         let count = size.clamp(1, 16);
-        let mut conns = Vec::with_capacity(count);
-        for _ in 0..count {
-            let conn = Connection::open_with_flags(
-                db_path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )
-            .with_context(|| format!("Failed to open RO SQLite connection: {}", db_path.display()))?;
-            conn.execute_batch(
-                "PRAGMA query_only = ON;
-                 PRAGMA cache_size = -2048;
-                 PRAGMA mmap_size = 0;
-                 PRAGMA temp_store = MEMORY;
-                 PRAGMA busy_timeout = 5000;",
-            )
-            .context("Failed to configure RO SQLite PRAGMAs")?;
-            conns.push(conn);
-        }
+        let conns = open_ro_connections(db_path, count)?;
         Ok(Self {
+            db_path: db_path.to_path_buf(),
+            size: count,
             sem: Semaphore::new(count),
             conns: Mutex::new(conns),
         })
@@ -250,6 +261,21 @@ pub enum DbWriteCmd {
     CreateSector {
         input: SectorInput,
         reply: oneshot::Sender<Result<Sector>>,
+    },
+    UpdateSectorNameNotes {
+        id: i64,
+        name: String,
+        notes: Option<String>,
+        reply: oneshot::Sender<Result<Option<Sector>>>,
+    },
+    EnsureAutoSector {
+        match_value: String,
+        now: i64,
+        reply: oneshot::Sender<Result<(i64, Vec<Sector>)>>,
+    },
+    TouchSectorLastSeen {
+        sector_id: i64,
+        now: i64,
     },
     DeleteSector {
         id: i64,
@@ -525,6 +551,26 @@ pub enum DbWriteCmd {
         stat_date: String,
         reply: oneshot::Sender<Result<usize>>,
     },
+    CleanupCustomStaleSessions {
+        sessions: Vec<ActiveSession>,
+        now: i64,
+        stat_date: String,
+        reply: oneshot::Sender<Result<usize>>,
+    },
+    RunMaintenance {
+        tz_name: String,
+        purge_expired_days: i64,
+        purge_logs_days: i64,
+        now: i64,
+        reply: oneshot::Sender<Result<MaintenanceRunReport>>,
+    },
+    HotRestoreDatabase {
+        staged_db_path: PathBuf,
+        staged_assets_dir: PathBuf,
+        assets_dir: PathBuf,
+        backup_safety_path: PathBuf,
+        reply: oneshot::Sender<Result<()>>,
+    },
     BatchFlush {
         active_sessions: Vec<ActiveSession>,
         auth_logs: Vec<AuthLogFlushItem>,
@@ -602,6 +648,7 @@ pub enum DbWriteCmd {
 
 #[derive(Clone)]
 pub struct DbHandle {
+    db_path: PathBuf,
     writer_tx: mpsc::Sender<DbWriteCmd>,
     read_pool: Arc<ReadPool>,
 }
@@ -648,7 +695,7 @@ impl DbHandle {
                         let _ = ack.send(());
                         break;
                     }
-                    handle_write_cmd(&mut conn, cmd);
+                    handle_write_cmd(&mut conn, &writer_db_path, cmd);
                 }
             })
             .context("Failed to spawn SQLite writer thread")?;
@@ -661,9 +708,60 @@ impl DbHandle {
         info!(db = %db_path.display(), read_pool_size, "SQLite WAL writer & read pool ready");
 
         Ok(Self {
+            db_path,
             writer_tx,
             read_pool,
         })
+    }
+
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    /// Safely swap the live SQLite database with a verified backup image, refresh ReadPool connections, and reload BootData.
+    pub async fn hot_restore_database(
+        &self,
+        staged_db_path: PathBuf,
+        staged_assets_dir: PathBuf,
+        assets_dir: PathBuf,
+        backup_safety_path: PathBuf,
+    ) -> Result<BootData> {
+        let _permits = self
+            .read_pool
+            .sem
+            .acquire_many(self.read_pool.size as u32)
+            .await
+            .map_err(|_| anyhow!("ReadPool semaphore closed during restore"))?;
+        {
+            let mut conns = self.read_pool.conns.lock().unwrap();
+            conns.clear();
+        }
+
+        let swap_res = self
+            .send_write(|reply| DbWriteCmd::HotRestoreDatabase {
+                staged_db_path,
+                staged_assets_dir,
+                assets_dir,
+                backup_safety_path,
+                reply,
+            })
+            .await;
+
+        let refreshed = open_ro_connections(&self.read_pool.db_path, self.read_pool.size)?;
+        {
+            let mut conns = self.read_pool.conns.lock().unwrap();
+            *conns = refreshed;
+        }
+        drop(_permits);
+
+        swap_res?;
+        self.load_boot_data().await
+    }
+
+    pub fn touch_sector_last_seen(&self, sector_id: i64, now: i64) {
+        let _ = self
+            .writer_tx
+            .try_send(DbWriteCmd::TouchSectorLastSeen { sector_id, now });
     }
 
     pub fn read_pool(&self) -> &Arc<ReadPool> {
@@ -1011,6 +1109,133 @@ impl DbHandle {
 
     pub async fn list_sectors(&self) -> Result<Vec<Sector>> {
         self.read_pool.run(query_all_sectors).await
+    }
+
+    pub async fn quick_search_vouchers(&self, query: String, limit: i64) -> Result<Vec<VoucherListItem>> {
+        self.read_pool
+            .run(move |conn| {
+                let q_trim = query.trim().trim_start_matches('#').to_string();
+                let norm = q_trim.to_lowercase();
+                if norm.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let contains = format!("%{norm}%");
+                let prefix = format!("{norm}%");
+                let lim = limit.clamp(1, 30);
+                let mut stmt = conn.prepare(
+                    "SELECT v.id, COALESCE(v.serial_no, v.id), v.username, v.password,
+                            v.profile_id, p.name, v.batch_id, b.batch_code,
+                            v.reseller_id, r.name, v.status,
+                            v.uptime_used_sec, v.bytes_in, v.bytes_out,
+                            v.extra_uptime_sec, v.extra_quota_bytes,
+                            CASE WHEN p.uptime_limit_sec > 0 THEN p.uptime_limit_sec + v.extra_uptime_sec ELSE 0 END,
+                            CASE WHEN p.quota_limit_bytes > 0 THEN p.quota_limit_bytes + v.extra_quota_bytes ELSE 0 END,
+                            p.validity_sec, v.lock_mac_override, v.locked_mac,
+                            v.is_free_promo, v.promo_code, v.is_archived, v.note,
+                            v.created_at, v.first_login_at, v.last_login_at, v.expires_at, v.expired_at,
+                            CASE WHEN v.download_limit_bytes > 0 THEN v.download_limit_bytes ELSE p.download_limit_bytes END,
+                            CASE WHEN v.upload_limit_bytes > 0 THEN v.upload_limit_bytes ELSE p.upload_limit_bytes END,
+                            v.framed_ip_address,
+                            COALESCE(NULLIF(TRIM(v.framed_pool), ''), p.framed_pool),
+                            COALESCE(v.allowed_nas_id, p.allowed_nas_id),
+                            nas_allow.name,
+                            v.last_ip,
+                            v.last_mac
+                     FROM vouchers v
+                     JOIN profiles p ON p.id = v.profile_id
+                     LEFT JOIN batches b ON b.id = v.batch_id
+                     LEFT JOIN resellers r ON r.id = v.reseller_id
+                     LEFT JOIN nas_clients nas_allow ON nas_allow.id = COALESCE(v.allowed_nas_id, p.allowed_nas_id)
+                     WHERE v.username_norm LIKE ?1
+                        OR CAST(COALESCE(v.serial_no, v.id) AS TEXT) = ?2
+                        OR LOWER(COALESCE(v.locked_mac, '')) LIKE ?3
+                        OR LOWER(COALESCE(v.last_mac, '')) LIKE ?3
+                        OR LOWER(COALESCE(v.last_ip, '')) LIKE ?3
+                        OR LOWER(COALESCE(v.framed_ip_address, '')) LIKE ?3
+                     ORDER BY CASE
+                        WHEN v.username_norm = ?4 THEN 0
+                        WHEN CAST(COALESCE(v.serial_no, v.id) AS TEXT) = ?2 THEN 1
+                        ELSE 2
+                     END, v.id DESC
+                     LIMIT ?5",
+                )?;
+                let rows = stmt
+                    .query_map(params![prefix, q_trim, contains, norm, lim], map_voucher_list_item)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .await
+    }
+
+    pub async fn get_daily_telegram_summary(&self, stat_date: String, currency: String) -> Result<DailyTelegramSummary> {
+        self.read_pool
+            .run(move |conn| {
+                let (total_activations, total_revenue): (i64, f64) = conn
+                    .query_row(
+                        "SELECT COALESCE(SUM(activated_count), 0), COALESCE(SUM(activated_revenue), 0)
+                         FROM daily_stats WHERE stat_date = ?1",
+                        params![stat_date],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap_or((0, 0.0));
+
+                let mut p_stmt = conn.prepare(
+                    "SELECT p.name, COALESCE(SUM(d.activated_count), 0), COALESCE(SUM(d.free_count), 0), COALESCE(SUM(d.activated_revenue), 0)
+                     FROM daily_stats d
+                     JOIN profiles p ON p.id = d.profile_id
+                     WHERE d.stat_date = ?1
+                     GROUP BY d.profile_id
+                     HAVING COALESCE(SUM(d.activated_count), 0) > 0
+                     ORDER BY SUM(d.activated_revenue) DESC, SUM(d.activated_count) DESC",
+                )?;
+                let profile_breakdown = p_stmt
+                    .query_map(params![stat_date], |r| {
+                        Ok(DailyProfileSummaryRow {
+                            profile_name: r.get(0)?,
+                            cards_count: r.get(1)?,
+                            free_cards_count: r.get(2)?,
+                            revenue: r.get(3)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+
+                let mut s_stmt = conn.prepare(
+                    "SELECT s.name, COALESCE(ds.sessions_count, 0), COALESCE(ds.bytes_in + ds.bytes_out, 0)
+                     FROM daily_sector_stats ds
+                     JOIN sectors s ON s.id = ds.sector_id
+                     WHERE ds.stat_date = ?1
+                     ORDER BY (ds.bytes_in + ds.bytes_out) DESC
+                     LIMIT 10",
+                )?;
+                let top_sectors = s_stmt
+                    .query_map(params![stat_date], |r| {
+                        Ok(DailySectorSummaryRow {
+                            sector_name: r.get(0)?,
+                            sessions_count: r.get(1)?,
+                            total_bytes: r.get(2)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+
+                let total_sector_bytes: i64 = conn
+                    .query_row(
+                        "SELECT COALESCE(SUM(bytes_in + bytes_out), 0) FROM daily_sector_stats WHERE stat_date = ?1",
+                        params![stat_date],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+
+                Ok(DailyTelegramSummary {
+                    stat_date,
+                    currency,
+                    total_activations,
+                    total_revenue,
+                    total_sector_bytes,
+                    profile_breakdown,
+                    top_sectors,
+                })
+            })
+            .await
     }
 
     pub async fn list_batches(&self) -> Result<Vec<BatchSummary>> {
@@ -1963,6 +2188,7 @@ fn map_voucher_list_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<VoucherLis
         last_login_at: row.get(27)?,
         expires_at: row.get(28)?,
         expired_at: row.get(29)?,
+        is_online: false,
     })
 }
 
@@ -1977,7 +2203,30 @@ fn query_all_profiles(conn: &Connection) -> Result<Vec<Profile>> {
 
 fn query_all_sectors(conn: &Connection) -> Result<Vec<Sector>> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, match_type, match_value, nas_id, notes FROM sectors ORDER BY id ASC",
+        "SELECT s.id, s.name, s.match_type, s.match_value, s.nas_id, s.notes,
+                COALESCE(s.auto_discovered, 0), s.last_seen_at,
+                COALESCE(ds.sc, 0) + COALESCE(uh.sc, 0),
+                COALESCE(ds.tb, 0) + COALESCE(uh.tb, 0),
+                COALESCE(ds.ut, 0) + COALESCE(uh.ut, 0)
+         FROM sectors s
+         LEFT JOIN (
+             SELECT sector_id,
+                    SUM(sessions_count) AS sc,
+                    SUM(bytes_in + bytes_out) AS tb,
+                    SUM(uptime_sec) AS ut
+             FROM daily_sector_stats
+             GROUP BY sector_id
+         ) ds ON ds.sector_id = s.id
+         LEFT JOIN (
+             SELECT sector_id,
+                    COUNT(*) AS sc,
+                    SUM(bytes_in + bytes_out) AS tb,
+                    SUM(duration_sec) AS ut
+             FROM session_history
+             WHERE sector_id IS NOT NULL AND COALESCE(stats_rolled_up, 0) = 0
+             GROUP BY sector_id
+         ) uh ON uh.sector_id = s.id
+         ORDER BY s.id ASC",
     )?;
     let rows = stmt
         .query_map([], |row| {
@@ -1988,10 +2237,270 @@ fn query_all_sectors(conn: &Connection) -> Result<Vec<Sector>> {
                 match_value: row.get(3)?,
                 nas_id: row.get(4)?,
                 notes: row.get(5)?,
+                auto_discovered: row.get::<_, i64>(6)? != 0,
+                last_seen_at: row.get(7)?,
+                sessions_count: row.get(8)?,
+                total_bytes: row.get(9)?,
+                uptime_sec: row.get(10)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+fn db_total_size(db_path: &Path) -> u64 {
+    let main_sz = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+    let wal_sz = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+    main_sz.saturating_add(wal_sz)
+}
+
+/// Idempotent pre-purge rollup ensuring expired vouchers & old session_history never erase permanent daily_stats or daily_sector_stats.
+fn rollup_unrolled_stats_tx(tx: &rusqlite::Transaction<'_>, tz_name: &str) -> Result<(usize, usize)> {
+    let mut rolled_vouchers = 0usize;
+    let mut v_stmt = tx.prepare(
+        "SELECT v.id, v.first_login_at, v.profile_id, v.reseller_id, v.activation_sector_id,
+                v.is_free_promo,
+                CASE WHEN p.accounting_price > 0 THEN p.accounting_price ELSE p.price END,
+                COALESCE(r.commission_percent, 0), COALESCE(r.commission_mode, 'percent'),
+                p.commission_value, p.commission_mode,
+                v.uptime_used_sec, (v.bytes_in + v.bytes_out), v.source, v.created_at
+         FROM vouchers v
+         JOIN profiles p ON p.id = v.profile_id
+         LEFT JOIN resellers r ON r.id = v.reseller_id
+         WHERE COALESCE(v.stats_rolled_up, 0) = 0
+           AND v.first_login_at IS NOT NULL",
+    )?;
+    let v_rows = v_stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, f64>(6)?,
+                r.get::<_, f64>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, f64>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, i64>(11)?,
+                r.get::<_, i64>(12)?,
+                r.get::<_, String>(13)?,
+                r.get::<_, i64>(14)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(v_stmt);
+
+    for (vid, first_ts, pid, rid, sec_id, is_free, price, r_cv, r_cm, p_cv, p_cm, up, bytes, src, created) in v_rows {
+        let is_legacy_import = (src.starts_with("api_") || src.starts_with("um_") || src.starts_with("import_"))
+            && first_ts <= created;
+        if !is_legacy_import {
+            let sdate = date_str_in_tz(first_ts, tz_name);
+            let (eff_rev, free_inc, comm_inc) = if is_free != 0 {
+                (0.0, 1i64, 0.0)
+            } else {
+                (price, 0i64, compute_card_commission(price, r_cv, &r_cm, p_cv, &p_cm))
+            };
+            tx.execute(
+                "INSERT INTO daily_stats (stat_date, profile_id, reseller_id, sector_id, activated_count, activated_revenue, total_bytes, free_count, commission_amount, uptime_sec)
+                 VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(stat_date, profile_id, reseller_id, sector_id)
+                 DO UPDATE SET activated_count = activated_count + 1,
+                               activated_revenue = activated_revenue + excluded.activated_revenue,
+                               free_count = free_count + excluded.free_count,
+                               commission_amount = commission_amount + excluded.commission_amount,
+                               total_bytes = MAX(total_bytes, excluded.total_bytes),
+                               uptime_sec = MAX(uptime_sec, excluded.uptime_sec)",
+                params![
+                    sdate,
+                    pid,
+                    rid.unwrap_or(0),
+                    sec_id.unwrap_or(0),
+                    eff_rev,
+                    bytes.max(0),
+                    free_inc,
+                    comm_inc,
+                    up.max(0),
+                ],
+            )?;
+            rolled_vouchers += 1;
+        }
+        tx.execute("UPDATE vouchers SET stats_rolled_up = 1 WHERE id = ?1", params![vid])?;
+    }
+
+    let mut rolled_sessions = 0usize;
+    let mut s_stmt = tx.prepare(
+        "SELECT id, stopped_at, sector_id, duration_sec, bytes_in, bytes_out
+         FROM session_history
+         WHERE COALESCE(stats_rolled_up, 0) = 0",
+    )?;
+    let s_rows = s_stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(s_stmt);
+
+    for (hid, stopped_at, sec_id_opt, dur, bin, bout) in s_rows {
+        if let Some(sid) = sec_id_opt {
+            let sdate = date_str_in_tz(stopped_at, tz_name);
+            tx.execute(
+                "INSERT INTO daily_sector_stats (stat_date, sector_id, sessions_count, bytes_in, bytes_out, uptime_sec)
+                 VALUES (?1, ?2, 1, ?3, ?4, ?5)
+                 ON CONFLICT(stat_date, sector_id)
+                 DO UPDATE SET sessions_count = sessions_count + 1,
+                               bytes_in = bytes_in + excluded.bytes_in,
+                               bytes_out = bytes_out + excluded.bytes_out,
+                               uptime_sec = uptime_sec + excluded.uptime_sec",
+                params![sdate, sid, bin.max(0), bout.max(0), dur.max(0)],
+            )?;
+            rolled_sessions += 1;
+        }
+        tx.execute("UPDATE session_history SET stats_rolled_up = 1 WHERE id = ?1", params![hid])?;
+    }
+
+    Ok((rolled_vouchers, rolled_sessions))
+}
+
+fn run_maintenance_tx(
+    conn: &mut Connection,
+    db_path: &Path,
+    tz_name: &str,
+    purge_expired_days: i64,
+    purge_logs_days: i64,
+    now: i64,
+) -> Result<MaintenanceRunReport> {
+    let db_size_before = db_total_size(db_path);
+
+    let check_rows: Vec<String> = {
+        let mut st = conn.prepare("PRAGMA quick_check")?;
+        let rows = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    let quick_check_ok = check_rows.len() == 1 && check_rows[0] == "ok";
+    let quick_check_detail = check_rows.join("; ");
+
+    let (rolled_up_vouchers, rolled_up_sessions, purged_vouchers, purged_history, purged_auth_logs) = {
+        let tx = conn.transaction()?;
+        let (rv, rs) = rollup_unrolled_stats_tx(&tx, tz_name)?;
+
+        let pv = if purge_expired_days > 0 {
+            let cutoff = now.saturating_sub(purge_expired_days * 86_400);
+            tx.execute(
+                "DELETE FROM vouchers
+                 WHERE status IN ('expired_validity', 'expired_uptime', 'expired_quota')
+                   AND COALESCE(expired_at, expires_at, created_at) <= ?1
+                   AND NOT EXISTS (SELECT 1 FROM active_sessions a WHERE a.voucher_id = vouchers.id)",
+                params![cutoff],
+            )?
+        } else {
+            0
+        };
+
+        let (ph, pa) = if purge_logs_days > 0 {
+            let cutoff = now.saturating_sub(purge_logs_days * 86_400);
+            let h = tx.execute(
+                "DELETE FROM session_history WHERE stopped_at <= ?1 AND COALESCE(stats_rolled_up, 0) = 1",
+                params![cutoff],
+            )?;
+            let a = tx.execute(
+                "DELETE FROM auth_logs WHERE created_at <= ?1",
+                params![cutoff],
+            )?;
+            (h, a)
+        } else {
+            (0, 0)
+        };
+
+        tx.execute(
+            "INSERT INTO system_settings (key, value) VALUES ('last_cleanup_at', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![now.to_string()],
+        )?;
+        tx.commit()?;
+        (rv, rs, pv, ph, pa)
+    };
+
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize; VACUUM;")?;
+
+    let db_size_after = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+    let wal_size_after = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+
+    Ok(MaintenanceRunReport {
+        quick_check_ok,
+        quick_check_detail,
+        rolled_up_vouchers,
+        rolled_up_sessions,
+        purged_vouchers,
+        purged_history,
+        purged_auth_logs,
+        db_size_before,
+        db_size_after,
+        wal_size_after,
+        ran_at: now,
+    })
+}
+
+fn hot_restore_writer(
+    conn: &mut Connection,
+    db_path: &Path,
+    staged_db_path: &Path,
+    staged_assets_dir: &Path,
+    assets_dir: &Path,
+    backup_safety_path: &Path,
+) -> Result<()> {
+    if let Some(parent) = backup_safety_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::remove_file(backup_safety_path);
+    conn.execute("VACUUM INTO ?1", params![backup_safety_path.display().to_string()])
+        .context("تعذر إنشاء نسخة الأمان قبل الاستعادة")?;
+
+    let dummy = Connection::open_in_memory()?;
+    let old_conn = std::mem::replace(conn, dummy);
+    drop(old_conn);
+
+    for suffix in ["-wal", "-shm"] {
+        let p = PathBuf::from(format!("{}{}", db_path.display(), suffix));
+        let _ = std::fs::remove_file(p);
+    }
+
+    std::fs::copy(staged_db_path, db_path)
+        .with_context(|| format!("فشل نسخ قاعدة البيانات المستعادة إلى {}", db_path.display()))?;
+
+    if staged_assets_dir.exists() {
+        let mut copied_any = false;
+        for ent in std::fs::read_dir(staged_assets_dir)? {
+            let ent = ent?;
+            let path = ent.path();
+            if path.is_file() {
+                if !copied_any {
+                    std::fs::create_dir_all(assets_dir)?;
+                    copied_any = true;
+                }
+                if let Some(fname) = path.file_name() {
+                    std::fs::copy(&path, assets_dir.join(fname))?;
+                }
+            }
+        }
+    }
+
+    let fresh_conn = open_writer_connection(db_path)?;
+    *conn = fresh_conn;
+    Ok(())
 }
 
 fn query_system_settings(conn: &Connection) -> Result<SystemSettings> {
@@ -2303,18 +2812,40 @@ fn migrate_voucher_after_session_tx(
         }
 
         let total_delta_bytes = add_in.max(0).saturating_add(add_out.max(0));
-        if total_delta_bytes > 0 {
+        let delta_dur = add_duration.max(0);
+        if total_delta_bytes > 0 || delta_dur > 0 {
             tx.execute(
-                "INSERT INTO daily_stats (stat_date, profile_id, reseller_id, sector_id, activated_count, activated_revenue, total_bytes)
-                 VALUES (?1, ?2, ?3, ?4, 0, 0, ?5)
+                "INSERT INTO daily_stats (stat_date, profile_id, reseller_id, sector_id, activated_count, activated_revenue, total_bytes, uptime_sec)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?6)
                  ON CONFLICT(stat_date, profile_id, reseller_id, sector_id)
-                 DO UPDATE SET total_bytes = total_bytes + excluded.total_bytes",
+                 DO UPDATE SET total_bytes = total_bytes + excluded.total_bytes,
+                               uptime_sec = uptime_sec + excluded.uptime_sec",
                 params![
                     stat_date,
                     profile_id,
                     reseller_id.unwrap_or(0),
                     sector_id.unwrap_or(0),
-                    total_delta_bytes
+                    total_delta_bytes,
+                    delta_dur
+                ],
+            )?;
+        }
+
+        if let Some(sid) = sector_id {
+            tx.execute(
+                "INSERT INTO daily_sector_stats (stat_date, sector_id, sessions_count, bytes_in, bytes_out, uptime_sec)
+                 VALUES (?1, ?2, 1, ?3, ?4, ?5)
+                 ON CONFLICT(stat_date, sector_id)
+                 DO UPDATE SET sessions_count = sessions_count + 1,
+                               bytes_in = bytes_in + excluded.bytes_in,
+                               bytes_out = bytes_out + excluded.bytes_out,
+                               uptime_sec = uptime_sec + excluded.uptime_sec",
+                params![
+                    stat_date,
+                    sid,
+                    add_in.max(0),
+                    add_out.max(0),
+                    delta_dur
                 ],
             )?;
         }
@@ -2333,7 +2864,7 @@ fn migrate_voucher_after_session_tx(
     Ok(())
 }
 
-fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
+fn handle_write_cmd(conn: &mut Connection, db_path: &Path, cmd: DbWriteCmd) {
     match cmd {
         DbWriteCmd::SeedAdminIfEmpty {
             username,
@@ -2702,8 +3233,8 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
         DbWriteCmd::CreateSector { input, reply } => {
             let res = (|| -> Result<Sector> {
                 conn.execute(
-                    "INSERT INTO sectors (name, match_type, match_value, nas_id, notes)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO sectors (name, match_type, match_value, nas_id, notes, auto_discovered, last_seen_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL)",
                     params![input.name, input.match_type, input.match_value, input.nas_id, input.notes],
                 )?;
                 let id = conn.last_insert_rowid();
@@ -2714,9 +3245,72 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                     match_value: input.match_value,
                     nas_id: input.nas_id,
                     notes: input.notes,
+                    auto_discovered: false,
+                    last_seen_at: None,
+                    sessions_count: 0,
+                    total_bytes: 0,
+                    uptime_sec: 0,
                 })
             })();
             let _ = reply.send(res);
+        }
+        DbWriteCmd::UpdateSectorNameNotes { id, name, notes, reply } => {
+            let res = (|| -> Result<Option<Sector>> {
+                let n = conn.execute(
+                    "UPDATE sectors SET name = ?2, notes = ?3 WHERE id = ?1",
+                    params![id, name, notes],
+                )?;
+                if n == 0 {
+                    return Ok(None);
+                }
+                let all = query_all_sectors(conn)?;
+                Ok(all.into_iter().find(|s| s.id == id))
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::EnsureAutoSector { match_value, now, reply } => {
+            let res = (|| -> Result<(i64, Vec<Sector>)> {
+                let existing: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM sectors
+                         WHERE match_type IN ('nas_port_id', 'nas_port')
+                           AND LOWER(match_value) = LOWER(?1)
+                         ORDER BY id ASC LIMIT 1",
+                        params![match_value],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let sid = if let Some(eid) = existing {
+                    conn.execute(
+                        "UPDATE sectors SET last_seen_at = MAX(COALESCE(last_seen_at, 0), ?2) WHERE id = ?1",
+                        params![eid, now],
+                    )?;
+                    eid
+                } else {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO sectors (name, match_type, match_value, nas_id, notes, auto_discovered, last_seen_at)
+                         VALUES (?1, 'nas_port_id', ?1, NULL, 'مكتشف تلقائياً من حزم RADIUS', 1, ?2)",
+                        params![match_value, now],
+                    )?;
+                    conn.query_row(
+                        "SELECT id FROM sectors
+                         WHERE match_type IN ('nas_port_id', 'nas_port')
+                           AND LOWER(match_value) = LOWER(?1)
+                         ORDER BY id ASC LIMIT 1",
+                        params![match_value],
+                        |r| r.get(0),
+                    )?
+                };
+                let all = query_all_sectors(conn)?;
+                Ok((sid, all))
+            })();
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::TouchSectorLastSeen { sector_id, now } => {
+            let _ = conn.execute(
+                "UPDATE sectors SET last_seen_at = MAX(COALESCE(last_seen_at, 0), ?2) WHERE id = ?1",
+                params![sector_id, now],
+            );
         }
         DbWriteCmd::DeleteSector { id, reply } => {
             let res = conn
@@ -3745,9 +4339,14 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
         }
         DbWriteCmd::CleanupVouchers { filter, now, reply } => {
             let res = (|| -> Result<usize> {
+                let tz_name: String = conn
+                    .query_row("SELECT value FROM system_settings WHERE key = 'timezone'", [], |r| r.get(0))
+                    .unwrap_or_else(|_| "Asia/Aden".to_string());
+                let tx = conn.transaction()?;
+                let _ = rollup_unrolled_stats_tx(&tx, &tz_name)?;
                 let (where_sql, params_vec) = build_cleanup_where(&filter, now)?;
                 let refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
-                let deleted = conn.execute(
+                let deleted = tx.execute(
                     &format!(
                         "DELETE FROM vouchers WHERE id IN (
                             SELECT v.id FROM vouchers v
@@ -3757,6 +4356,7 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                     ),
                     refs.as_slice(),
                 )?;
+                tx.commit()?;
                 if deleted > 0 {
                     let _ = conn.execute_batch("PRAGMA incremental_vacuum(200);");
                 }
@@ -3771,9 +4371,14 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
             reply,
         } => {
             let res = (|| -> Result<(usize, usize)> {
+                let tz_name: String = conn
+                    .query_row("SELECT value FROM system_settings WHERE key = 'timezone'", [], |r| r.get(0))
+                    .unwrap_or_else(|_| "Asia/Aden".to_string());
+                let tx = conn.transaction()?;
+                let _ = rollup_unrolled_stats_tx(&tx, &tz_name)?;
                 let hist_deleted = if session_history_days > 0 {
                     let cutoff = now.saturating_sub(session_history_days * 86_400);
-                    conn.execute(
+                    tx.execute(
                         "DELETE FROM session_history WHERE stopped_at <= ?1",
                         params![cutoff],
                     )?
@@ -3782,13 +4387,14 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                 };
                 let auth_deleted = if auth_logs_days > 0 {
                     let cutoff = now.saturating_sub(auth_logs_days * 86_400);
-                    conn.execute(
+                    tx.execute(
                         "DELETE FROM auth_logs WHERE created_at <= ?1",
                         params![cutoff],
                     )?
                 } else {
                     0
                 };
+                tx.commit()?;
                 if hist_deleted + auth_deleted > 0 {
                     let _ = conn.execute_batch("PRAGMA incremental_vacuum(200);");
                 }
@@ -3879,6 +4485,19 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
         } => {
             let res = (|| -> Result<()> {
                 let tx = conn.transaction()?;
+                let meta: Option<(i64, f64, String, f64, String)> = tx
+                    .query_row(
+                        "SELECT v.is_free_promo,
+                                COALESCE(r.commission_percent, 0), COALESCE(r.commission_mode, 'percent'),
+                                p.commission_value, p.commission_mode
+                         FROM vouchers v
+                         JOIN profiles p ON p.id = v.profile_id
+                         LEFT JOIN resellers r ON r.id = v.reseller_id
+                         WHERE v.id = ?1",
+                        params![voucher_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    )
+                    .optional()?;
                 let changed = tx.execute(
                     "UPDATE vouchers
                      SET status = 'active',
@@ -3886,7 +4505,8 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                          last_login_at = ?2,
                          expires_at = COALESCE(expires_at, ?3),
                          locked_mac = COALESCE(locked_mac, ?4),
-                         activation_sector_id = COALESCE(activation_sector_id, ?5)
+                         activation_sector_id = COALESCE(activation_sector_id, ?5),
+                         stats_rolled_up = 1
                      WHERE id = ?1 AND status = 'unused'",
                     params![
                         voucher_id,
@@ -3898,18 +4518,30 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                 )?;
 
                 if changed > 0 {
+                    let (is_free, r_cv, r_cm, p_cv, p_cm) =
+                        meta.unwrap_or((0, 0.0, "percent".to_string(), 0.0, "percent".to_string()));
+                    let (eff_rev, free_inc, comm_inc) = if is_free != 0 {
+                        (0.0, 1i64, 0.0)
+                    } else {
+                        let c = compute_card_commission(unit_price, r_cv, &r_cm, p_cv, &p_cm);
+                        (unit_price, 0i64, c)
+                    };
                     tx.execute(
-                        "INSERT INTO daily_stats (stat_date, profile_id, reseller_id, sector_id, activated_count, activated_revenue, total_bytes)
-                         VALUES (?1, ?2, ?3, ?4, 1, ?5, 0)
+                        "INSERT INTO daily_stats (stat_date, profile_id, reseller_id, sector_id, activated_count, activated_revenue, total_bytes, free_count, commission_amount)
+                         VALUES (?1, ?2, ?3, ?4, 1, ?5, 0, ?6, ?7)
                          ON CONFLICT(stat_date, profile_id, reseller_id, sector_id)
                          DO UPDATE SET activated_count = activated_count + 1,
-                                       activated_revenue = activated_revenue + excluded.activated_revenue",
+                                       activated_revenue = activated_revenue + excluded.activated_revenue,
+                                       free_count = free_count + excluded.free_count,
+                                       commission_amount = commission_amount + excluded.commission_amount",
                         params![
                             stat_date,
                             profile_id,
                             reseller_id.unwrap_or(0),
                             activation_sector_id.unwrap_or(0),
-                            unit_price
+                            eff_rev,
+                            free_inc,
+                            comm_inc
                         ],
                     )?;
                 } else if let Some(mac) = locked_mac {
@@ -3965,8 +4597,8 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                     "INSERT OR IGNORE INTO session_history (
                         acct_session_id, nas_id, username, voucher_id, nas_ip, sector_id,
                         framed_ip, calling_station_id, called_station_id, nas_port_id,
-                        started_at, stopped_at, duration_sec, bytes_in, bytes_out, terminate_cause
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                        started_at, stopped_at, duration_sec, bytes_in, bytes_out, terminate_cause, stats_rolled_up
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1)",
                     params![
                         cmd.acct_session_id,
                         cmd.nas_id,
@@ -4022,6 +4654,42 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
             reply,
         } => {
             let res = migrate_session_list_tx(conn, None, sessions, now, &stat_date, "Stale-Timeout");
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::CleanupCustomStaleSessions {
+            sessions,
+            now,
+            stat_date,
+            reply,
+        } => {
+            let res = migrate_session_list_tx(conn, None, sessions, now, &stat_date, "Stale-Cleanup");
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::RunMaintenance {
+            tz_name,
+            purge_expired_days,
+            purge_logs_days,
+            now,
+            reply,
+        } => {
+            let res = run_maintenance_tx(conn, db_path, &tz_name, purge_expired_days, purge_logs_days, now);
+            let _ = reply.send(res);
+        }
+        DbWriteCmd::HotRestoreDatabase {
+            staged_db_path,
+            staged_assets_dir,
+            assets_dir,
+            backup_safety_path,
+            reply,
+        } => {
+            let res = hot_restore_writer(
+                conn,
+                db_path,
+                &staged_db_path,
+                &staged_assets_dir,
+                &assets_dir,
+                &backup_safety_path,
+            );
             let _ = reply.send(res);
         }
         DbWriteCmd::BatchFlush {
@@ -5071,8 +5739,8 @@ fn migrate_session_list_tx(
             "INSERT OR IGNORE INTO session_history (
                 acct_session_id, nas_id, username, voucher_id, nas_ip, sector_id,
                 framed_ip, calling_station_id, called_station_id, nas_port_id,
-                started_at, stopped_at, duration_sec, bytes_in, bytes_out, terminate_cause
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                started_at, stopped_at, duration_sec, bytes_in, bytes_out, terminate_cause, stats_rolled_up
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1)",
             params![
                 s.acct_session_id,
                 s.nas_id,

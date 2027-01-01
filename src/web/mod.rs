@@ -37,7 +37,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             put(api::update_nas).delete(api::delete_nas),
         )
         .route("/api/sectors", get(api::list_sectors).post(api::create_sector))
-        .route("/api/sectors/{id}", axum::routing::delete(api::delete_sector))
+        .route(
+            "/api/sectors/{id}",
+            put(api::update_sector).delete(api::delete_sector),
+        )
         .route("/api/profiles", get(api::list_profiles).post(api::create_profile))
         .route(
             "/api/profiles/{id}",
@@ -76,12 +79,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/audit-logs", get(api::list_audit_logs_api))
         .route("/api/telegram/test", post(api::telegram_test_message))
         .route("/api/telegram/send-backup", post(api::telegram_send_backup_now))
+        .route("/api/telegram/send-daily-report", post(api::telegram_send_daily_report_now))
         .route("/api/promotions", get(api::list_promotions).post(api::create_promotion))
         .route(
             "/api/promotions/{id}",
             put(api::update_promotion).delete(api::delete_promotion),
         )
         .route("/api/vouchers", get(api::list_vouchers))
+        .route("/api/vouchers/quick-search", get(api::quick_search_vouchers))
+        .route("/api/vouchers/instant", post(api::create_instant_vouchers))
         .route("/api/vouchers/single", post(api::create_single_voucher))
         .route("/api/vouchers/bulk-delete", post(api::bulk_delete_vouchers))
         .route("/api/vouchers/bulk-archive", post(api::bulk_archive_vouchers))
@@ -121,6 +127,17 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/maintenance/status", get(api::maintenance_status))
         .route("/api/maintenance/vacuum", post(api::run_vacuum))
         .route("/api/maintenance/backup", get(api::download_backup))
+        .route("/api/system/maintenance/run", post(api::run_system_maintenance))
+        .route("/api/system/backup", get(api::download_backup))
+        .route(
+            "/api/system/restore-backup",
+            post(api::restore_backup).layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
+        )
+        .route("/api/security/bans", get(api::list_security_bans))
+        .route(
+            "/api/security/bans/{mac}",
+            axum::routing::delete(api::unban_security_mac),
+        )
         .route("/api/import/scripts", get(api::import_export_scripts))
         .route(
             "/api/import/v6",
@@ -154,6 +171,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(api::execute_flexible_import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .route("/api/sessions", get(api::list_active_sessions))
+        .route("/api/sessions/cleanup-stale", post(api::cleanup_stale_sessions_api))
         .route("/api/sessions/history", get(api::list_session_history_api))
         .route("/api/sessions/history/export", get(api::export_session_history_csv))
         .route("/api/sessions/disconnect", post(api::disconnect_session))
@@ -191,7 +209,18 @@ async fn serve_index(State(state): State<Arc<AppState>>) -> Response {
     serve_asset(&state, "index.html", "text/html; charset=utf-8", EMBED_INDEX).await
 }
 
-async fn serve_check(State(state): State<Arc<AppState>>) -> Response {
+async fn serve_check(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let cfg = state.settings_snapshot();
+    if !cfg.public_check_enabled && !api::has_valid_admin_session(&state, &headers) {
+        let html = r#"<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>صفحة الاستعلام مغلقة</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0f1c;color:#e6eefc;font-family:system-ui,Tahoma,sans-serif;padding:20px}.box{max-width:420px;background:rgba(20,30,48,.9);border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:28px;text-align:center}a{display:inline-block;margin-top:14px;padding:10px 20px;border-radius:10px;background:#0ea5e9;color:#fff;text-decoration:none;font-weight:700}</style></head><body><div class="box"><h2>صفحة الاستعلام العامة مغلقة</h2><p>قامت إدارة الشبكة بتعطيل الاستعلام العام حالياً. يمكن للمشرفين استخدام هذه الصفحة بعد تسجيل الدخول.</p><a href="/">تسجيل الدخول للوحة</a></div></body></html>"#;
+        let mut resp = (StatusCode::FORBIDDEN, html).into_response();
+        resp.headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+        return resp;
+    }
     serve_asset(&state, "check.html", "text/html; charset=utf-8", EMBED_CHECK).await
 }
 
