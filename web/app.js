@@ -2812,9 +2812,10 @@ async function openVoucherDetails(id) {
         <div class="sub-card"><div class="field-hint">الوقت المستخدم / المتبقي</div><strong class="num">${fmtDuration(v.uptime_used_sec)} / ${v.remaining_uptime_sec != null ? fmtDuration(v.remaining_uptime_sec) : 'مفتوح'}</strong></div>
         <div class="sub-card"><div class="field-hint">الإجمالي المستخدم / المتبقي</div><strong class="num">${fmtBytes(Number(v.bytes_in) + Number(v.bytes_out))} / ${v.remaining_quota_bytes != null ? fmtBytes(v.remaining_quota_bytes) : 'مفتوح'}</strong></div>
         <div class="sub-card"><div class="field-hint">التحميل DL / الرفع UL</div><div class="num" style="font-size:12px;">DL: ${dlLimitTxt}<br>UL: ${ulLimitTxt}</div></div>
-        <div class="sub-card"><div class="field-hint">IP / Pool / تقييد الراوتر</div><div class="mono" style="font-size:12px;">IP: ${esc(v.framed_ip_address || '-')}<br>Pool: ${esc(v.framed_pool || '-')}<br>NAS: ${esc(v.allowed_nas_name || 'الكل')}</div></div>
+        <div class="sub-card"><div class="field-hint">IP الثابت / Pool / تقييد الراوتر</div><div class="mono" style="font-size:12px;">IP ثابت: ${esc(v.framed_ip_address || '-')}<br>Pool: ${esc(v.framed_pool || '-')}<br>NAS: ${esc(v.allowed_nas_name || 'الكل')}</div></div>
         <div class="sub-card"><div class="field-hint">أول دخول / آخر دخول / انتهاء</div><div class="num" style="font-size:12px;">${fmtTime(v.first_login_at)}<br>${fmtTime(v.last_login_at)}<br>${fmtTime(v.expires_at)}</div></div>
-        <div class="sub-card"><div class="field-hint">MAC المقيد</div><strong class="mono">${esc(v.locked_mac || 'غير مقيد')}</strong></div>
+        <div class="sub-card"><div class="field-hint">MAC المقيد (قفل الدخول)</div><strong class="mono">${esc(v.locked_mac || 'غير مقيد')}</strong></div>
+        <div class="sub-card"><div class="field-hint">آخر IP / MAC متصل (تتبع)</div><div class="mono" style="font-size:12px;">آخر IP: <strong>${esc(v.last_ip || '-')}</strong><br>آخر MAC: <strong>${esc(v.last_mac || '-')}</strong></div></div>
       </div>
 
       <div class="sub-card" style="margin-bottom:14px;">

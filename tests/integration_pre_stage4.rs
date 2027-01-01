@@ -7,7 +7,7 @@ use qanas_radius::radius::mschapv2::{
     MS_CHAP_CHALLENGE, MS_MPPE_RECV_KEY, MS_MPPE_SEND_KEY, VENDOR_MICROSOFT,
 };
 use qanas_radius::radius::packet::{
-    RadiusAttr, RadiusPacket, ACCT_STATUS_START, ACCT_STATUS_STOP, ATTR_ACCT_INPUT_GIGAWORDS,
+    RadiusAttr, RadiusPacket, ACCT_STATUS_INTERIM_UPDATE, ACCT_STATUS_START, ACCT_STATUS_STOP, ATTR_ACCT_INPUT_GIGAWORDS,
     ATTR_ACCT_INPUT_OCTETS, ATTR_ACCT_INTERIM_INTERVAL, ATTR_ACCT_OUTPUT_GIGAWORDS,
     ATTR_ACCT_OUTPUT_OCTETS, ATTR_ACCT_SESSION_ID, ATTR_ACCT_SESSION_TIME, ATTR_ACCT_STATUS_TYPE,
     ATTR_FRAMED_IP_ADDRESS, ATTR_FRAMED_POOL, ATTR_USER_NAME, ATTR_USER_PASSWORD,
@@ -1413,5 +1413,243 @@ async fn ftp_sqldb_pull_auto_path_quick_check_retry_and_accurate_import() {
     let an_j: serde_json::Value = serde_json::from_str(&resp_an).unwrap();
     assert_eq!(an_j["activated_count"].as_i64(), Some(0));
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn sqldb_last_ip_mac_reimport_upsert_sync_dedup_and_live_acct_tracking() {
+    let (addr, state, cookie, dir) = spawn_test_server("sync_s5").await;
+    let now = chrono::Utc::now().timestamp();
+
+    let nas = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateNas {
+            input: NasInput {
+                name: "SyncNAS".into(),
+                ip_address: "127.0.0.1".into(),
+                nas_identifier: None,
+                secret: "syncsec".into(),
+                ros_version: "v6".into(),
+                coa_port: 3799,
+                require_msg_auth: false,
+                is_active: true,
+            },
+            now,
+            reply,
+        })
+        .await
+        .unwrap();
+    state.nas_by_ip.insert(nas.ip_address.clone(), nas.clone());
+    state.nas_by_id.insert(nas.id, nas.clone());
+
+    // 1. Build initial sqldb with lastIp (172.16.5.42 -> AC 10 05 2A) & lastMAC (11:22:33:44:55:66)
+    let sqldb_path = dir.join("sync_sqldb");
+    {
+        let conn = Connection::open(&sqldb_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE limitation (id INTEGER PRIMARY KEY, downloadLimit INTEGER, uploadLimit INTEGER, transferLimit INTEGER, rateLimit BLOB, uptimeLimit INTEGER, groupName BLOB, ipPool BLOB, addrList BLOB);
+             CREATE TABLE profile (id INTEGER PRIMARY KEY, name BLOB, validity INTEGER, startsAt BLOB, price INTEGER, nameForUser BLOB, sharedUsers INTEGER);
+             CREATE TABLE pparts (id INTEGER PRIMARY KEY, profileId INTEGER, limitId INTEGER, fromTime INTEGER, tillTime INTEGER, weekdays INTEGER);
+             CREATE TABLE \"user\" (id INTEGER PRIMARY KEY, username BLOB, password BLOB, actualProfileId INTEGER, actualProfileName BLOB, uptimeUsed INTEGER, downloadUsed INTEGER, uploadUsed INTEGER, disabled INTEGER, callerId BLOB, comment BLOB, lastIp BLOB, lastMAC BLOB, profileTillTime INTEGER, lastSeenAt INTEGER);
+             CREATE TABLE userprofile (id INTEGER PRIMARY KEY, userId INTEGER, profileId INTEGER, activated INTEGER, endTime INTEGER, state INTEGER, price INTEGER);
+             CREATE TABLE session (id INTEGER PRIMARY KEY, userId INTEGER, nasPortId BLOB, callingStationId BLOB, ipUser BLOB, ipRouter BLOB, acctSessionId BLOB, terminCause BLOB, fromTime INTEGER, tillTime INTEGER, upTime INTEGER, bytesDownload INTEGER, bytesUpload INTEGER);",
+        ).unwrap();
+        conn.execute("INSERT INTO limitation VALUES (1, 0, 0, 500000000, NULL, 3600, X'68732D73796E63', NULL, NULL)", []).unwrap();
+        conn.execute("INSERT INTO profile VALUES (10, X'53796E635061636B', 86400, X'6C6F676F6E', 10000, X'5350', 1)", []).unwrap();
+        conn.execute("INSERT INTO pparts VALUES (1, 10, 1, 0, 86400, 127)", []).unwrap();
+        conn.execute(
+            "INSERT INTO \"user\" VALUES (1, X'53594E433031', X'707731', 10, X'53796E635061636B', 300, 1000000, 200000, 0, NULL, NULL, X'AC10052A', X'31313A32323A33333A34343A35353A3636', ?1, ?2)",
+            [now + 50_000, now - 1000],
+        ).unwrap();
+        conn.execute("INSERT INTO userprofile VALUES (11, 1, 10, ?1, ?2, 2, 10000)", [now - 2000, now + 50_000]).unwrap();
+        conn.execute("INSERT INTO session VALUES (1, 1, X'41502D31', X'31313A32323A33333A34343A35353A3636', X'AC10052A', X'C0A85801', X'732D313031', X'55736572', ?1, ?2, 300, 1000000, 200000)", [now - 1300, now - 1000]).unwrap();
+    }
+
+    async fn upload_sqldb(addr: SocketAddr, cookie: &str, bytes: &[u8], dup_policy: &str) -> serde_json::Value {
+        let bnd = "----QanasSyncBnd999";
+        let mut mp = Vec::new();
+        for (k, v) in [("dry_run", "false"), ("import_sessions", "1"), ("duplicate_policy", dup_policy)] {
+            mp.extend_from_slice(format!("--{bnd}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
+        }
+        mp.extend_from_slice(format!("--{bnd}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sqldb\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+        mp.extend_from_slice(bytes);
+        mp.extend_from_slice(format!("\r\n--{bnd}--\r\n").as_bytes());
+        let (st, body, _) = http_req(
+            addr,
+            "POST",
+            "/api/import/v6/sqldb",
+            Some(cookie),
+            Some(&mp),
+            Some(&format!("multipart/form-data; boundary={bnd}")),
+        ).await;
+        assert_eq!(st, 200, "sqldb import failed: {body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    let r1 = upload_sqldb(addr, &cookie, &std::fs::read(&sqldb_path).unwrap(), "skip").await;
+    assert_eq!(r1["imported_count"].as_u64(), Some(1));
+    assert_eq!(r1["sessions_imported"].as_u64(), Some(1));
+
+    // Search by last_ip & last_mac
+    let (st_ip, body_ip, _) = http_req(addr, "GET", "/api/vouchers?q=172.16.5.42", Some(&cookie), None, None).await;
+    assert_eq!(st_ip, 200);
+    let lip_j: serde_json::Value = serde_json::from_str(&body_ip).unwrap();
+    assert_eq!(lip_j["total"].as_i64(), Some(1));
+    let vid = lip_j["items"][0]["id"].as_i64().unwrap();
+    let orig_batch_id = lip_j["items"][0]["batch_id"].as_i64().unwrap();
+
+    let (st_mac, body_mac, _) = http_req(addr, "GET", "/api/vouchers?q=11:22:33:44:55:66", Some(&cookie), None, None).await;
+    assert_eq!(st_mac, 200);
+    let lmac_j: serde_json::Value = serde_json::from_str(&body_mac).unwrap();
+    assert_eq!(lmac_j["total"].as_i64(), Some(1));
+
+    let (st_det, body_det, _) = http_req(addr, "GET", &format!("/api/vouchers/{vid}/details"), Some(&cookie), None, None).await;
+    assert_eq!(st_det, 200);
+    let det_j: serde_json::Value = serde_json::from_str(&body_det).unwrap();
+    assert_eq!(det_j["voucher"]["last_ip"].as_str(), Some("172.16.5.42"));
+    assert_eq!(det_j["voucher"]["last_mac"].as_str(), Some("11:22:33:44:55:66"));
+    assert!(det_j["voucher"]["locked_mac"].is_null());
+    assert!(det_j["voucher"]["framed_ip_address"].is_null());
+
+    // 2. Modify sqldb usage + lastIp (172.16.5.99) + lastMAC (AA:BB:CC:DD:EE:11) + profile limits + 1 duplicate session (s-101) + 1 new session (s-102)
+    {
+        let conn = Connection::open(&sqldb_path).unwrap();
+        conn.execute("UPDATE limitation SET transferLimit = 900000000, uptimeLimit = 7200 WHERE id = 1", []).unwrap();
+        conn.execute(
+            "UPDATE \"user\" SET uptimeUsed = 900, downloadUsed = 8000000, lastIp = X'AC100563', lastMAC = X'41413A42423A43433A44443A45453A3131', lastSeenAt = ?1 WHERE id = 1",
+            [now - 100],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO session VALUES (2, 1, X'41502D32', X'41413A42423A43433A44443A45453A3131', X'AC100563', X'C0A85801', X'732D313032', X'55736572', ?1, ?2, 600, 7000000, 0)",
+            [now - 700, now - 100],
+        ).unwrap();
+    }
+
+    let r2 = upload_sqldb(addr, &cookie, &std::fs::read(&sqldb_path).unwrap(), "update").await;
+    assert_eq!(r2["imported_count"].as_u64(), Some(0));
+    assert_eq!(r2["updated_count"].as_u64(), Some(1));
+    assert!(r2["batch_id"].is_null(), "pure update sync must NOT return/create a batch");
+    assert_eq!(r2["sessions_imported"].as_u64(), Some(1), "only the 1 new session (s-102) should be inserted; s-101 deduplicated");
+
+    {
+        let conn = Connection::open(dir.join("qanas_radius.db")).unwrap();
+        let bcnt: i64 = conn.query_row("SELECT COUNT(*) FROM batches", [], |r| r.get(0)).unwrap();
+        assert_eq!(bcnt, 1, "no empty batch row may be created on pure update");
+        let shcnt: i64 = conn.query_row("SELECT COUNT(*) FROM session_history", [], |r| r.get(0)).unwrap();
+        assert_eq!(shcnt, 2, "session_history must contain exactly 2 unique sessions");
+
+        let (v_bid, v_up, v_out, v_lip, v_lmac): (i64, i64, i64, Option<String>, Option<String>) = conn.query_row(
+            "SELECT batch_id, uptime_used_sec, bytes_out, last_ip, last_mac FROM vouchers WHERE id = ?1",
+            [vid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        ).unwrap();
+        assert_eq!(v_bid, orig_batch_id);
+        assert_eq!(v_up, 900);
+        assert_eq!(v_out, 8_000_000);
+        assert_eq!(v_lip.as_deref(), Some("172.16.5.99"));
+        assert_eq!(v_lmac.as_deref(), Some("AA:BB:CC:DD:EE:11"));
+
+        let cached_p = state
+            .profiles_by_id
+            .iter()
+            .find(|e| e.value().name == "SyncPack")
+            .unwrap()
+            .value()
+            .clone();
+        assert_eq!(cached_p.quota_limit_bytes, 900_000_000, "RAM profile cache must update immediately on re-import");
+        assert_eq!(cached_p.uptime_limit_sec, 7200);
+    }
+
+    // 3. Test live Accounting-Start / Interim-Update / Stop updates vouchers.last_ip & last_mac
+    let acct_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let acct_addr = acct_sock.local_addr().unwrap();
+    let (sd_tx, mut sd_rx) = watch::channel(false);
+    {
+        let st_c = state.clone();
+        let sk_c = acct_sock.clone();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 4096];
+            loop {
+                tokio::select! {
+                    _ = sd_rx.changed() => { if *sd_rx.borrow() { break; } }
+                    res = sk_c.recv_from(&mut buf) => {
+                        if let Ok((len, peer)) = res {
+                            let s2 = st_c.clone();
+                            let k2 = sk_c.clone();
+                            let d = buf[..len].to_vec();
+                            tokio::spawn(async move { radius::acct::handle_accounting_request(s2, k2, peer, d).await; });
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    async fn send_acct(acct_addr: SocketAddr, id: u8, stype: u32, ip: Ipv4Addr, mac: &str) {
+        let cli = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut req_auth = [0u8; 16];
+        let attrs = vec![
+            RadiusAttr { attr_type: ATTR_ACCT_STATUS_TYPE, value: stype.to_be_bytes().to_vec() },
+            RadiusAttr { attr_type: ATTR_ACCT_SESSION_ID, value: b"live-s-1".to_vec() },
+            RadiusAttr { attr_type: ATTR_USER_NAME, value: b"SYNC01".to_vec() },
+            RadiusAttr { attr_type: ATTR_FRAMED_IP_ADDRESS, value: ip.octets().to_vec() },
+            RadiusAttr { attr_type: 31, value: mac.as_bytes().to_vec() }, // Calling-Station-Id
+            RadiusAttr { attr_type: ATTR_ACCT_SESSION_TIME, value: 60u32.to_be_bytes().to_vec() },
+        ];
+        let mut out = vec![CODE_ACCOUNTING_REQUEST, id, 0, 0];
+        out.extend_from_slice(&req_auth);
+        for a in &attrs {
+            out.push(a.attr_type);
+            out.push((2 + a.value.len()) as u8);
+            out.extend_from_slice(&a.value);
+        }
+        let l = (out.len() as u16).to_be_bytes();
+        out[2] = l[0];
+        out[3] = l[1];
+        let mut h = Md5::new();
+        h.update(&out);
+        h.update(b"syncsec");
+        req_auth.copy_from_slice(&h.finalize());
+        out[4..20].copy_from_slice(&req_auth);
+        cli.send_to(&out, acct_addr).await.unwrap();
+        let mut r = [0u8; 1024];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), cli.recv_from(&mut r)).await.unwrap().unwrap();
+        assert_eq!(r[0], CODE_ACCOUNTING_RESPONSE);
+        assert!(n >= 20);
+    }
+
+    send_acct(acct_addr, 1, ACCT_STATUS_START, Ipv4Addr::new(10, 20, 30, 40), "DE:AD:BE:EF:00:01").await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    {
+        let conn = Connection::open(dir.join("qanas_radius.db")).unwrap();
+        let (ip, mac): (Option<String>, Option<String>) = conn.query_row(
+            "SELECT last_ip, last_mac FROM vouchers WHERE id = ?1", [vid], |r| Ok((r.get(0)?, r.get(1)?))
+        ).unwrap();
+        assert_eq!(ip.as_deref(), Some("10.20.30.40"));
+        assert_eq!(mac.as_deref(), Some("DE:AD:BE:EF:00:01"));
+    }
+
+    send_acct(acct_addr, 2, ACCT_STATUS_INTERIM_UPDATE, Ipv4Addr::new(10, 20, 30, 41), "DE:AD:BE:EF:00:99").await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    {
+        let conn = Connection::open(dir.join("qanas_radius.db")).unwrap();
+        let (ip, mac): (Option<String>, Option<String>) = conn.query_row(
+            "SELECT last_ip, last_mac FROM vouchers WHERE id = ?1", [vid], |r| Ok((r.get(0)?, r.get(1)?))
+        ).unwrap();
+        assert_eq!(ip.as_deref(), Some("10.20.30.41"));
+        assert_eq!(mac.as_deref(), Some("DE:AD:BE:EF:00:99"));
+    }
+
+    send_acct(acct_addr, 3, ACCT_STATUS_STOP, Ipv4Addr::new(10, 20, 30, 42), "DE:AD:BE:EF:00:02").await;
+    {
+        let conn = Connection::open(dir.join("qanas_radius.db")).unwrap();
+        let (ip, mac): (Option<String>, Option<String>) = conn.query_row(
+            "SELECT last_ip, last_mac FROM vouchers WHERE id = ?1", [vid], |r| Ok((r.get(0)?, r.get(1)?))
+        ).unwrap();
+        assert_eq!(ip.as_deref(), Some("10.20.30.42"));
+        assert_eq!(mac.as_deref(), Some("DE:AD:BE:EF:00:02"));
+    }
+
+    let _ = sd_tx.send(true);
     let _ = std::fs::remove_dir_all(&dir);
 }

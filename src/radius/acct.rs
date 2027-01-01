@@ -103,6 +103,8 @@ pub async fn handle_accounting_request(
                 );
                 let dl_limit = v.effective_download_limit();
                 let ul_limit = v.effective_upload_limit();
+                let seen_ip = clean_ip_opt(&framed_ip);
+                let seen_mac = clean_mac_opt(&calling_station_id);
                 let sess = ActiveSession {
                     acct_session_id: sess_id,
                     nas_id: nas.id,
@@ -140,6 +142,7 @@ pub async fn handle_accounting_request(
                     expires_at: v.expires_at,
                 };
                 state.upsert_active_session(sess);
+                state.db.update_voucher_last_seen(v.id, seen_ip, seen_mac, now);
             }
             send_acct_response(&sock, peer, &pkt, &nas, include_msg_auth).await;
         }
@@ -158,6 +161,9 @@ pub async fn handle_accounting_request(
                 pkt.get_u32(ATTR_ACCT_OUTPUT_GIGAWORDS).unwrap_or(0),
             );
             let framed_ip = pkt.get_ipv4(ATTR_FRAMED_IP_ADDRESS).map(|ip| ip.to_string());
+            let mut pkt_mac = pkt.get_string(ATTR_CALLING_STATION_ID);
+            let mut eff_ip = framed_ip.clone();
+            let mut eff_mac = pkt_mac.clone();
 
             let key = (sess_id.clone(), nas.id);
             let mut voucher_id_opt: Option<i64> = None;
@@ -170,6 +176,18 @@ pub async fn handle_accounting_request(
                 s.bytes_out = s.bytes_out.max(bytes_out);
                 if framed_ip.is_some() {
                     s.framed_ip = framed_ip;
+                }
+                if eff_ip.is_none() {
+                    eff_ip = s.framed_ip.clone();
+                }
+                if let Some(m) = pkt_mac.take() {
+                    if !m.trim().is_empty() && m.trim() != "00:00:00:00:00:00" {
+                        s.calling_station_id = Some(m.clone());
+                        eff_mac = Some(m);
+                    }
+                }
+                if eff_mac.is_none() {
+                    eff_mac = s.calling_station_id.clone();
                 }
                 voucher_id_opt = Some(s.voucher_id);
             } else if let Some(raw_user) = pkt.get_string(ATTR_USER_NAME) {
@@ -237,6 +255,12 @@ pub async fn handle_accounting_request(
             }
 
             if let Some(vid) = voucher_id_opt {
+                state.db.update_voucher_last_seen(
+                    vid,
+                    clean_ip_opt(&eff_ip),
+                    clean_mac_opt(&eff_mac),
+                    now,
+                );
                 check_multi_session_limits_and_pod(Arc::clone(&state), vid, now).await;
             }
             send_acct_response(&sock, peer, &pkt, &nas, include_msg_auth).await;
@@ -462,4 +486,18 @@ async fn send_acct_response(
         include_msg_auth,
     );
     let _ = sock.send_to(&encoded, peer).await;
+}
+
+fn clean_ip_opt(ip: &Option<String>) -> Option<String> {
+    ip.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "0.0.0.0")
+        .map(str::to_string)
+}
+
+fn clean_mac_opt(mac: &Option<String>) -> Option<String> {
+    mac.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "00:00:00:00:00:00")
+        .map(str::to_string)
 }

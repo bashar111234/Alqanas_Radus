@@ -303,6 +303,12 @@ pub enum DbWriteCmd {
         voucher_id: i64,
         now: i64,
     },
+    UpdateVoucherLastSeen {
+        voucher_id: i64,
+        last_ip: Option<String>,
+        last_mac: Option<String>,
+        now: i64,
+    },
     CreatePos {
         input: PosInput,
         now: i64,
@@ -677,6 +683,21 @@ impl DbHandle {
         let _ = self
             .writer_tx
             .try_send(DbWriteCmd::TouchVoucherLastLogin { voucher_id, now });
+    }
+
+    pub fn update_voucher_last_seen(
+        &self,
+        voucher_id: i64,
+        last_ip: Option<String>,
+        last_mac: Option<String>,
+        now: i64,
+    ) {
+        let _ = self.writer_tx.try_send(DbWriteCmd::UpdateVoucherLastSeen {
+            voucher_id,
+            last_ip,
+            last_mac,
+            now,
+        });
     }
 
     pub async fn audit(&self, admin_id: Option<i64>, action: &str, target: Option<&str>, details_json: Option<String>) {
@@ -1202,6 +1223,8 @@ impl DbHandle {
                           OR CAST(COALESCE(v.serial_no, v.id) AS TEXT) = ?{exact_idx}
                           OR LOWER(COALESCE(v.password, '')) LIKE ?{contains_idx}
                           OR LOWER(COALESCE(v.locked_mac, '')) LIKE ?{contains_idx}
+                          OR LOWER(COALESCE(v.last_ip, '')) LIKE ?{contains_idx}
+                          OR LOWER(COALESCE(v.last_mac, '')) LIKE ?{contains_idx}
                           OR LOWER(COALESCE(b.batch_code, '')) LIKE ?{contains_idx})"
                     ));
                 }
@@ -1278,7 +1301,9 @@ impl DbHandle {
                             v.framed_ip_address,
                             COALESCE(NULLIF(TRIM(v.framed_pool), ''), p.framed_pool),
                             COALESCE(v.allowed_nas_id, p.allowed_nas_id),
-                            nas_allow.name
+                            nas_allow.name,
+                            v.last_ip,
+                            v.last_mac
                      FROM vouchers v
                      JOIN profiles p ON p.id = v.profile_id
                      LEFT JOIN batches b ON b.id = v.batch_id
@@ -1324,6 +1349,8 @@ impl DbHandle {
                                 COALESCE(NULLIF(TRIM(v.framed_pool), ''), p.framed_pool),
                                 COALESCE(v.allowed_nas_id, p.allowed_nas_id),
                                 nas_allow.name,
+                                v.last_ip,
+                                v.last_mac,
                                 p.mikrotik_group, v.source
                          FROM vouchers v
                          JOIN profiles p ON p.id = v.profile_id
@@ -1332,7 +1359,7 @@ impl DbHandle {
                          LEFT JOIN nas_clients nas_allow ON nas_allow.id = COALESCE(v.allowed_nas_id, p.allowed_nas_id)
                          WHERE v.id = ?1",
                         params![id],
-                        |r| Ok((map_voucher_list_item(r)?, r.get::<_, String>(36)?, r.get::<_, String>(37)?)),
+                        |r| Ok((map_voucher_list_item(r)?, r.get::<_, String>(38)?, r.get::<_, String>(39)?)),
                     )
                     .optional()?;
 
@@ -1921,6 +1948,8 @@ fn map_voucher_list_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<VoucherLis
         validity_sec: row.get(18)?,
         lock_mac_override: row.get(19)?,
         locked_mac: row.get(20)?,
+        last_ip: row.get(36)?,
+        last_mac: row.get(37)?,
         framed_ip_address: row.get(32)?,
         framed_pool: row.get(33)?,
         allowed_nas_id: row.get(34)?,
@@ -2194,14 +2223,33 @@ fn migrate_voucher_after_session_tx(
     now: i64,
     stat_date: &str,
     sector_id: Option<i64>,
+    last_ip: Option<&str>,
+    last_mac: Option<&str>,
 ) -> Result<()> {
+    let clean_ip = last_ip
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "0.0.0.0");
+    let clean_mac = last_mac
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "00:00:00:00:00:00");
     tx.execute(
         "UPDATE vouchers
          SET uptime_used_sec = uptime_used_sec + ?2,
              bytes_in = bytes_in + ?3,
-             bytes_out = bytes_out + ?4
+             bytes_out = bytes_out + ?4,
+             last_login_at = MAX(COALESCE(last_login_at, 0), ?5),
+             last_ip = COALESCE(?6, last_ip),
+             last_mac = COALESCE(?7, last_mac)
          WHERE id = ?1",
-        params![voucher_id, add_duration.max(0), add_in.max(0), add_out.max(0)],
+        params![
+            voucher_id,
+            add_duration.max(0),
+            add_in.max(0),
+            add_out.max(0),
+            now,
+            clean_ip,
+            clean_mac,
+        ],
     )?;
 
     let info = tx
@@ -2988,6 +3036,29 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
             let _ = conn.execute(
                 "UPDATE vouchers SET last_login_at = MAX(COALESCE(last_login_at, 0), ?2) WHERE id = ?1",
                 params![voucher_id, now],
+            );
+        }
+        DbWriteCmd::UpdateVoucherLastSeen {
+            voucher_id,
+            last_ip,
+            last_mac,
+            now,
+        } => {
+            let clean_ip = last_ip
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "0.0.0.0");
+            let clean_mac = last_mac
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "00:00:00:00:00:00");
+            let _ = conn.execute(
+                "UPDATE vouchers
+                 SET last_login_at = MAX(COALESCE(last_login_at, 0), ?4),
+                     last_ip = COALESCE(?2, last_ip),
+                     last_mac = COALESCE(?3, last_mac)
+                 WHERE id = ?1",
+                params![voucher_id, clean_ip, clean_mac, now],
             );
         }
         DbWriteCmd::CreatePos { input, now, reply } => {
@@ -3891,7 +3962,7 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                 }
 
                 tx.execute(
-                    "INSERT INTO session_history (
+                    "INSERT OR IGNORE INTO session_history (
                         acct_session_id, nas_id, username, voucher_id, nas_ip, sector_id,
                         framed_ip, calling_station_id, called_station_id, nas_port_id,
                         started_at, stopped_at, duration_sec, bytes_in, bytes_out, terminate_cause
@@ -3925,6 +3996,8 @@ fn handle_write_cmd(conn: &mut Connection, cmd: DbWriteCmd) {
                     cmd.stopped_at,
                     &cmd.stat_date,
                     cmd.sector_id,
+                    cmd.framed_ip.as_deref(),
+                    cmd.calling_station_id.as_deref(),
                 )?;
 
                 tx.commit()?;
@@ -4765,18 +4838,20 @@ fn execute_sqldb_import_tx(
         || !historical_sessions.is_empty()
         || !retired_codes.is_empty()
     {
+        let overwrite = duplicate_policy == "update";
         let tx = conn.transaction()?;
 
+        let prof_sel_sql = format!("SELECT {PROFILE_SELECT_COLS} FROM profiles p WHERE LOWER(TRIM(p.name)) = ?1");
         for (pname_lower, ex) in profile_extras {
             tx.execute(
                 "UPDATE profiles
-                 SET download_limit_bytes = CASE WHEN download_limit_bytes = 0 THEN ?2 ELSE download_limit_bytes END,
-                     upload_limit_bytes = CASE WHEN upload_limit_bytes = 0 THEN ?3 ELSE upload_limit_bytes END,
-                     custom_rate_limit = COALESCE(custom_rate_limit, ?4),
-                     framed_pool = COALESCE(framed_pool, ?5),
-                     address_list = COALESCE(address_list, ?6),
-                     time_window_enabled = CASE WHEN ?7 != 0 THEN 1 ELSE time_window_enabled END,
-                     allowed_hours_json = COALESCE(allowed_hours_json, ?8)
+                 SET download_limit_bytes = CASE WHEN ?9 != 0 OR download_limit_bytes = 0 THEN ?2 ELSE download_limit_bytes END,
+                     upload_limit_bytes = CASE WHEN ?9 != 0 OR upload_limit_bytes = 0 THEN ?3 ELSE upload_limit_bytes END,
+                     custom_rate_limit = CASE WHEN ?9 != 0 THEN COALESCE(?4, custom_rate_limit) ELSE COALESCE(custom_rate_limit, ?4) END,
+                     framed_pool = CASE WHEN ?9 != 0 THEN COALESCE(?5, framed_pool) ELSE COALESCE(framed_pool, ?5) END,
+                     address_list = CASE WHEN ?9 != 0 THEN COALESCE(?6, address_list) ELSE COALESCE(address_list, ?6) END,
+                     time_window_enabled = CASE WHEN ?7 != 0 THEN 1 WHEN ?9 != 0 THEN 0 ELSE time_window_enabled END,
+                     allowed_hours_json = CASE WHEN ?9 != 0 THEN COALESCE(?8, allowed_hours_json) ELSE COALESCE(allowed_hours_json, ?8) END
                  WHERE LOWER(TRIM(name)) = ?1",
                 params![
                     pname_lower,
@@ -4787,17 +4862,17 @@ fn execute_sqldb_import_tx(
                     ex.address_list,
                     if ex.time_window_enabled { 1 } else { 0 },
                     ex.allowed_hours_json,
+                    if overwrite { 1 } else { 0 },
                 ],
             )?;
-            for cp in &mut created_profiles {
-                if cp.name.trim().to_lowercase() == *pname_lower {
-                    cp.download_limit_bytes = ex.download_limit_bytes.max(0);
-                    cp.upload_limit_bytes = ex.upload_limit_bytes.max(0);
-                    cp.custom_rate_limit = cp.custom_rate_limit.clone().or_else(|| ex.rate_limit.clone());
-                    cp.framed_pool = cp.framed_pool.clone().or_else(|| ex.framed_pool.clone());
-                    cp.address_list = cp.address_list.clone().or_else(|| ex.address_list.clone());
-                    cp.time_window_enabled = ex.time_window_enabled;
-                    cp.allowed_hours_json = cp.allowed_hours_json.clone().or_else(|| ex.allowed_hours_json.clone());
+            if let Ok(Some(fresh_p)) = tx
+                .query_row(&prof_sel_sql, params![pname_lower], |r| map_profile_from_offset(r, 0))
+                .optional()
+            {
+                if let Some(pos) = created_profiles.iter().position(|p| p.id == fresh_p.id) {
+                    created_profiles[pos] = fresh_p;
+                } else if overwrite {
+                    created_profiles.push(fresh_p);
                 }
             }
         }
@@ -4805,13 +4880,20 @@ fn execute_sqldb_import_tx(
         if !voucher_extras.is_empty() {
             let mut stmt = tx.prepare_cached(
                 "UPDATE vouchers
-                 SET download_limit_bytes = CASE WHEN download_limit_bytes = 0 THEN ?2 ELSE download_limit_bytes END,
-                     upload_limit_bytes = CASE WHEN upload_limit_bytes = 0 THEN ?3 ELSE upload_limit_bytes END,
+                 SET download_limit_bytes = CASE WHEN ?8 != 0 OR download_limit_bytes = 0 THEN MAX(0, ?2) ELSE download_limit_bytes END,
+                     upload_limit_bytes = CASE WHEN ?8 != 0 OR upload_limit_bytes = 0 THEN MAX(0, ?3) ELSE upload_limit_bytes END,
                      framed_ip_address = COALESCE(framed_ip_address, ?4),
-                     framed_pool = COALESCE(framed_pool, ?5),
+                     framed_pool = COALESCE(?5, framed_pool),
                      first_login_at = COALESCE(?6, first_login_at),
-                     last_login_at = COALESCE(?7, last_login_at, ?6)
-                 WHERE username_norm = ?1",
+                     last_login_at = CASE
+                         WHEN MAX(COALESCE(last_login_at, 0), COALESCE(?7, 0), COALESCE(?6, 0)) > 0
+                         THEN MAX(COALESCE(last_login_at, 0), COALESCE(?7, 0), COALESCE(?6, 0))
+                         ELSE NULL
+                     END,
+                     last_ip = COALESCE(?9, last_ip),
+                     last_mac = COALESCE(?10, last_mac)
+                 WHERE username_norm = ?1
+                   AND (?8 != 0 OR created_at = ?11)",
             )?;
             for (uname_norm, ex) in voucher_extras {
                 stmt.execute(params![
@@ -4822,6 +4904,10 @@ fn execute_sqldb_import_tx(
                     ex.framed_pool,
                     ex.first_login_at,
                     ex.last_login_at,
+                    if overwrite { 1i64 } else { 0i64 },
+                    ex.last_ip,
+                    ex.last_mac,
+                    now,
                 ])?;
             }
         }
@@ -4837,7 +4923,7 @@ fn execute_sqldb_import_tx(
                 }
             }
             let mut ins_stmt = tx.prepare_cached(
-                "INSERT INTO session_history (
+                "INSERT OR IGNORE INTO session_history (
                     acct_session_id, nas_id, username, voucher_id, nas_ip, sector_id,
                     framed_ip, calling_station_id, called_station_id, nas_port_id,
                     started_at, stopped_at, duration_sec, bytes_in, bytes_out, terminate_cause
@@ -4846,7 +4932,7 @@ fn execute_sqldb_import_tx(
             for chunk in historical_sessions.chunks(1000) {
                 for s in chunk {
                     let vid = user_map.get(&s.username_norm).copied();
-                    ins_stmt.execute(params![
+                    let inserted = ins_stmt.execute(params![
                         s.acct_session_id,
                         s.username_norm,
                         vid,
@@ -4861,7 +4947,7 @@ fn execute_sqldb_import_tx(
                         s.bytes_out.max(0),
                         s.terminate_cause,
                     ])?;
-                    sessions_imported += 1;
+                    sessions_imported += inserted;
                 }
             }
         }
@@ -4982,7 +5068,7 @@ fn migrate_session_list_tx(
         }
 
         tx.execute(
-            "INSERT INTO session_history (
+            "INSERT OR IGNORE INTO session_history (
                 acct_session_id, nas_id, username, voucher_id, nas_ip, sector_id,
                 framed_ip, calling_station_id, called_station_id, nas_port_id,
                 started_at, stopped_at, duration_sec, bytes_in, bytes_out, terminate_cause
@@ -5016,6 +5102,8 @@ fn migrate_session_list_tx(
             now,
             stat_date,
             s.sector_id,
+            s.framed_ip.as_deref(),
+            s.calling_station_id.as_deref(),
         )?;
         migrated += 1;
     }
@@ -5322,10 +5410,44 @@ fn execute_import_tx(
         }
     }
 
-    let mut created_profiles = Vec::new();
+    let overwrite = duplicate_policy == "update";
+    let mut touched_profiles = Vec::new();
+    let mut profiles_created = 0usize;
+    let prof_sel_sql = format!("SELECT {PROFILE_SELECT_COLS} FROM profiles p WHERE p.id = ?1");
+
     for spec in &bundle.profiles {
         let key = spec.name.trim().to_lowercase();
-        if resolved_profiles.contains_key(&key) {
+        if let Some(&existing_pid) = resolved_profiles.get(&key) {
+            if overwrite {
+                let shared = spec.shared_users.max(options.default_shared_users.unwrap_or(1));
+                tx.execute(
+                    "UPDATE profiles
+                     SET mikrotik_group = CASE WHEN TRIM(?2) != '' THEN ?2 ELSE mikrotik_group END,
+                         price = CASE WHEN ?3 > 0 THEN ?3 ELSE price END,
+                         accounting_price = CASE WHEN ?3 > 0 THEN ?3 ELSE accounting_price END,
+                         printed_price = CASE WHEN ?3 > 0 THEN ?3 ELSE printed_price END,
+                         validity_sec = ?4,
+                         uptime_limit_sec = ?5,
+                         quota_limit_bytes = ?6,
+                         shared_users = CASE WHEN ?7 > 1 THEN ?7 ELSE shared_users END
+                     WHERE id = ?1",
+                    params![
+                        existing_pid,
+                        spec.mikrotik_group,
+                        spec.price,
+                        spec.validity_sec,
+                        spec.uptime_limit_sec,
+                        spec.quota_limit_bytes,
+                        shared,
+                    ],
+                )?;
+                if let Ok(Some(fresh_p)) = tx
+                    .query_row(&prof_sel_sql, params![existing_pid], |r| map_profile_from_offset(r, 0))
+                    .optional()
+                {
+                    touched_profiles.push(fresh_p);
+                }
+            }
             continue;
         }
         let shared = spec.shared_users.max(options.default_shared_users.unwrap_or(1));
@@ -5350,7 +5472,8 @@ fn execute_import_tx(
         )?;
         let pid = tx.last_insert_rowid();
         resolved_profiles.insert(key, pid);
-        created_profiles.push(Profile {
+        profiles_created += 1;
+        touched_profiles.push(Profile {
             id: pid,
             name: spec.name.clone(),
             mikrotik_group: spec.mikrotik_group.clone(),
@@ -5392,14 +5515,14 @@ fn execute_import_tx(
                 source: source.to_string(),
                 batch_id: None,
                 batch_code: None,
-                profiles_created: created_profiles.len(),
+                profiles_created,
                 imported_count: 0,
                 skipped_duplicates: 0,
                 updated_count: 0,
                 retired_expired_count: 0,
                 warnings: bundle.warnings,
             },
-            created_profiles,
+            touched_profiles,
         ));
     }
 
@@ -5410,8 +5533,7 @@ fn execute_import_tx(
         .or_else(|| resolved_profiles.values().next().copied())
         .ok_or_else(|| anyhow!("لا توجد باقة صالحة لربط الكروت المستوردة"))?;
 
-    let quantity = bundle.vouchers.len() as i64;
-    let (batch_id, effective_batch_code, effective_reseller_id) = if let Some(target_bid) = options.append_batch_id {
+    let append_target: Option<(i64, String, Option<i64>)> = if let Some(target_bid) = options.append_batch_id {
         let row = tx
             .query_row(
                 "SELECT batch_code, reseller_id FROM batches WHERE id = ?1",
@@ -5420,27 +5542,23 @@ fn execute_import_tx(
             )
             .optional()?
             .ok_or_else(|| anyhow!("رقم الدفعة المحدد للإلحاق غير موجود (#{target_bid})"))?;
-        tx.execute(
-            "UPDATE batches SET quantity = quantity + ?2, last_printed_at = ?3 WHERE id = ?1",
-            params![target_bid, quantity, now],
-        )?;
-        (target_bid, row.0, options.reseller_id.or(row.1))
+        Some((target_bid, row.0, options.reseller_id.or(row.1)))
     } else {
-        tx.execute(
-            "INSERT INTO batches (batch_code, profile_id, reseller_id, prefix, quantity, unit_price, is_frozen, is_archived, print_count, last_printed_at, template_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 0, 1, ?6, ?7, ?6)",
-            params![batch_code, primary_profile_id, options.reseller_id, source, quantity, now, options.template_id],
-        )?;
-        (tx.last_insert_rowid(), batch_code.to_string(), options.reseller_id)
+        None
     };
 
-    let start_serial = allocate_serials_tx(&tx, quantity)?;
+    let mut lazy_batch: Option<(i64, String, Option<i64>)> = None;
+    let mut next_serial_opt: Option<i64> = None;
     let mut imported_count = 0usize;
     let mut skipped_duplicates = 0usize;
     let mut updated_count = 0usize;
-    let overwrite = duplicate_policy == "update";
+    let mut seen_in_file: std::collections::HashSet<String> =
+        std::collections::HashSet::with_capacity(bundle.vouchers.len());
 
     {
+        let mut exists_stmt = tx.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM vouchers WHERE username_norm = ?1)",
+        )?;
         let mut insert_stmt = tx.prepare_cached(
             "INSERT OR IGNORE INTO vouchers (
                 username, username_norm, password, profile_id, batch_id, reseller_id, status,
@@ -5458,48 +5576,70 @@ fn execute_import_tx(
                 bytes_out = ?7,
                 locked_mac = COALESCE(?8, locked_mac),
                 expires_at = COALESCE(?9, expires_at),
+                expired_at = CASE WHEN ?4 LIKE 'expired_%' THEN COALESCE(expired_at, ?11) ELSE NULL END,
                 source = ?10
              WHERE username_norm = ?1",
         )?;
 
-        for (idx, v) in bundle.vouchers.iter().enumerate() {
+        for v in &bundle.vouchers {
             let pid = resolved_profiles
                 .get(&v.profile_name.trim().to_lowercase())
                 .copied()
                 .unwrap_or(primary_profile_id);
             let username = v.username.trim();
             let username_norm = username.to_lowercase();
-            // Never stamp `now` on imported vouchers: real activation time comes from `sqldb`/API if known, else NULL.
-            let first_login_at: Option<i64> = None;
+            let first_in_file = seen_in_file.insert(username_norm.clone());
+            let already_exists: bool = exists_stmt.query_row(params![username_norm], |r| r.get(0))?;
             let expired_at = if v.status.starts_with("expired_") { Some(now) } else { None };
-            let serial_no = start_serial + idx as i64;
 
-            let inserted = insert_stmt.execute(params![
-                username,
-                username_norm,
-                v.password,
-                pid,
-                batch_id,
-                effective_reseller_id,
-                v.status,
-                v.uptime_used_sec,
-                v.bytes_in,
-                v.bytes_out,
-                options.lock_mac_override,
-                v.locked_mac,
-                now,
-                first_login_at,
-                first_login_at,
-                v.expires_at,
-                expired_at,
-                serial_no,
-                v.comment,
-                source,
-            ])?;
+            if !already_exists && first_in_file {
+                if lazy_batch.is_none() {
+                    if let Some((tbid, ref tbcode, tres)) = append_target {
+                        lazy_batch = Some((tbid, tbcode.clone(), tres));
+                    } else {
+                        tx.execute(
+                            "INSERT INTO batches (batch_code, profile_id, reseller_id, prefix, quantity, unit_price, is_frozen, is_archived, print_count, last_printed_at, template_id, created_at)
+                             VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0, 1, ?5, ?6, ?5)",
+                            params![batch_code, primary_profile_id, options.reseller_id, source, now, options.template_id],
+                        )?;
+                        lazy_batch = Some((tx.last_insert_rowid(), batch_code.to_string(), options.reseller_id));
+                    }
+                }
+                let (batch_id, _, effective_reseller_id) = lazy_batch.as_ref().unwrap();
+                if next_serial_opt.is_none() {
+                    next_serial_opt = Some(allocate_serials_tx(&tx, 0)?);
+                }
+                let serial_no = *next_serial_opt.as_ref().unwrap();
+                *next_serial_opt.as_mut().unwrap() += 1;
 
-            if inserted > 0 {
-                imported_count += 1;
-            } else if overwrite {
+                // Never stamp `now` on imported vouchers: real activation time comes from `sqldb`/API if known, else NULL.
+                let first_login_at: Option<i64> = None;
+                let inserted = insert_stmt.execute(params![
+                    username,
+                    username_norm,
+                    v.password,
+                    pid,
+                    batch_id,
+                    effective_reseller_id,
+                    v.status,
+                    v.uptime_used_sec,
+                    v.bytes_in,
+                    v.bytes_out,
+                    options.lock_mac_override,
+                    v.locked_mac,
+                    now,
+                    first_login_at,
+                    first_login_at,
+                    v.expires_at,
+                    expired_at,
+                    serial_no,
+                    v.comment,
+                    source,
+                ])?;
+                if inserted > 0 {
+                    imported_count += 1;
+                }
+            } else if overwrite && already_exists {
                 let updated = update_stmt.execute(params![
                     username_norm,
                     v.password,
@@ -5511,8 +5651,9 @@ fn execute_import_tx(
                     v.locked_mac,
                     v.expires_at,
                     source,
+                    now,
                 ])?;
-                if updated > 0 {
+                if updated > 0 && first_in_file {
                     updated_count += 1;
                 }
             } else {
@@ -5521,20 +5662,37 @@ fn execute_import_tx(
         }
     }
 
+    if imported_count > 0 {
+        let _ = allocate_serials_tx(&tx, 0)?;
+        if let Some((bid, _, _)) = lazy_batch {
+            if options.append_batch_id.is_some() {
+                tx.execute(
+                    "UPDATE batches SET quantity = quantity + ?2, last_printed_at = ?3 WHERE id = ?1",
+                    params![bid, imported_count as i64, now],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE batches SET quantity = ?2 WHERE id = ?1",
+                    params![bid, imported_count as i64],
+                )?;
+            }
+        }
+    }
+
     tx.commit()?;
     Ok((
         ImportExecuteResponse {
             source: source.to_string(),
-            batch_id: Some(batch_id),
-            batch_code: Some(effective_batch_code),
-            profiles_created: created_profiles.len(),
+            batch_id: if imported_count > 0 { lazy_batch.as_ref().map(|b| b.0) } else { None },
+            batch_code: if imported_count > 0 { lazy_batch.as_ref().map(|b| b.1.clone()) } else { None },
+            profiles_created,
             imported_count,
             skipped_duplicates,
             updated_count,
             retired_expired_count: 0,
             warnings: bundle.warnings,
         },
-        created_profiles,
+        touched_profiles,
     ))
 }
 

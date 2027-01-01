@@ -494,7 +494,9 @@ impl RouterOsApiClient {
                 }
                 _ => None,
             };
-            if est_first_login_at.is_some() {
+            let last_ip = pick_valid_ip_attr(u, &["last-ip"]);
+            let last_mac = pick_valid_mac_attr(u, &["last-mac", "mac-address"]);
+            if est_first_login_at.is_some() || last_ip.is_some() || last_mac.is_some() {
                 voucher_extras.insert(
                     username.to_lowercase(),
                     VoucherUmExtras {
@@ -504,6 +506,8 @@ impl RouterOsApiClient {
                         framed_pool: None,
                         first_login_at: est_first_login_at,
                         last_login_at: None,
+                        last_ip,
+                        last_mac,
                     },
                 );
             }
@@ -641,6 +645,7 @@ impl RouterOsApiClient {
         }
 
         let mut vouchers = Vec::new();
+        let mut voucher_extras: HashMap<String, VoucherUmExtras> = HashMap::new();
         for u in &user_rows {
             let Some(username) = u
                 .get("name")
@@ -678,6 +683,18 @@ impl RouterOsApiClient {
             let bytes_in = u.get("total-upload").map(|s| parse_ros_bytes(s)).unwrap_or(0);
             let disabled = u.get("disabled").map(|s| matches!(s.as_str(), "true" | "yes" | "1")).unwrap_or(false);
             let locked_mac = u.get("caller-id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "00:00:00:00:00:00");
+            let last_ip = pick_valid_ip_attr(u, &["last-ip", "framed-ip"]);
+            let last_mac = pick_valid_mac_attr(u, &["last-mac", "mac-address"]);
+            if last_ip.is_some() || last_mac.is_some() {
+                voucher_extras.insert(
+                    username.to_lowercase(),
+                    VoucherUmExtras {
+                        last_ip,
+                        last_mac,
+                        ..Default::default()
+                    },
+                );
+            }
             let comment = u.get("comment").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
             let status = if disabled {
                 "disabled".to_string()
@@ -719,7 +736,7 @@ impl RouterOsApiClient {
                 warnings: Vec::new(),
             },
             profile_extras,
-            voucher_extras: HashMap::new(),
+            voucher_extras,
             sessions: Vec::new(),
             retired_codes: Vec::new(),
         })
@@ -831,12 +848,16 @@ impl RouterOsApiClient {
                 "unused".to_string()
             };
 
-            if lim_dl > 0 || lim_ul > 0 {
+            let last_ip = pick_valid_ip_attr(u, &["last-ip", "address"]);
+            let last_mac = pick_valid_mac_attr(u, &["mac-address", "last-mac"]);
+            if lim_dl > 0 || lim_ul > 0 || last_ip.is_some() || last_mac.is_some() {
                 voucher_extras.insert(
                     username.to_lowercase(),
                     VoucherUmExtras {
                         download_limit_bytes: lim_dl,
                         upload_limit_bytes: lim_ul,
+                        last_ip,
+                        last_mac,
                         ..Default::default()
                     },
                 );
@@ -1683,4 +1704,20 @@ fn hex_decode_bytes(s: &str) -> Result<Vec<u8>> {
 #[allow(dead_code)]
 fn _nas_host_port(nas: &NasClient, override_port: Option<u16>) -> (&str, u16) {
     (nas.ip_address.as_str(), override_port.unwrap_or(8728))
+}
+
+fn pick_valid_ip_attr(map: &HashMap<String, String>, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|k| map.get(*k))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "0.0.0.0")
+        .map(str::to_string)
+}
+
+fn pick_valid_mac_attr(map: &HashMap<String, String>, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|k| map.get(*k))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "00:00:00:00:00:00")
+        .map(str::to_string)
 }

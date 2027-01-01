@@ -325,6 +325,10 @@ pub struct VoucherListItem {
     pub lock_mac_override: Option<i64>,
     pub locked_mac: Option<String>,
     #[serde(default)]
+    pub last_ip: Option<String>,
+    #[serde(default)]
+    pub last_mac: Option<String>,
+    #[serde(default)]
     pub framed_ip_address: Option<String>,
     #[serde(default)]
     pub framed_pool: Option<String>,
@@ -1213,6 +1217,8 @@ pub struct VoucherUmExtras {
     pub framed_pool: Option<String>,
     pub first_login_at: Option<i64>,
     pub last_login_at: Option<i64>,
+    pub last_ip: Option<String>,
+    pub last_mac: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -168,6 +168,22 @@ struct LatestUserProfile {
     price_scaled: i64,
 }
 
+/// Decode optional MAC address from UTF-8 text/BLOB or 6-byte raw BLOB, ignoring zero MACs.
+fn decode_mac_flex(row: &rusqlite::Row<'_>, idx: usize) -> Option<String> {
+    if let Ok(ValueRef::Blob(b)) = row.get_ref(idx) {
+        if b.len() == 6 {
+            if b.iter().all(|&x| x == 0) {
+                return None;
+            }
+            return Some(format!(
+                "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                b[0], b[1], b[2], b[3], b[4], b[5]
+            ));
+        }
+    }
+    get_opt_text_or_blob(row, idx).filter(|m| m != "00:00:00:00:00:00" && !m.is_empty())
+}
+
 /// Parse RouterOS v6 User Manager `sqldb` SQLite file cleanly.
 pub fn parse_um_v6_sqldb(
     sqlite_path: &Path,
@@ -422,7 +438,7 @@ pub fn parse_um_v6_sqldb_with_options(
     // 5. Read user table
     let ucols = table_columns(&conn, "user");
     let u_sql = format!(
-        "SELECT {id}, {uname}, {pw}, {apid}, {apname}, {up}, {dl}, {ul}, {dis}, {mac}, {cmt}, {lip}, {et}, {pt}, {lsa} FROM \"user\"",
+        "SELECT {id}, {uname}, {pw}, {apid}, {apname}, {up}, {dl}, {ul}, {dis}, {mac}, {cmt}, {lip}, {et}, {pt}, {lsa}, {lmac} FROM \"user\"",
         id = pick_col(&ucols, &["id"], "rowid"),
         uname = pick_col(&ucols, &["username", "name"], "''"),
         pw = pick_col(&ucols, &["password"], "NULL"),
@@ -438,6 +454,7 @@ pub fn parse_um_v6_sqldb_with_options(
         et = pick_col(&ucols, &["endTime", "end_time"], "0"),
         pt = pick_col(&ucols, &["profileTillTime", "profile_till_time", "tillTime"], "0"),
         lsa = pick_col(&ucols, &["lastSeenAt", "last_seen_at", "lastSeen"], "0"),
+        lmac = pick_col(&ucols, &["lastMAC", "last_mac", "lastMac"], "NULL"),
     );
 
     let mut u_stmt = conn.prepare(&u_sql)?;
@@ -465,6 +482,7 @@ pub fn parse_um_v6_sqldb_with_options(
         let u_end_time = get_i64_flex(r, 12);
         let u_profile_till = get_i64_flex(r, 13);
         let u_last_seen = get_i64_flex(r, 14);
+        let last_mac = decode_mac_flex(r, 15);
         Ok((
             uid,
             username,
@@ -481,6 +499,7 @@ pub fn parse_um_v6_sqldb_with_options(
             u_end_time,
             u_profile_till,
             u_last_seen,
+            last_mac,
         ))
     })?;
 
@@ -501,6 +520,7 @@ pub fn parse_um_v6_sqldb_with_options(
             u_end_time,
             u_profile_till,
             u_last_seen,
+            last_mac,
         ) = row;
         let username = username.trim().to_string();
         if username.is_empty() {
@@ -579,6 +599,7 @@ pub fn parse_um_v6_sqldb_with_options(
         if first_login_at.is_some()
             || last_login_at.is_some()
             || last_ip.is_some()
+            || last_mac.is_some()
             || extra_p.map(|e| e.download_limit_bytes > 0 || e.upload_limit_bytes > 0).unwrap_or(false)
         {
             voucher_extras.insert(
@@ -590,6 +611,8 @@ pub fn parse_um_v6_sqldb_with_options(
                     framed_pool: extra_p.and_then(|e| e.framed_pool.clone()),
                     first_login_at,
                     last_login_at,
+                    last_ip,
+                    last_mac,
                 },
             );
         }
