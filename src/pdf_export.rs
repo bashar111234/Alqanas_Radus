@@ -28,6 +28,8 @@ enum DecodedImage {
         width: u32,
         height: u32,
         components: u8,
+        adobe_app14_cmyk: bool,
+        icc_compressed: Option<(u8, &'static str, Vec<u8>)>,
         raw: Vec<u8>,
     },
     Flate {
@@ -36,16 +38,71 @@ enum DecodedImage {
         color_space: &'static str,
         compressed: Vec<u8>,
         alpha_compressed: Option<Vec<u8>>,
+        icc_compressed: Option<(u8, &'static str, Vec<u8>)>,
     },
+}
+
+fn validate_compressed_icc(
+    compressed: &[u8],
+    expected_components: u8,
+) -> Option<(u8, &'static str, Vec<u8>)> {
+    if compressed.is_empty() {
+        return None;
+    }
+    let mut dec = ZlibDecoder::new(compressed).take(4 * 1024 * 1024);
+    let mut raw_icc = Vec::new();
+    if dec.read_to_end(&mut raw_icc).is_err() || raw_icc.len() < 20 {
+        return None;
+    }
+    let (icc_n, alt_cs) = match &raw_icc[16..20] {
+        b"GRAY" => (1u8, "/DeviceGray"),
+        b"RGB " => (3u8, "/DeviceRGB"),
+        b"CMYK" => (4u8, "/DeviceCMYK"),
+        _ => return None,
+    };
+    if icc_n != expected_components {
+        return None;
+    }
+    Some((icc_n, alt_cs, compressed.to_vec()))
+}
+
+fn validate_uncompressed_icc(
+    raw_icc: &[u8],
+    expected_components: u8,
+) -> Option<(u8, &'static str, Vec<u8>)> {
+    if raw_icc.len() < 20 {
+        return None;
+    }
+    let (icc_n, alt_cs) = match &raw_icc[16..20] {
+        b"GRAY" => (1u8, "/DeviceGray"),
+        b"RGB " => (3u8, "/DeviceRGB"),
+        b"CMYK" => (4u8, "/DeviceCMYK"),
+        _ => return None,
+    };
+    if icc_n != expected_components {
+        return None;
+    }
+    let comp = zlib_compress_default(raw_icc).ok()?;
+    Some((icc_n, alt_cs, comp))
+}
+
+struct JpegInfo {
+    width: u32,
+    height: u32,
+    components: u8,
+    adobe_app14_cmyk: bool,
+    icc_compressed: Option<(u8, &'static str, Vec<u8>)>,
 }
 
 fn parse_image(bytes: &[u8]) -> Result<DecodedImage> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
-        let (width, height, components) = parse_jpeg_dimensions(bytes)?;
+        let info = parse_jpeg_info(bytes)?;
         Ok(DecodedImage::Jpeg {
-            width,
-            height,
-            components,
+            width: info.width,
+            height: info.height,
+            components: info.components,
+            adobe_app14_cmyk: info.adobe_app14_cmyk,
+            icc_compressed: info.icc_compressed,
             raw: bytes.to_vec(),
         })
     } else if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
@@ -57,8 +114,13 @@ fn parse_image(bytes: &[u8]) -> Result<DecodedImage> {
     }
 }
 
-fn parse_jpeg_dimensions(bytes: &[u8]) -> Result<(u32, u32, u8)> {
+fn parse_jpeg_info(bytes: &[u8]) -> Result<JpegInfo> {
     let mut i = 2usize;
+    let mut dims: Option<(u32, u32, u8)> = None;
+    let mut has_adobe_app14 = false;
+    let mut icc_total: Option<u8> = None;
+    let mut icc_chunks: BTreeMap<u8, &[u8]> = BTreeMap::new();
+
     while i < bytes.len() {
         while i < bytes.len() && bytes[i] != 0xFF {
             i += 1;
@@ -87,21 +149,59 @@ fn parse_jpeg_dimensions(bytes: &[u8]) -> Result<(u32, u32, u8)> {
         if seg_len < 2 || i + seg_len > bytes.len() {
             break;
         }
-        let is_sof = matches!(
-            marker,
-            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
-        );
-        if is_sof && seg_len >= 8 {
-            let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
-            let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
-            let comps = bytes[i + 7];
-            if w > 0 && h > 0 && matches!(comps, 1 | 3 | 4) {
-                return Ok((w, h, comps));
+        let payload = &bytes[i + 2..i + seg_len];
+
+        if marker == 0xEE && payload.starts_with(b"Adobe") {
+            has_adobe_app14 = true;
+        } else if marker == 0xE2 && payload.len() > 14 && payload.starts_with(b"ICC_PROFILE\0") {
+            let seq = payload[12];
+            let total = payload[13];
+            if seq >= 1 && total >= 1 && seq <= total {
+                icc_total = Some(total);
+                icc_chunks.insert(seq, &payload[14..]);
+            }
+        } else {
+            let is_sof = matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            );
+            if dims.is_none() && is_sof && payload.len() >= 6 {
+                let h = u16::from_be_bytes([payload[1], payload[2]]) as u32;
+                let w = u16::from_be_bytes([payload[3], payload[4]]) as u32;
+                let comps = payload[5];
+                if w > 0 && h > 0 && matches!(comps, 1 | 3 | 4) {
+                    dims = Some((w, h, comps));
+                }
             }
         }
         i += seg_len;
     }
-    Err(anyhow!("تعذر قراءة أبعاد صورة JPEG في القالب"))
+
+    let (width, height, components) =
+        dims.ok_or_else(|| anyhow!("تعذر قراءة أبعاد صورة JPEG في القالب"))?;
+    let icc_compressed = if let Some(total) = icc_total {
+        if icc_chunks.len() == total as usize && (1..=total).all(|k| icc_chunks.contains_key(&k)) {
+            let mut raw_icc = Vec::new();
+            for k in 1..=total {
+                if let Some(chunk) = icc_chunks.get(&k) {
+                    raw_icc.extend_from_slice(chunk);
+                }
+            }
+            validate_uncompressed_icc(&raw_icc, components)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok(JpegInfo {
+        width,
+        height,
+        components,
+        adobe_app14_cmyk: components == 4 && has_adobe_app14,
+        icc_compressed,
+    })
 }
 
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
@@ -131,6 +231,7 @@ fn decode_png(bytes: &[u8]) -> Result<DecodedImage> {
     let mut palette: Vec<[u8; 3]> = Vec::new();
     let mut trns: Vec<u8> = Vec::new();
     let mut idat = Vec::new();
+    let mut icc_raw_compressed: Option<Vec<u8>> = None;
     let mut has_ihdr = false;
 
     while pos + 12 <= bytes.len() {
@@ -155,6 +256,13 @@ fn decode_png(bytes: &[u8]) -> Result<DecodedImage> {
             b"PLTE" => {
                 for rgb in chunk.chunks_exact(3) {
                     palette.push([rgb[0], rgb[1], rgb[2]]);
+                }
+            }
+            b"iCCP" => {
+                if let Some(nul_pos) = chunk.iter().position(|&b| b == 0) {
+                    if nul_pos + 2 < chunk.len() && chunk[nul_pos + 1] == 0 {
+                        icc_raw_compressed = Some(chunk[nul_pos + 2..].to_vec());
+                    }
                 }
             }
             b"tRNS" => {
@@ -325,6 +433,10 @@ fn decode_png(bytes: &[u8]) -> Result<DecodedImage> {
         Some(a) => Some(zlib_compress(&a)?),
         None => None,
     };
+    let expected_icc_comps: u8 = if cs == "/DeviceGray" { 1 } else { 3 };
+    let icc_compressed = icc_raw_compressed
+        .as_deref()
+        .and_then(|c| validate_compressed_icc(c, expected_icc_comps));
 
     Ok(DecodedImage::Flate {
         width,
@@ -332,11 +444,18 @@ fn decode_png(bytes: &[u8]) -> Result<DecodedImage> {
         color_space: cs,
         compressed,
         alpha_compressed,
+        icc_compressed,
     })
 }
 
 fn zlib_compress(data: &[u8]) -> Result<Vec<u8>> {
     let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+    enc.write_all(data)?;
+    Ok(enc.finish()?)
+}
+
+fn zlib_compress_default(data: &[u8]) -> Result<Vec<u8>> {
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
     enc.write_all(data)?;
     Ok(enc.finish()?)
 }
@@ -845,6 +964,30 @@ impl PdfFontsState {
         letter_spacing_pt: f64,
         data_dir: &Path,
     ) {
+        let has_invis = text.chars().any(|c| {
+            matches!(
+                c,
+                '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+            )
+        });
+        let cleaned: std::borrow::Cow<'_, str> = if has_invis {
+            std::borrow::Cow::Owned(
+                text.chars()
+                    .filter(|&c| {
+                        !matches!(
+                            c,
+                            '\u{200B}'..='\u{200F}'
+                                | '\u{202A}'..='\u{202E}'
+                                | '\u{2066}'..='\u{2069}'
+                                | '\u{FEFF}'
+                        )
+                    })
+                    .collect(),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        };
+        let text = cleaned.as_ref();
         if text.is_empty() {
             return;
         }
@@ -1610,21 +1753,53 @@ pub fn generate_batch_pdf(batch: &BatchPrintResponse, tpl: &PdfTemplateInput) ->
     )
 }
 
+fn push_icc_profile(
+    objs: &mut Vec<Vec<u8>>,
+    n: u8,
+    alternate: &str,
+    icc_compressed: &[u8],
+) -> u32 {
+    let hdr = format!(
+        "<< /N {n} /Alternate {alternate} /Filter /FlateDecode /Length {} >>\nstream\n",
+        icc_compressed.len()
+    );
+    let mut body = Vec::with_capacity(hdr.len() + icc_compressed.len() + 12);
+    body.extend_from_slice(hdr.as_bytes());
+    body.extend_from_slice(icc_compressed);
+    body.extend_from_slice(b"\nendstream");
+    objs.push(body);
+    objs.len() as u32
+}
+
 fn push_image_xobject(objs: &mut Vec<Vec<u8>>, img: &DecodedImage) -> u32 {
     match img {
         DecodedImage::Jpeg {
             width,
             height,
             components,
+            adobe_app14_cmyk,
+            icc_compressed,
             raw,
         } => {
-            let cs = match components {
-                1 => "/DeviceGray",
-                4 => "/DeviceCMYK",
-                _ => "/DeviceRGB",
+            let cs_entry = match icc_compressed {
+                Some((n, alt, ref icc_bytes)) => {
+                    let icc_id = push_icc_profile(objs, *n, alt, icc_bytes);
+                    format!("[/ICCBased {icc_id} 0 R]")
+                }
+                None => match components {
+                    1 => "/DeviceGray",
+                    4 => "/DeviceCMYK",
+                    _ => "/DeviceRGB",
+                }
+                .to_string(),
+            };
+            let decode_entry = if *components == 4 && *adobe_app14_cmyk {
+                " /Decode [1 0 1 0 1 0 1 0]"
+            } else {
+                ""
             };
             let hdr = format!(
-                "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {cs} /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+                "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {cs_entry}{decode_entry} /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
                 raw.len()
             );
             let mut body = Vec::with_capacity(hdr.len() + raw.len() + 12);
@@ -1640,7 +1815,15 @@ fn push_image_xobject(objs: &mut Vec<Vec<u8>>, img: &DecodedImage) -> u32 {
             color_space,
             compressed,
             alpha_compressed,
+            icc_compressed,
         } => {
+            let cs_entry = match icc_compressed {
+                Some((n, alt, ref icc_bytes)) => {
+                    let icc_id = push_icc_profile(objs, *n, alt, icc_bytes);
+                    format!("[/ICCBased {icc_id} 0 R]")
+                }
+                None => (*color_space).to_string(),
+            };
             let smask_obj = if let Some(ac) = alpha_compressed {
                 let ahdr = format!(
                     "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
@@ -1659,7 +1842,7 @@ fn push_image_xobject(objs: &mut Vec<Vec<u8>>, img: &DecodedImage) -> u32 {
                 .map(|id| format!(" /SMask {id} 0 R"))
                 .unwrap_or_default();
             let hdr = format!(
-                "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {color_space} /BitsPerComponent 8 /Filter /FlateDecode{smask_entry} /Length {} >>\nstream\n",
+                "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {cs_entry} /BitsPerComponent 8 /Filter /FlateDecode{smask_entry} /Length {} >>\nstream\n",
                 compressed.len()
             );
             let mut body = Vec::with_capacity(hdr.len() + compressed.len() + 12);
@@ -1673,7 +1856,7 @@ fn push_image_xobject(objs: &mut Vec<Vec<u8>>, img: &DecodedImage) -> u32 {
 }
 
 fn push_embedded_ttf_font(objs: &mut Vec<Vec<u8>>, ttf: &EmbeddedTtf) -> Result<u32> {
-    let font_stream = zlib_compress(&ttf.ttf_bytes)?;
+    let font_stream = zlib_compress_default(&ttf.ttf_bytes)?;
     let fs_hdr = format!(
         "<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n",
         font_stream.len(),

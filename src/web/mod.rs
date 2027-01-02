@@ -8,7 +8,33 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::Router;
 use std::sync::Arc;
+use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::compression::CompressionLayer;
+
+#[derive(Clone, Default)]
+struct DownloadAwareCompressPredicate(DefaultPredicate);
+
+impl Predicate for DownloadAwareCompressPredicate {
+    fn should_compress<B: axum::body::HttpBody>(&self, response: &axum::http::Response<B>) -> bool {
+        let headers = response.headers();
+        if let Some(cd) = headers.get(axum::http::header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()) {
+            if cd.to_ascii_lowercase().starts_with("attachment") {
+                return false;
+            }
+        }
+        if let Some(ct) = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()) {
+            let ct_low = ct.to_ascii_lowercase();
+            if ct_low.starts_with("application/pdf")
+                || ct_low.starts_with("text/csv")
+                || ct_low.starts_with("application/gzip")
+                || ct_low.starts_with("application/octet-stream")
+            {
+                return false;
+            }
+        }
+        self.0.should_compress(response)
+    }
+}
 
 const EMBED_INDEX: &str = include_str!("../../web/index.html");
 const EMBED_CHECK: &str = include_str!("../../web/check.html");
@@ -181,7 +207,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/auth-logs", get(api::list_auth_logs))
         .route("/api/mikrotik-script", get(api::mikrotik_script))
         .route("/api/settings", get(api::get_settings).put(api::update_settings))
-        .layer(CompressionLayer::new())
+        .layer(CompressionLayer::new().compress_when(DownloadAwareCompressPredicate::default()))
         .with_state(state)
 }
 

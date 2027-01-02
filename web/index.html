@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>القناص RADIUS — وحدة التحكم</title>
-  <link rel="stylesheet" href="/styles.css?v=4.0">
+  <link rel="stylesheet" href="/styles.css?v=4.1">
 </head>
 <body>
   <!-- شاشة تسجيل الدخول -->
@@ -2099,7 +2099,7 @@
             <option value="sequential">متسلسل 1×1</option>
             <option value="single">كرت واحد</option>
           </select>
-          <button id="pm-download-pdf-btn" type="button" class="btn btn-primary btn-sm">⬇ تنزيل PDF جاهز</button>
+          <button id="pm-download-pdf-btn" type="button" class="btn btn-primary btn-sm">⬇ تنزيل PDF جاهز (ألوان أصلية)</button>
           <button id="pm-download-csv-btn" type="button" class="btn btn-secondary btn-sm">⬇ تصدير Excel/CSV</button>
           <button id="pm-fast-chunk-btn" type="button" class="btn btn-secondary btn-sm">فتح نافذة الطباعة الضخمة السريعة</button>
           <button id="pm-print-btn" type="button" class="btn btn-secondary btn-sm">طباعة / حفظ كملف PDF</button>
@@ -2360,13 +2360,30 @@
   <!-- حاوية الطباعة الفعلية للمتصفح -->
   <div id="print-sheet-root"></div>
 
+  <!-- نافذة التقدّم والتحميل الأنيقة لكافة العمليات الثقيلة -->
+  <div id="busy-modal" class="busy-backdrop" role="dialog" aria-modal="true" aria-labelledby="busy-title">
+    <div class="busy-dialog">
+      <div class="busy-head">
+        <div class="busy-spinner" aria-hidden="true"></div>
+        <div class="busy-meta">
+          <div id="busy-title" class="busy-title">جاري التنفيذ...</div>
+          <div id="busy-sub" class="busy-sub">يرجى الانتظار...</div>
+        </div>
+        <div id="busy-pct" class="busy-pct num"></div>
+      </div>
+      <div class="busy-progress-track">
+        <div id="busy-bar" class="busy-progress-bar indeterminate"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-stack" class="toast-stack"></div>
 
   <footer class="app-fixed-footer">
     تنفيذ مكتب القناص للبرمجيات وشبكات المايكروتيك - للتواصل 772432226
   </footer>
 
-  <script src="/qrcode.js?v=4.0"></script>
-  <script src="/app.js?v=4.0"></script>
+  <script src="/qrcode.js?v=4.1"></script>
+  <script src="/app.js?v=4.1"></script>
 </body>
 </html>

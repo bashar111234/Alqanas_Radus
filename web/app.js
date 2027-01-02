@@ -164,41 +164,151 @@ function terminateCauseArabic(cause) {
   return map[raw] || raw;
 }
 
-async function downloadBlobFile(url, fallbackName, opts = {}) {
-  try {
-    const res = await fetch(url, opts);
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || `تعذر التنزيل (${res.status})`);
+const busyState = { count: 0 };
+
+function setBusyProgress(pct = null, subText = null, titleText = null) {
+  const titleEl = document.getElementById('busy-title');
+  const subEl = document.getElementById('busy-sub');
+  const barEl = document.getElementById('busy-bar');
+  const pctEl = document.getElementById('busy-pct');
+  if (titleText !== null && titleEl) titleEl.textContent = titleText;
+  if (subText !== null && subEl) subEl.textContent = subText;
+  if (barEl) {
+    if (pct === null || pct === undefined || Number.isNaN(Number(pct))) {
+      barEl.classList.add('indeterminate');
+      barEl.style.width = '42%';
+      if (pctEl) pctEl.textContent = '';
+    } else {
+      const clamped = Math.max(0, Math.min(100, Number(pct)));
+      barEl.classList.remove('indeterminate');
+      barEl.style.width = `${clamped.toFixed(1)}%`;
+      if (pctEl) pctEl.textContent = `${Math.round(clamped)}%`;
     }
-    let filename = fallbackName;
-    const disp = res.headers.get('content-disposition') || '';
-    const m = /filename="?([^";]+)"?/i.exec(disp);
-    if (m && m[1]) filename = m[1];
-    const blob = await res.blob();
-    const objUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
-    toast(`تم تنزيل ${filename}`);
-  } catch (err) {
-    toast(err.message || 'فشل تنزيل الملف', true);
   }
 }
 
-window.downloadBatchPdf = function (batchId, tplId = '', batchCode = '') {
+async function withBusy(title, sub, fn, btnEl = null) {
+  if (!btnEl && typeof window !== 'undefined' && window.event) {
+    const tgt = window.event.currentTarget || window.event.target;
+    const candidate = tgt?.closest ? tgt.closest('button') : null;
+    if (candidate) btnEl = candidate;
+  }
+  let prevDisabled = false;
+  if (btnEl && 'disabled' in btnEl) {
+    prevDisabled = !!btnEl.disabled;
+    btnEl.disabled = true;
+  }
+  busyState.count += 1;
+  const modal = document.getElementById('busy-modal');
+  setBusyProgress(null, sub || 'يرجى الانتظار...', title || 'جاري التنفيذ...');
+  modal?.classList.add('open');
+  await new Promise((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 16)));
+  try {
+    return await fn({
+      setProgress: (pct, nextSub, nextTitle = null) => setBusyProgress(pct, nextSub, nextTitle),
+    });
+  } finally {
+    busyState.count = Math.max(0, busyState.count - 1);
+    if (busyState.count === 0) {
+      modal?.classList.remove('open');
+    }
+    if (btnEl && 'disabled' in btnEl) {
+      btnEl.disabled = prevDisabled;
+    }
+  }
+}
+
+async function downloadBlobFile(url, fallbackName, opts = {}) {
+  const { busyTitle, busySub, triggerBtn, ...fetchOpts } = opts || {};
+  await withBusy(
+    busyTitle || 'جاري تجهيز وتنزيل الملف',
+    busySub || 'جاري تجهيز الملف على السيرفر...',
+    async ({ setProgress }) => {
+      try {
+        const res = await fetch(url, fetchOpts);
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `تعذر التنزيل (${res.status})`);
+        }
+        let filename = fallbackName;
+        const disp = res.headers.get('content-disposition') || '';
+        const mStar = /filename\*=(?:UTF-8''|utf-8'')([^;]+)/i.exec(disp);
+        const mPlain = /filename="?([^";]+)"?/i.exec(disp);
+        if (mStar && mStar[1]) {
+          try { filename = decodeURIComponent(mStar[1]); } catch { filename = mStar[1]; }
+        } else if (mPlain && mPlain[1]) {
+          filename = mPlain[1];
+        }
+
+        const totalBytes = Number(res.headers.get('content-length') || 0);
+        const ctype = res.headers.get('content-type') || 'application/octet-stream';
+        const fmtMb = (b) => `${(Number(b || 0) / 1048576).toFixed(2)} MB`;
+
+        let blob;
+        if (res.body && typeof res.body.getReader === 'function') {
+          const reader = res.body.getReader();
+          const chunks = [];
+          let received = 0;
+          if (totalBytes > 0) {
+            setProgress(0, `جاري التنزيل: 0.00 MB من ${fmtMb(totalBytes)}`);
+          } else {
+            setProgress(null, 'جاري استلام البيانات...');
+          }
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              received += value.byteLength;
+              if (totalBytes > 0) {
+                const pct = Math.min(100, (received / totalBytes) * 100);
+                setProgress(pct, `جاري التنزيل: ${fmtMb(received)} من ${fmtMb(totalBytes)}`);
+              } else {
+                setProgress(null, `جاري التنزيل: ${fmtMb(received)}...`);
+              }
+            }
+          }
+          setProgress(100, `اكتمل تنزيل ${fmtMb(received)} — جاري الحفظ...`);
+          blob = new Blob(chunks, { type: ctype });
+        } else {
+          blob = await res.blob();
+          setProgress(100, `اكتمل تنزيل ${fmtMb(blob.size)}`);
+        }
+
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = objUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+        toast(`تم تنزيل ${filename}`);
+      } catch (err) {
+        toast(err.message || 'فشل تنزيل الملف', true);
+      }
+    },
+    triggerBtn || null,
+  );
+}
+
+window.downloadBatchPdf = function (batchId, tplId = '', batchCode = '', btnEl = null) {
   const qs = tplId ? `?template_id=${encodeURIComponent(String(tplId))}` : '';
   const name = `batch_${(batchCode || batchId).toString().replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
-  return downloadBlobFile(`/api/batches/${batchId}/export-pdf${qs}`, name);
+  return downloadBlobFile(`/api/batches/${batchId}/export-pdf${qs}`, name, {
+    busyTitle: 'تنزيل ملف PDF جاهز (ألوان أصلية)',
+    busySub: 'جاري تجهيز الملف على السيرفر...',
+    triggerBtn: btnEl,
+  });
 };
 
-window.downloadBatchCsv = function (batchId, batchCode = '') {
+window.downloadBatchCsv = function (batchId, batchCode = '', btnEl = null) {
   const name = `batch_${(batchCode || batchId).toString().replace(/[^a-zA-Z0-9_-]/g, '_')}.csv`;
-  return downloadBlobFile(`/api/batches/${batchId}/export-csv`, name);
+  return downloadBlobFile(`/api/batches/${batchId}/export-csv`, name, {
+    busyTitle: 'تصدير ملف Excel / CSV',
+    busySub: 'جاري تجهيز الملف على السيرفر...',
+    triggerBtn: btnEl,
+  });
 };
 
 function resolvePrintTemplate(requestedTplId, profileId = null, liveTpl = null) {
@@ -1108,8 +1218,8 @@ async function loadBatches() {
           <td data-label="الحالة">${b.is_archived ? '<span class="badge badge-warn">مؤرشفة</span>' : b.is_frozen ? '<span class="badge badge-disabled">مجمدة</span>' : '<span class="badge badge-active">نشطة</span>'}</td>
           <td data-label="إجراءات">
             <button type="button" class="btn btn-primary btn-sm" onclick="reprintBatch(${b.id}, 'template')">طباعة</button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="downloadBatchPdf(${b.id}, '', '${esc(b.batch_code)}')" title="تنزيل PDF حقيقي بألوان أصلية">⬇ PDF</button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="downloadBatchCsv(${b.id}, '${esc(b.batch_code)}')" title="تصدير Excel CSV">⬇ CSV</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="downloadBatchPdf(${b.id}, '', '${esc(b.batch_code)}', this)" title="تنزيل PDF حقيقي بألوان أصلية">⬇ PDF</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="downloadBatchCsv(${b.id}, '${esc(b.batch_code)}', this)" title="تصدير Excel CSV">⬇ CSV</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="toggleFreeze(${b.id}, ${!b.is_frozen})">${b.is_frozen ? 'فك' : 'تجميد'}</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="toggleArchiveBatch(${b.id}, ${!b.is_archived})">${b.is_archived ? 'استعادة' : 'أرشفة'}</button>
           </td>
@@ -1140,6 +1250,7 @@ async function loadPrintLogs() {
 
 document.getElementById('batch-form').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const submitBtn = e.submitter || e.target?.querySelector('button[type="submit"]');
   const isAppend = document.getElementById('b-append-mode').value === 'append';
   const rawSelTpl = document.getElementById('b-template').value;
   const payload = {
@@ -1159,19 +1270,26 @@ document.getElementById('batch-form').addEventListener('submit', async (e) => {
     batch_code: document.getElementById('b-code').value.trim() || null,
     template_id: rawSelTpl === BUILTIN_SIMPLE_TEMPLATE_ID ? null : (Number(rawSelTpl || 0) || null),
   };
-  try {
-    const res = await api('/api/batches', { method: 'POST', body: JSON.stringify(payload) });
-    if (rawSelTpl === BUILTIN_SIMPLE_TEMPLATE_ID) res._selectedTplId = BUILTIN_SIMPLE_TEMPLATE_ID;
-    res.profile_id = payload.profile_id;
-    toast(`تم توليد ${fmtNum(res.cards.length)} كرت في الدفعة ${res.batch_code}`);
-    await Promise.all([loadBatches(), loadPrintLogs()]);
-    const pmode = document.getElementById('b-print-mode').value;
-    if (pmode !== 'none') {
-      openPrintPreview(res, pmode === 'fast_chunk' ? 'template' : pmode);
-    }
-  } catch (err) {
-    toast(err.message, true);
-  }
+  await withBusy(
+    `جاري توليد ${fmtNum(payload.quantity)} كرت...`,
+    'يتم إنشاء الأكواد الفريدة وحفظ الدفعة في قاعدة البيانات...',
+    async () => {
+      try {
+        const res = await api('/api/batches', { method: 'POST', body: JSON.stringify(payload) });
+        if (rawSelTpl === BUILTIN_SIMPLE_TEMPLATE_ID) res._selectedTplId = BUILTIN_SIMPLE_TEMPLATE_ID;
+        res.profile_id = payload.profile_id;
+        toast(`تم توليد ${fmtNum(res.cards.length)} كرت في الدفعة ${res.batch_code}`);
+        await Promise.all([loadBatches(), loadPrintLogs()]);
+        const pmode = document.getElementById('b-print-mode').value;
+        if (pmode !== 'none') {
+          openPrintPreview(res, pmode === 'fast_chunk' ? 'template' : pmode);
+        }
+      } catch (err) {
+        toast(err.message, true);
+      }
+    },
+    submitBtn,
+  );
 });
 
 async function toggleFreeze(id, freeze) {
@@ -1195,14 +1313,20 @@ async function toggleArchiveBatch(id, arch) {
 }
 
 async function reprintBatch(id, mode = 'template') {
-  try {
-    const res = await api(`/api/batches/${id}/print`);
-    const prof = state.profiles.find((p) => p.name === res.profile_name);
-    if (prof) res.profile_id = prof.id;
-    openPrintPreview(res, mode);
-  } catch (err) {
-    toast(err.message, true);
-  }
+  await withBusy(
+    'جاري تحميل الدفعة للطباعة...',
+    'يتم جلب بيانات وكروت الدفعة للمعاينة...',
+    async () => {
+      try {
+        const res = await api(`/api/batches/${id}/print`);
+        const prof = state.profiles.find((p) => p.name === res.profile_name);
+        if (prof) res.profile_id = prof.id;
+        openPrintPreview(res, mode);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    },
+  );
 }
 
 // ---- Studio V2 Card Templates (Single-Screen Studio + Modal Picker + Interactive Rulers & Duplex Test Print) ----
@@ -3093,11 +3217,14 @@ document.getElementById('studio-sim-modal')?.addEventListener('click', (e) => {
   if (e.target.id === 'studio-sim-modal') e.target.classList.remove('open');
 });
 
-document.getElementById('sim-download-pdf-btn')?.addEventListener('click', async () => {
+document.getElementById('sim-download-pdf-btn')?.addEventListener('click', async (e) => {
   const { id, type, cfg, liveTpl, cards, batchVal, posVal } = buildSimulatedPreviewPayload();
   await downloadBlobFile('/api/templates/preview-pdf', 'preview_a4.pdf', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    busyTitle: 'توليد صفحة A4 PDF تجريبية (ألوان أصلية)',
+    busySub: 'جاري تجهيز الملف على السيرفر...',
+    triggerBtn: e.currentTarget,
     body: JSON.stringify({
       template_id: id > 0 ? String(id) : null,
       template_type: type,
@@ -3245,7 +3372,7 @@ function renderPrintPreviewBody() {
             <div class="field-hint">الأسرع للدفعات الضخمة هو زر «تنزيل PDF جاهز» مباشرة من السيرفر بدون أي عبء على المتصفح.</div>
           </div>
           <div class="toolbar-group">
-            <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('pm-download-pdf-btn').click()">⬇ تنزيل PDF جاهز (${fmtNum(totalPages)} صفحة)</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('pm-download-pdf-btn').click()">⬇ تنزيل PDF جاهز (ألوان أصلية) (${fmtNum(totalPages)} صفحة)</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('pm-fast-chunk-btn').click()">نافذة الطباعة الضخمة السريعة</button>
           </div>
         </div>
@@ -3284,12 +3411,12 @@ document.getElementById('pm-print-btn').addEventListener('click', async () => {
   window.print();
 });
 
-document.getElementById('pm-download-pdf-btn')?.addEventListener('click', async () => {
+document.getElementById('pm-download-pdf-btn')?.addEventListener('click', async (e) => {
   const batch = state.currentPrintBatch;
   if (!batch) return;
   const tpl = getEffectivePrintTpl(batch);
   if (batch.batch_id > 0) {
-    await downloadBatchPdf(batch.batch_id, String(tpl?.id || BUILTIN_SIMPLE_TEMPLATE_ID), batch.batch_code);
+    await downloadBatchPdf(batch.batch_id, String(tpl?.id || BUILTIN_SIMPLE_TEMPLATE_ID), batch.batch_code, e.currentTarget);
     return;
   }
   const cfg = parseTplConfig(tpl);
@@ -3297,6 +3424,9 @@ document.getElementById('pm-download-pdf-btn')?.addEventListener('click', async 
   await downloadBlobFile('/api/templates/preview-pdf', 'cards_preview.pdf', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    busyTitle: 'تجهيز وتنزيل PDF (ألوان أصلية)',
+    busySub: 'جاري تجهيز الملف على السيرفر...',
+    triggerBtn: e.currentTarget,
     body: JSON.stringify({
       template_id: tidNum > 0 ? String(tidNum) : null,
       template_type: normalizeTplType(tpl?.template_type),
@@ -3309,11 +3439,11 @@ document.getElementById('pm-download-pdf-btn')?.addEventListener('click', async 
   });
 });
 
-document.getElementById('pm-download-csv-btn')?.addEventListener('click', async () => {
+document.getElementById('pm-download-csv-btn')?.addEventListener('click', async (e) => {
   const batch = state.currentPrintBatch;
   if (!batch) return;
   if (batch.batch_id > 0) {
-    await downloadBatchCsv(batch.batch_id, batch.batch_code);
+    await downloadBatchCsv(batch.batch_id, batch.batch_code, e.currentTarget);
     return;
   }
   const escCsv = (s) => {
@@ -3926,22 +4056,40 @@ document.getElementById('v-cleanup-btn').addEventListener('click', () => {
 document.getElementById('maint-cleanup-open-btn').addEventListener('click', () => document.getElementById('v-cleanup-btn').click());
 document.getElementById('cl-close').addEventListener('click', () => document.getElementById('cleanup-modal').classList.remove('open'));
 
-async function doVacuum(boxId) {
+async function doVacuum(boxId, btnEl = null) {
   if (!confirm('تنفيذ ضغط قاعدة البيانات (VACUUM & Checkpoint)؟')) return;
-  try {
-    await api('/api/maintenance/vacuum', { method: 'POST', body: '{}' });
-    toast('تم تنظيف وضغط القاعدة بنجاح');
-    await loadMaintenanceStatus(boxId);
-  } catch (err) { toast(err.message, true); }
+  await withBusy(
+    'جاري ضغط قاعدة البيانات (VACUUM)...',
+    'يتم تحرير المساحة الزائدة وإعادة ترتيب الفهارس...',
+    async () => {
+      try {
+        await api('/api/maintenance/vacuum', { method: 'POST', body: '{}' });
+        toast('تم تنظيف وضغط القاعدة بنجاح');
+        await loadMaintenanceStatus(boxId);
+      } catch (err) { toast(err.message, true); }
+    },
+    btnEl,
+  );
 }
 
-document.getElementById('maint-vacuum-btn').addEventListener('click', () => doVacuum('maint-status-box'));
-document.getElementById('cl-vacuum-btn').addEventListener('click', () => doVacuum('cl-maint-box'));
-document.getElementById('maint-backup-btn').addEventListener('click', () => {
+document.getElementById('maint-vacuum-btn').addEventListener('click', (e) => doVacuum('maint-status-box', e.currentTarget));
+document.getElementById('cl-vacuum-btn').addEventListener('click', (e) => doVacuum('cl-maint-box', e.currentTarget));
+document.getElementById('maint-backup-btn').addEventListener('click', async (e) => {
   const inc = document.getElementById('maint-include-assets')?.checked ? '1' : '0';
-  window.location.href = `/api/system/backup?include_assets=${inc}`;
+  const ext = inc === '1' ? 'tar.gz' : 'db';
+  await downloadBlobFile(`/api/system/backup?include_assets=${inc}`, `qanas-radius-backup.${ext}`, {
+    busyTitle: 'تجهيز وتنزيل النسخة الاحتياطية',
+    busySub: 'جاري تجهيز الملف على السيرفر...',
+    triggerBtn: e.currentTarget,
+  });
 });
-document.getElementById('cl-backup-btn').addEventListener('click', () => { window.location.href = '/api/system/backup?include_assets=0'; });
+document.getElementById('cl-backup-btn').addEventListener('click', async (e) => {
+  await downloadBlobFile('/api/system/backup?include_assets=0', 'qanas-radius-backup.db', {
+    busyTitle: 'تجهيز وتنزيل النسخة الاحتياطية',
+    busySub: 'جاري تجهيز الملف على السيرفر...',
+    triggerBtn: e.currentTarget,
+  });
+});
 
 function getCleanupFilter() {
   const statuses = [...document.querySelectorAll('.cl-status:checked')].map((c) => c.value);
@@ -3953,35 +4101,56 @@ function getCleanupFilter() {
   };
 }
 
-document.getElementById('cl-preview-btn').addEventListener('click', async () => {
-  try {
-    const res = await api('/api/vouchers/cleanup/preview', { method: 'POST', body: JSON.stringify(getCleanupFilter()) });
-    document.getElementById('cl-preview-result').innerHTML = `سيتم حذف <strong>${fmtNum(res.total_matching)}</strong> كرت (متخطى متصل: ${fmtNum(res.skipped_online)})`;
-    document.getElementById('cl-exec-btn').disabled = res.total_matching === 0;
-  } catch (err) { toast(err.message, true); }
+document.getElementById('cl-preview-btn').addEventListener('click', async (e) => {
+  await withBusy(
+    'جاري معاينة التنظيف المفلتر...',
+    'يتم حساب الكروت المطابقة دون حذف أي بيانات...',
+    async () => {
+      try {
+        const res = await api('/api/vouchers/cleanup/preview', { method: 'POST', body: JSON.stringify(getCleanupFilter()) });
+        document.getElementById('cl-preview-result').innerHTML = `سيتم حذف <strong>${fmtNum(res.total_matching)}</strong> كرت (متخطى متصل: ${fmtNum(res.skipped_online)})`;
+        document.getElementById('cl-exec-btn').disabled = res.total_matching === 0;
+      } catch (err) { toast(err.message, true); }
+    },
+    e.currentTarget,
+  );
 });
 
-document.getElementById('cl-exec-btn').addEventListener('click', async () => {
+document.getElementById('cl-exec-btn').addEventListener('click', async (e) => {
   if (!confirm('تأكيد حذف الكروت المنتهية؟ (daily_stats محفوظة بالكامل)')) return;
-  try {
-    const res = await api('/api/vouchers/cleanup', { method: 'POST', body: JSON.stringify(getCleanupFilter()) });
-    toast(`تم حذف ${fmtNum(res.deleted_vouchers)} كرت`);
-    document.getElementById('cl-exec-btn').disabled = true;
-    await Promise.all([loadVouchers(), loadMaintenanceStatus('cl-maint-box')]);
-  } catch (err) { toast(err.message, true); }
+  await withBusy(
+    'جاري حذف الكروت المنتهية...',
+    'يتم أرشفة أرقام الكروت وتنظيف القاعدة مع الحفاظ على الإحصائيات...',
+    async () => {
+      try {
+        const res = await api('/api/vouchers/cleanup', { method: 'POST', body: JSON.stringify(getCleanupFilter()) });
+        toast(`تم حذف ${fmtNum(res.deleted_vouchers)} كرت`);
+        document.getElementById('cl-exec-btn').disabled = true;
+        await Promise.all([loadVouchers(), loadMaintenanceStatus('cl-maint-box')]);
+      } catch (err) { toast(err.message, true); }
+    },
+    e.currentTarget,
+  );
 });
 
-document.getElementById('cl-logs-btn').addEventListener('click', async () => {
-  try {
-    const res = await api('/api/cleanup/logs', {
-      method: 'POST',
-      body: JSON.stringify({
-        session_history_days: Number(document.getElementById('cl-hist-days').value || 0),
-        auth_logs_days: Number(document.getElementById('cl-auth-days').value || 0),
-      }),
-    });
-    toast(`تم حذف ${fmtNum(res.deleted_history)} جلسة و ${fmtNum(res.deleted_auth_logs)} سجل مصادقة`);
-  } catch (err) { toast(err.message, true); }
+document.getElementById('cl-logs-btn').addEventListener('click', async (e) => {
+  await withBusy(
+    'جاري تنظيف السجلات القديمة...',
+    'يتم حذف سجلات الجلسات والمصادقة الأقدم من المدة المحددة...',
+    async () => {
+      try {
+        const res = await api('/api/cleanup/logs', {
+          method: 'POST',
+          body: JSON.stringify({
+            session_history_days: Number(document.getElementById('cl-hist-days').value || 0),
+            auth_logs_days: Number(document.getElementById('cl-auth-days').value || 0),
+          }),
+        });
+        toast(`تم حذف ${fmtNum(res.deleted_history)} جلسة و ${fmtNum(res.deleted_auth_logs)} سجل مصادقة`);
+      } catch (err) { toast(err.message, true); }
+    },
+    e.currentTarget,
+  );
 });
 
 // ---- Universal Importer (UM v6/v7 + Flexible Excel/CSV/TXT) ----
@@ -4036,44 +4205,50 @@ document.getElementById('imp-file-csv').addEventListener('change', async (e) => 
 async function inspectFlexibleSelectedFile() {
   const file = document.getElementById('flex-file').files[0];
   if (!file) return;
-  try {
-    const buf = await file.arrayBuffer();
-    const qs = new URLSearchParams({ filename: file.name });
-    const sh = document.getElementById('flex-sheet').value;
-    const dl = document.getElementById('flex-delim').value;
-    if (sh) qs.set('sheet_name', sh);
-    if (dl) qs.set('delimiter', dl);
-    const res = await fetch(`/api/import/flexible/inspect?${qs.toString()}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: buf,
-    });
-    const info = await res.json();
-    if (!res.ok) throw new Error(info.error || 'فشل فحص الملف');
-    state.flexInspect = info;
-    if (info.sheet_names?.length) {
-      document.getElementById('flex-sheet').innerHTML = info.sheet_names.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
-    } else {
-      document.getElementById('flex-sheet').innerHTML = '<option value="">ملف نصي</option>';
-    }
-    document.getElementById('flex-header').checked = !!info.has_header_guess;
+  await withBusy(
+    'جاري فحص ملف الاستيراد...',
+    'يتم تحليل أعمدة الملف واستخراج المعاينة...',
+    async () => {
+      try {
+        const buf = await file.arrayBuffer();
+        const qs = new URLSearchParams({ filename: file.name });
+        const sh = document.getElementById('flex-sheet').value;
+        const dl = document.getElementById('flex-delim').value;
+        if (sh) qs.set('sheet_name', sh);
+        if (dl) qs.set('delimiter', dl);
+        const res = await fetch(`/api/import/flexible/inspect?${qs.toString()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: buf,
+        });
+        const info = await res.json();
+        if (!res.ok) throw new Error(info.error || 'فشل فحص الملف');
+        state.flexInspect = info;
+        if (info.sheet_names?.length) {
+          document.getElementById('flex-sheet').innerHTML = info.sheet_names.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+        } else {
+          document.getElementById('flex-sheet').innerHTML = '<option value="">ملف نصي</option>';
+        }
+        document.getElementById('flex-header').checked = !!info.has_header_guess;
 
-    const colOptsRequired = info.headers.map((h, i) => `<option value="${i}">${i + 1}: ${esc(h)}</option>`).join('');
-    const colOptsOpt = '<option value="">-- غير مستخدم --</option>' + colOptsRequired;
-    document.getElementById('map-user').innerHTML = colOptsRequired;
-    ['map-pass', 'map-prof', 'map-up', 'map-dl', 'map-ul', 'map-mac', 'map-status', 'map-cmt'].forEach((id) => {
-      document.getElementById(id).innerHTML = colOptsOpt;
-    });
-    if (info.headers.length >= 2) document.getElementById('map-pass').value = '1';
-    if (info.headers.length >= 3) document.getElementById('map-prof').value = '2';
+        const colOptsRequired = info.headers.map((h, i) => `<option value="${i}">${i + 1}: ${esc(h)}</option>`).join('');
+        const colOptsOpt = '<option value="">-- غير مستخدم --</option>' + colOptsRequired;
+        document.getElementById('map-user').innerHTML = colOptsRequired;
+        ['map-pass', 'map-prof', 'map-up', 'map-dl', 'map-ul', 'map-mac', 'map-status', 'map-cmt'].forEach((id) => {
+          document.getElementById(id).innerHTML = colOptsOpt;
+        });
+        if (info.headers.length >= 2) document.getElementById('map-pass').value = '1';
+        if (info.headers.length >= 3) document.getElementById('map-prof').value = '2';
 
-    const tbl = `<table><thead><tr>${info.headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
-      <tbody>${info.preview_rows.slice(0, 6).map((r) => `<tr>${r.map((c) => `<td class="mono">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
-    document.getElementById('flex-inspect-table').innerHTML = tbl;
-    document.getElementById('flex-mapping-wrap').style.display = 'block';
-  } catch (err) {
-    toast(err.message, true);
-  }
+        const tbl = `<table><thead><tr>${info.headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+          <tbody>${info.preview_rows.slice(0, 6).map((r) => `<tr>${r.map((c) => `<td class="mono">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+        document.getElementById('flex-inspect-table').innerHTML = tbl;
+        document.getElementById('flex-mapping-wrap').style.display = 'block';
+      } catch (err) {
+        toast(err.message, true);
+      }
+    },
+  );
 }
 
 document.getElementById('flex-file').addEventListener('change', () => {
@@ -4239,61 +4414,75 @@ async function runImportRequest(dryRun) {
   });
 }
 
-document.getElementById('imp-dry-run-btn').addEventListener('click', async () => {
-  try {
-    const res = await runImportRequest(true);
-    const p = res.preview || res;
-    state.importDryRunOk = true;
-    document.getElementById('imp-exec-btn').disabled = false;
-    document.getElementById('imp-print-after-btn').style.display = 'none';
-    const warns = Array.isArray(p.warnings) ? p.warnings : [];
-    const profilesToCreate = Array.isArray(p.profiles_to_create) ? p.profiles_to_create : [];
-    const sampleRows = Array.isArray(p.sample_rows) ? p.sample_rows : [];
-    const warnHtml = warns.length ? `<div class="sub-card" style="margin-bottom:10px;border-color:var(--warn-text);">${warns.map((w) => `<div style="color:var(--warn-text);">${esc(w)}</div>`).join('')}</div>` : '';
-    const mapRows = profilesToCreate.map((sp) => `
-      <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px;">
-        <span style="min-width:150px;">باقة: <strong>${esc(sp.name)}</strong></span>
-        <select class="imp-prof-map control-input" data-src="${esc(sp.name)}" style="max-width:260px;">
-          <option value="">إنشاء باقة جديدة تلقائياً</option>
-          ${state.profiles.map((ep) => `<option value="${ep.id}">ربط بالباقة: ${esc(ep.name)}</option>`).join('')}
-        </select>
-      </div>
-    `).join('');
-    const retiredCount = Number(p.retired_expired_count || 0);
-    const ftpMetaHtml = p.resolved_path ? `<div class="sub-card" style="margin-bottom:10px;border-color:var(--ok-text);">المسار المكتشف عبر FTP: <strong class="mono">${esc(p.resolved_path)}</strong> — الحجم: <strong>${fmtBytes(Number(p.file_size_bytes || 0))}</strong></div>` : '';
-    document.getElementById('imp-preview-body').innerHTML = `
-      ${ftpMetaHtml}
-      ${warnHtml}
-      <div class="status-strip" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));">
-        <div class="status-box"><span>إجمالي السجلات</span><strong>${fmtNum(p.total_found || 0)}</strong></div>
-        <div class="status-box"><span>جديد</span><strong style="color:var(--ok-text);">${fmtNum(p.new_count || 0)}</strong></div>
-        <div class="status-box"><span>مكرر</span><strong style="color:var(--warn-text);">${fmtNum(p.duplicate_count || 0)}</strong></div>
-        ${retiredCount > 0 ? `<div class="status-box"><span>منتهي محال للتقاعد</span><strong style="color:var(--text-muted);">${fmtNum(retiredCount)}</strong></div>` : ''}
-        <div class="status-box"><span>الصيغة المكتشفة</span><strong class="mono" style="font-size:13px;">${esc(p.detected_format || '-')}</strong></div>
-      </div>
-      ${mapRows}
-      <div class="table-wrap"><table class="responsive-cards"><thead><tr><th>المستخدم</th><th>المرور</th><th>الباقة</th><th>الحالة</th><th>الوقت</th><th>التحميل</th><th>MAC</th></tr></thead>
-      <tbody>${sampleRows.map((r) => `<tr><td data-label="المستخدم" class="mono">${esc(r.username)}</td><td data-label="المرور" class="mono">${esc(r.password || '-')}</td><td data-label="الباقة">${esc(r.profile_name)}</td><td data-label="الحالة">${statusBadge(r.status)}</td><td data-label="الوقت" class="num">${fmtDuration(r.uptime_used_sec)}</td><td data-label="التحميل" class="num">${fmtBytes(r.bytes_in + r.bytes_out)}</td><td data-label="MAC" class="mono">${esc(r.locked_mac || '-')}</td></tr>`).join('')}</tbody></table></div>
-    `;
-    document.getElementById('imp-preview-panel').style.display = 'block';
-  } catch (err) { toast(err.message, true); }
+document.getElementById('imp-dry-run-btn').addEventListener('click', async (e) => {
+  await withBusy(
+    'جاري معاينة الاستيراد (Dry-Run)...',
+    'يتم فحص السجلات وقواعد البيانات من المصدر بدون تعديل القاعدة الحية...',
+    async () => {
+      try {
+        const res = await runImportRequest(true);
+        const p = res.preview || res;
+        state.importDryRunOk = true;
+        document.getElementById('imp-exec-btn').disabled = false;
+        document.getElementById('imp-print-after-btn').style.display = 'none';
+        const warns = Array.isArray(p.warnings) ? p.warnings : [];
+        const profilesToCreate = Array.isArray(p.profiles_to_create) ? p.profiles_to_create : [];
+        const sampleRows = Array.isArray(p.sample_rows) ? p.sample_rows : [];
+        const warnHtml = warns.length ? `<div class="sub-card" style="margin-bottom:10px;border-color:var(--warn-text);">${warns.map((w) => `<div style="color:var(--warn-text);">${esc(w)}</div>`).join('')}</div>` : '';
+        const mapRows = profilesToCreate.map((sp) => `
+          <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px;">
+            <span style="min-width:150px;">باقة: <strong>${esc(sp.name)}</strong></span>
+            <select class="imp-prof-map control-input" data-src="${esc(sp.name)}" style="max-width:260px;">
+              <option value="">إنشاء باقة جديدة تلقائياً</option>
+              ${state.profiles.map((ep) => `<option value="${ep.id}">ربط بالباقة: ${esc(ep.name)}</option>`).join('')}
+            </select>
+          </div>
+        `).join('');
+        const retiredCount = Number(p.retired_expired_count || 0);
+        const ftpMetaHtml = p.resolved_path ? `<div class="sub-card" style="margin-bottom:10px;border-color:var(--ok-text);">المسار المكتشف عبر FTP: <strong class="mono">${esc(p.resolved_path)}</strong> — الحجم: <strong>${fmtBytes(Number(p.file_size_bytes || 0))}</strong></div>` : '';
+        document.getElementById('imp-preview-body').innerHTML = `
+          ${ftpMetaHtml}
+          ${warnHtml}
+          <div class="status-strip" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));">
+            <div class="status-box"><span>إجمالي السجلات</span><strong>${fmtNum(p.total_found || 0)}</strong></div>
+            <div class="status-box"><span>جديد</span><strong style="color:var(--ok-text);">${fmtNum(p.new_count || 0)}</strong></div>
+            <div class="status-box"><span>مكرر</span><strong style="color:var(--warn-text);">${fmtNum(p.duplicate_count || 0)}</strong></div>
+            ${retiredCount > 0 ? `<div class="status-box"><span>منتهي محال للتقاعد</span><strong style="color:var(--text-muted);">${fmtNum(retiredCount)}</strong></div>` : ''}
+            <div class="status-box"><span>الصيغة المكتشفة</span><strong class="mono" style="font-size:13px;">${esc(p.detected_format || '-')}</strong></div>
+          </div>
+          ${mapRows}
+          <div class="table-wrap"><table class="responsive-cards"><thead><tr><th>المستخدم</th><th>المرور</th><th>الباقة</th><th>الحالة</th><th>الوقت</th><th>التحميل</th><th>MAC</th></tr></thead>
+          <tbody>${sampleRows.map((r) => `<tr><td data-label="المستخدم" class="mono">${esc(r.username)}</td><td data-label="المرور" class="mono">${esc(r.password || '-')}</td><td data-label="الباقة">${esc(r.profile_name)}</td><td data-label="الحالة">${statusBadge(r.status)}</td><td data-label="الوقت" class="num">${fmtDuration(r.uptime_used_sec)}</td><td data-label="التحميل" class="num">${fmtBytes(r.bytes_in + r.bytes_out)}</td><td data-label="MAC" class="mono">${esc(r.locked_mac || '-')}</td></tr>`).join('')}</tbody></table></div>
+        `;
+        document.getElementById('imp-preview-panel').style.display = 'block';
+      } catch (err) { toast(err.message, true); }
+    },
+    e.currentTarget,
+  );
 });
 
-document.getElementById('imp-exec-btn').addEventListener('click', async () => {
-  try {
-    const res = await runImportRequest(false);
-    const r = res.result || res;
-    let extra = '';
-    if (Number(r.retired_expired_count || 0) > 0) extra += ` / متقاعد: ${fmtNum(r.retired_expired_count)}`;
-    if (Number(r.sessions_imported || 0) > 0) extra += ` / جلسات: ${fmtNum(r.sessions_imported)}`;
-    if (r.resolved_path) extra += ` / FTP: ${r.resolved_path} (${fmtBytes(Number(r.file_size_bytes || 0))})`;
-    toast(`تم استيراد ${fmtNum(r.imported_count || 0)} كرت (تحديث: ${fmtNum(r.updated_count || 0)} / متخطى: ${fmtNum(r.skipped_duplicates || 0)}${extra})`);
-    document.getElementById('imp-exec-btn').disabled = true;
-    state.importLastBatchId = r.batch_id || null;
-    if (r.batch_id) document.getElementById('imp-print-after-btn').style.display = 'inline-flex';
-    await loadProfiles();
-    await loadBatches();
-  } catch (err) { toast(err.message, true); }
+document.getElementById('imp-exec-btn').addEventListener('click', async (e) => {
+  await withBusy(
+    'جاري تنفيذ الاستيراد وحفظ الكروت...',
+    'يتم استيراد الباقات والكروت وسجل الجلسات بأمان إلى قاعدة البيانات...',
+    async () => {
+      try {
+        const res = await runImportRequest(false);
+        const r = res.result || res;
+        let extra = '';
+        if (Number(r.retired_expired_count || 0) > 0) extra += ` / متقاعد: ${fmtNum(r.retired_expired_count)}`;
+        if (Number(r.sessions_imported || 0) > 0) extra += ` / جلسات: ${fmtNum(r.sessions_imported)}`;
+        if (r.resolved_path) extra += ` / FTP: ${r.resolved_path} (${fmtBytes(Number(r.file_size_bytes || 0))})`;
+        toast(`تم استيراد ${fmtNum(r.imported_count || 0)} كرت (تحديث: ${fmtNum(r.updated_count || 0)} / متخطى: ${fmtNum(r.skipped_duplicates || 0)}${extra})`);
+        document.getElementById('imp-exec-btn').disabled = true;
+        state.importLastBatchId = r.batch_id || null;
+        if (r.batch_id) document.getElementById('imp-print-after-btn').style.display = 'inline-flex';
+        await loadProfiles();
+        await loadBatches();
+      } catch (err) { toast(err.message, true); }
+    },
+    e.currentTarget,
+  );
 });
 
 document.getElementById('imp-print-after-btn').addEventListener('click', () => {
@@ -4335,32 +4524,40 @@ document.getElementById('hs-load-prof-btn')?.addEventListener('click', async () 
   } catch (err) { toast(err.message, true); }
 });
 
-document.getElementById('hs-create-btn')?.addEventListener('click', async () => {
-  try {
-    const conn = readMtApiConn();
-    const prof = document.getElementById('hs-profile').value.trim();
-    if (!prof) throw new Error('أدخل اسم بروفايل الهوتسبوت');
-    const res = await api('/api/hotspot/users/batch', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...conn,
-        hotspot_profile: prof,
-        quantity: Number(document.getElementById('hs-qty').value || 50),
-        prefix: document.getElementById('hs-prefix').value.trim() || null,
-        suffix: document.getElementById('hs-suffix').value.trim() || null,
-        username_len: Number(document.getElementById('hs-ulen').value || 6),
-        username_charset: document.getElementById('hs-uchar').value,
-        password_mode: document.getElementById('hs-pmode').value,
-        password_len: Number(document.getElementById('hs-plen').value || 4),
-        limit_uptime_sec: Math.round(Number(document.getElementById('hs-up-mins').value || 0) * 60),
-        limit_bytes_total: Math.round(Number(document.getElementById('hs-mb').value || 0) * 1048576),
-        price: Number(document.getElementById('hs-price').value || 0),
-      }),
-    });
-    state.hsLastBatch = res;
-    document.getElementById('hs-print-btn').style.display = res.cards?.length ? 'inline-flex' : 'none';
-    toast(`تم إنشاء ${fmtNum(res.created)} كرت هوتسبوت مباشرة على الراوتر`);
-  } catch (err) { toast(err.message, true); }
+document.getElementById('hs-create-btn')?.addEventListener('click', async (e) => {
+  const qty = Number(document.getElementById('hs-qty').value || 50);
+  await withBusy(
+    `جاري توليد وحقن ${fmtNum(qty)} كرت هوتسبوت...`,
+    'يتم إرسال الكروت مباشرة إلى راوتر المايكروتيك عبر API...',
+    async () => {
+      try {
+        const conn = readMtApiConn();
+        const prof = document.getElementById('hs-profile').value.trim();
+        if (!prof) throw new Error('أدخل اسم بروفايل الهوتسبوت');
+        const res = await api('/api/hotspot/users/batch', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...conn,
+            hotspot_profile: prof,
+            quantity: qty,
+            prefix: document.getElementById('hs-prefix').value.trim() || null,
+            suffix: document.getElementById('hs-suffix').value.trim() || null,
+            username_len: Number(document.getElementById('hs-ulen').value || 6),
+            username_charset: document.getElementById('hs-uchar').value,
+            password_mode: document.getElementById('hs-pmode').value,
+            password_len: Number(document.getElementById('hs-plen').value || 4),
+            limit_uptime_sec: Math.round(Number(document.getElementById('hs-up-mins').value || 0) * 60),
+            limit_bytes_total: Math.round(Number(document.getElementById('hs-mb').value || 0) * 1048576),
+            price: Number(document.getElementById('hs-price').value || 0),
+          }),
+        });
+        state.hsLastBatch = res;
+        document.getElementById('hs-print-btn').style.display = res.cards?.length ? 'inline-flex' : 'none';
+        toast(`تم إنشاء ${fmtNum(res.created)} كرت هوتسبوت مباشرة على الراوتر`);
+      } catch (err) { toast(err.message, true); }
+    },
+    e.currentTarget,
+  );
 });
 
 document.getElementById('hs-print-btn')?.addEventListener('click', () => {
@@ -4392,27 +4589,34 @@ document.getElementById('exp-rsc-btn')?.addEventListener('click', () => {
   window.open(`/api/export/mikrotik/rsc?${qs.toString()}`, '_blank');
 });
 
-document.getElementById('exp-push-btn')?.addEventListener('click', async () => {
+document.getElementById('exp-push-btn')?.addEventListener('click', async (e) => {
   const out = document.getElementById('exp-push-res');
-  try {
-    const conn = readMtApiConn();
-    out.textContent = 'جاري دفع الباقات والكروت بالرصيد المتبقي إلى الراوتر...';
-    const rep = await api('/api/export/mikrotik/push', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...conn,
-        target: document.getElementById('exp-target').value,
-        include_expired: document.getElementById('exp-inc-exp').checked,
-        batch_id: Number(document.getElementById('exp-batch').value || 0) || null,
-        customer: document.getElementById('exp-customer').value.trim() || 'admin',
-      }),
-    });
-    out.innerHTML = `<span style="color:var(--ok-text);">تم التصدير إلى <strong>${esc(rep.target)}</strong>: باقات (${fmtNum(rep.profiles_pushed)}) / قيود (${fmtNum(rep.limitations_created)}) / كروت (${fmtNum(rep.vouchers_pushed)})${rep.errors?.length ? ` — أخطاء: ${fmtNum(rep.errors.length)}` : ''}</span>`;
-    toast('اكتمل التصدير العكسي عبر RouterOS API');
-  } catch (err) {
-    out.innerHTML = `<span style="color:var(--err-text);">${esc(err.message)}</span>`;
-    toast(err.message, true);
-  }
+  await withBusy(
+    'جاري التصدير العكسي عبر MikroTik API...',
+    'يتم دفع الباقات والقيود والكروت بالرصيد المتبقي إلى الراوتر...',
+    async () => {
+      try {
+        const conn = readMtApiConn();
+        out.textContent = 'جاري دفع الباقات والكروت بالرصيد المتبقي إلى الراوتر...';
+        const rep = await api('/api/export/mikrotik/push', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...conn,
+            target: document.getElementById('exp-target').value,
+            include_expired: document.getElementById('exp-inc-exp').checked,
+            batch_id: Number(document.getElementById('exp-batch').value || 0) || null,
+            customer: document.getElementById('exp-customer').value.trim() || 'admin',
+          }),
+        });
+        out.innerHTML = `<span style="color:var(--ok-text);">تم التصدير إلى <strong>${esc(rep.target)}</strong>: باقات (${fmtNum(rep.profiles_pushed)}) / قيود (${fmtNum(rep.limitations_created)}) / كروت (${fmtNum(rep.vouchers_pushed)})${rep.errors?.length ? ` — أخطاء: ${fmtNum(rep.errors.length)}` : ''}</span>`;
+        toast('اكتمل التصدير العكسي عبر RouterOS API');
+      } catch (err) {
+        out.innerHTML = `<span style="color:var(--err-text);">${esc(err.message)}</span>`;
+        toast(err.message, true);
+      }
+    },
+    e.currentTarget,
+  );
 });
 
 // ---- Sessions & Full Session History ----
@@ -5570,26 +5774,47 @@ document.getElementById('tg-save-btn')?.addEventListener('click', async () => {
   } catch (err) { toast(err.message, true); }
 });
 
-document.getElementById('tg-test-btn')?.addEventListener('click', async () => {
-  try {
-    await api('/api/telegram/test', { method: 'POST' });
-    toast('تم إرسال رسالة الاختبار إلى Telegram بنجاح');
-  } catch (err) { toast(err.message, true); }
+document.getElementById('tg-test-btn')?.addEventListener('click', async (e) => {
+  await withBusy(
+    'جاري إرسال رسالة اختبار إلى Telegram...',
+    'يتم التواصل مع خادم Telegram وتجربة الصلاحيات...',
+    async () => {
+      try {
+        await api('/api/telegram/test', { method: 'POST' });
+        toast('تم إرسال رسالة الاختبار إلى Telegram بنجاح');
+      } catch (err) { toast(err.message, true); }
+    },
+    e.currentTarget,
+  );
 });
 
-document.getElementById('tg-backup-btn')?.addEventListener('click', async () => {
-  try {
-    const res = await api('/api/telegram/send-backup', { method: 'POST' });
-    toast(res.message || 'تم إرسال النسخة الاحتياطية المضغوطة بنجاح');
-    await loadSettings();
-  } catch (err) { toast(err.message, true); }
+document.getElementById('tg-backup-btn')?.addEventListener('click', async (e) => {
+  await withBusy(
+    'جاري ضغط وإرسال النسخة إلى Telegram...',
+    'يتم أخذ نسخة احتياطية متسقة وإرسالها لبوت Telegram...',
+    async () => {
+      try {
+        const res = await api('/api/telegram/send-backup', { method: 'POST' });
+        toast(res.message || 'تم إرسال النسخة الاحتياطية المضغوطة بنجاح');
+        await loadSettings();
+      } catch (err) { toast(err.message, true); }
+    },
+    e.currentTarget,
+  );
 });
 
-document.getElementById('tg-daily-report-btn')?.addEventListener('click', async () => {
-  try {
-    const res = await api('/api/telegram/send-daily-report', { method: 'POST' });
-    toast(res.message || 'تم إرسال التقرير اليومي إلى Telegram');
-  } catch (err) { toast(err.message, true); }
+document.getElementById('tg-daily-report-btn')?.addEventListener('click', async (e) => {
+  await withBusy(
+    'جاري إرسال التقرير اليومي إلى Telegram...',
+    'يتم تجميع إحصائيات اليوم والأكسسات ونقاط البيع...',
+    async () => {
+      try {
+        const res = await api('/api/telegram/send-daily-report', { method: 'POST' });
+        toast(res.message || 'تم إرسال التقرير اليومي إلى Telegram');
+      } catch (err) { toast(err.message, true); }
+    },
+    e.currentTarget,
+  );
 });
 
 // ---- Commercial Polish Pack: Auto-Refresh, Global Quick Search, Instant Vouchers, Stale Cleanup, Maintenance & Restore, Security Bans ----
@@ -5816,43 +6041,52 @@ document.getElementById('inst-save-defaults-btn')?.addEventListener('click', asy
 
 document.getElementById('inst-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  try {
-    const profileId = Number(document.getElementById('inst-profile').value);
-    const rawTplChoice = document.getElementById('inst-tpl')?.value || '__auto__';
-    const res = await api('/api/vouchers/instant', {
-      method: 'POST',
-      body: JSON.stringify({
-        profile_id: profileId,
-        quantity: Number(document.getElementById('inst-qty').value || 1),
-        reseller_id: Number(document.getElementById('inst-reseller').value || 0) || null,
-        prefix: document.getElementById('inst-prefix').value.trim() || null,
-        note: document.getElementById('inst-note').value.trim() || null,
-        charset: document.getElementById('inst-charset')?.value || 'digits',
-        username_len: clampNum(Number(document.getElementById('inst-ulen')?.value || 8), 4, 20),
-        password_mode: document.getElementById('inst-pwmode')?.value || 'none',
-        password_len: clampNum(Number(document.getElementById('inst-pwlen')?.value || 6), 4, 20),
-      }),
-    });
-    res.profile_id = profileId;
-    const resolvedTpl = resolvePrintTemplate(rawTplChoice, profileId);
-    res._selectedTplId = String(resolvedTpl.id);
-    res.template_id = resolvedTpl.id === BUILTIN_SIMPLE_TEMPLATE_ID ? null : Number(resolvedTpl.id);
-    state.lastInstantBatch = res;
-    document.getElementById('inst-result-title').textContent = `تم إصدار ${fmtNum(res.cards.length)} كرت فوري (${res.batch_code})`;
-    document.getElementById('inst-cards-list').innerHTML = res.cards.map((c) => `
-      <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);gap:8px;">
-        <div>
-          <strong class="mono" style="font-size:14px;">${esc(c.username)}</strong>
-          ${c.password ? `<span class="field-hint mono">/ ${esc(c.password)}</span>` : ''}
-          <span class="field-hint mono">#${fmtNum(c.serial_no)}</span>
-        </div>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="navigator.clipboard?.writeText('${esc(c.username)}');toast('تم نسخ الكود');">نسخ</button>
-      </div>
-    `).join('');
-    document.getElementById('inst-result-wrap').style.display = 'block';
-    toast('تم إصدار الكروت الفورية بنجاح');
-    if (state.view === 'vouchers') await loadVouchers();
-  } catch (err) { toast(err.message, true); }
+  const submitBtn = e.submitter || e.target?.querySelector('button[type="submit"]');
+  const profileId = Number(document.getElementById('inst-profile').value);
+  const qty = Number(document.getElementById('inst-qty').value || 1);
+  const rawTplChoice = document.getElementById('inst-tpl')?.value || '__auto__';
+  await withBusy(
+    `جاري إصدار ${fmtNum(qty)} كرت...`,
+    'يتم توليد الكروت الفورية وحفظ الدفعة...',
+    async () => {
+      try {
+        const res = await api('/api/vouchers/instant', {
+          method: 'POST',
+          body: JSON.stringify({
+            profile_id: profileId,
+            quantity: qty,
+            reseller_id: Number(document.getElementById('inst-reseller').value || 0) || null,
+            prefix: document.getElementById('inst-prefix').value.trim() || null,
+            note: document.getElementById('inst-note').value.trim() || null,
+            charset: document.getElementById('inst-charset')?.value || 'digits',
+            username_len: clampNum(Number(document.getElementById('inst-ulen')?.value || 8), 4, 20),
+            password_mode: document.getElementById('inst-pwmode')?.value || 'none',
+            password_len: clampNum(Number(document.getElementById('inst-pwlen')?.value || 6), 4, 20),
+          }),
+        });
+        res.profile_id = profileId;
+        const resolvedTpl = resolvePrintTemplate(rawTplChoice, profileId);
+        res._selectedTplId = String(resolvedTpl.id);
+        res.template_id = resolvedTpl.id === BUILTIN_SIMPLE_TEMPLATE_ID ? null : Number(resolvedTpl.id);
+        state.lastInstantBatch = res;
+        document.getElementById('inst-result-title').textContent = `تم إصدار ${fmtNum(res.cards.length)} كرت فوري (${res.batch_code})`;
+        document.getElementById('inst-cards-list').innerHTML = res.cards.map((c) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);gap:8px;">
+            <div>
+              <strong class="mono" style="font-size:14px;">${esc(c.username)}</strong>
+              ${c.password ? `<span class="field-hint mono">/ ${esc(c.password)}</span>` : ''}
+              <span class="field-hint mono">#${fmtNum(c.serial_no)}</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="navigator.clipboard?.writeText('${esc(c.username)}');toast('تم نسخ الكود');">نسخ</button>
+          </div>
+        `).join('');
+        document.getElementById('inst-result-wrap').style.display = 'block';
+        toast('تم إصدار الكروت الفورية بنجاح');
+        if (state.view === 'vouchers') await loadVouchers();
+      } catch (err) { toast(err.message, true); }
+    },
+    submitBtn,
+  );
 });
 
 document.getElementById('inst-copy-wa-btn')?.addEventListener('click', () => {
@@ -5868,18 +6102,18 @@ document.getElementById('inst-copy-wa-btn')?.addEventListener('click', () => {
   toast('تم نسخ الكروت بصيغة الواتساب');
 });
 
-document.getElementById('inst-download-pdf-btn')?.addEventListener('click', async () => {
+document.getElementById('inst-download-pdf-btn')?.addEventListener('click', async (e) => {
   const b = state.lastInstantBatch;
   if (!b?.batch_id) return;
   const rawTplChoice = document.getElementById('inst-tpl')?.value || '__auto__';
   const resolvedTpl = resolvePrintTemplate(rawTplChoice, b.profile_id);
-  await downloadBatchPdf(b.batch_id, String(resolvedTpl?.id || BUILTIN_SIMPLE_TEMPLATE_ID), b.batch_code);
+  await downloadBatchPdf(b.batch_id, String(resolvedTpl?.id || BUILTIN_SIMPLE_TEMPLATE_ID), b.batch_code, e.currentTarget);
 });
 
-document.getElementById('inst-download-csv-btn')?.addEventListener('click', async () => {
+document.getElementById('inst-download-csv-btn')?.addEventListener('click', async (e) => {
   const b = state.lastInstantBatch;
   if (!b?.batch_id) return;
-  await downloadBatchCsv(b.batch_id, b.batch_code);
+  await downloadBatchCsv(b.batch_id, b.batch_code, e.currentTarget);
 });
 
 document.getElementById('inst-print-btn')?.addEventListener('click', () => {
@@ -5893,55 +6127,69 @@ document.getElementById('inst-print-btn')?.addEventListener('click', () => {
   openPrintPreview(b, 'template');
 });
 
-document.getElementById('maint-run-now-btn')?.addEventListener('click', async () => {
+document.getElementById('maint-run-now-btn')?.addEventListener('click', async (e) => {
   const box = document.getElementById('maint-run-result');
-  try {
-    if (box) { box.style.display = 'block'; box.textContent = 'جاري الفحص والترحيل والصيانة...'; }
-    const rep = await api('/api/system/maintenance/run', { method: 'POST', body: '{}' });
-    const mb = (n) => `${(Number(n) / 1048576).toFixed(2)} MB`;
-    if (box) {
-      box.innerHTML = `
-        <strong>${rep.quick_check_ok ? '✅ فحص السلامة: سليم (OK)' : '⚠️ تنبيه الفحص: ' + esc(rep.quick_check_detail)}</strong>
-        <div class="field-hint" style="margin-top:6px;">
-          كروت منتهية محذوفة: <strong class="num">${fmtNum(rep.purged_vouchers)}</strong> |
-          سجلات جلسات محذوفة: <strong class="num">${fmtNum(rep.purged_history)}</strong> |
-          سجلات مصادقة محذوفة: <strong class="num">${fmtNum(rep.purged_auth_logs)}</strong><br>
-          الحجم قبل: <strong class="num">${mb(rep.db_size_before)}</strong> → بعد VACUUM: <strong class="num">${mb(rep.db_size_after)}</strong> (جميع التقارير التاريخية محفوظة 100%)
-        </div>
-      `;
-    }
-    toast('اكتملت الصيانة والفحص والضغط بنجاح');
-    await loadMaintenanceStatus('maint-status-box');
-  } catch (err) {
-    if (box) box.textContent = err.message;
-    toast(err.message, true);
-  }
+  await withBusy(
+    'جاري تشغيل الصيانة والفحص...',
+    'يتم فحص سلامة القاعدة (quick_check) وتنظيف المنتهي وضغط القاعدة...',
+    async () => {
+      try {
+        if (box) { box.style.display = 'block'; box.textContent = 'جاري الفحص والترحيل والصيانة...'; }
+        const rep = await api('/api/system/maintenance/run', { method: 'POST', body: '{}' });
+        const mb = (n) => `${(Number(n) / 1048576).toFixed(2)} MB`;
+        if (box) {
+          box.innerHTML = `
+            <strong>${rep.quick_check_ok ? '✅ فحص السلامة: سليم (OK)' : '⚠️ تنبيه الفحص: ' + esc(rep.quick_check_detail)}</strong>
+            <div class="field-hint" style="margin-top:6px;">
+              كروت منتهية محذوفة: <strong class="num">${fmtNum(rep.purged_vouchers)}</strong> |
+              سجلات جلسات محذوفة: <strong class="num">${fmtNum(rep.purged_history)}</strong> |
+              سجلات مصادقة محذوفة: <strong class="num">${fmtNum(rep.purged_auth_logs)}</strong><br>
+              الحجم قبل: <strong class="num">${mb(rep.db_size_before)}</strong> → بعد VACUUM: <strong class="num">${mb(rep.db_size_after)}</strong> (جميع التقارير التاريخية محفوظة 100%)
+            </div>
+          `;
+        }
+        toast('اكتملت الصيانة والفحص والضغط بنجاح');
+        await loadMaintenanceStatus('maint-status-box');
+      } catch (err) {
+        if (box) box.textContent = err.message;
+        toast(err.message, true);
+      }
+    },
+    e.currentTarget,
+  );
 });
 
-document.getElementById('restore-exec-btn')?.addEventListener('click', async () => {
+document.getElementById('restore-exec-btn')?.addEventListener('click', async (e) => {
   const fileEl = document.getElementById('restore-file-input');
   const resBox = document.getElementById('restore-result-box');
   const file = fileEl?.files?.[0];
   if (!file) { toast('اختر ملف نسخة احتياطية (.db أو .tar.gz) أولاً', true); return; }
   if (!confirm(`استعادة النسخة الاحتياطية "${file.name}"؟ سيتم حفظ نسخة أمان تلقائية للبيانات الحالية أولاً.`)) return;
-  try {
-    if (resBox) resBox.textContent = 'جاري التحقق من سلامة القاعدة (integrity_check) وتطبيق الاستعادة...';
-    const fd = new FormData();
-    fd.append('file', file);
-    const resp = await fetch('/api/system/restore-backup', { method: 'POST', body: fd });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || `خطأ (${resp.status})`);
-    if (resBox) {
-      resBox.textContent = `✅ تمت الاستعادة (${data.format}) | صور قوالب: ${fmtNum(data.assets_count || 0)} | إجمالي الكروت: ${fmtNum(data.total_vouchers || 0)} | نسخة الأمان: ${data.safety_backup}`;
-    }
-    fileEl.value = '';
-    toast(data.message || 'تمت استعادة النسخة بنجاح');
-    await loadAllCore();
-    await Promise.all([loadSettings(), loadMaintenanceStatus('maint-status-box')]);
-  } catch (err) {
-    if (resBox) resBox.textContent = err.message;
-    toast(err.message, true);
-  }
+  await withBusy(
+    'جاري استعادة النسخة الاحتياطية...',
+    'يتم رفع النسخة والتحقق من سلامتها (integrity_check) وتطبيقها بأمان...',
+    async () => {
+      try {
+        if (resBox) resBox.textContent = 'جاري التحقق من سلامة القاعدة (integrity_check) وتطبيق الاستعادة...';
+        const fd = new FormData();
+        fd.append('file', file);
+        const resp = await fetch('/api/system/restore-backup', { method: 'POST', body: fd });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || `خطأ (${resp.status})`);
+        if (resBox) {
+          resBox.textContent = `✅ تمت الاستعادة (${data.format}) | صور قوالب: ${fmtNum(data.assets_count || 0)} | إجمالي الكروت: ${fmtNum(data.total_vouchers || 0)} | نسخة الأمان: ${data.safety_backup}`;
+        }
+        fileEl.value = '';
+        toast(data.message || 'تمت استعادة النسخة بنجاح');
+        await loadAllCore();
+        await Promise.all([loadSettings(), loadMaintenanceStatus('maint-status-box')]);
+      } catch (err) {
+        if (resBox) resBox.textContent = err.message;
+        toast(err.message, true);
+      }
+    },
+    e.currentTarget,
+  );
 });
 
 boot();

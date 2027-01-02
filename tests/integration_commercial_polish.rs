@@ -40,6 +40,18 @@ async fn http_req_raw(
     body: Option<&[u8]>,
     content_type: Option<&str>,
 ) -> (u16, Vec<u8>, Vec<String>) {
+    http_req_raw_with_headers(addr, method, path, cookie, body, content_type, &[]).await
+}
+
+async fn http_req_raw_with_headers(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<&[u8]>,
+    content_type: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> (u16, Vec<u8>, Vec<String>) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let payload = body.unwrap_or(&[]);
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
@@ -48,6 +60,9 @@ async fn http_req_raw(
     }
     if let Some(ct) = content_type {
         req.push_str(&format!("Content-Type: {ct}\r\n"));
+    }
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
     }
     req.push_str(&format!("Content-Length: {}\r\n\r\n", payload.len()));
 
@@ -1678,18 +1693,25 @@ async fn server_pdf_export_simple_jpeg_png_preview_and_utf8_csv_with_voucher_sec
     let batch_id = batch_json["batch_id"].as_i64().unwrap();
     let first_uname = batch_json["cards"][0]["username"].as_str().unwrap().to_string();
 
-    // 1. Export CSV with UTF-8 BOM
-    let (st_csv, csv_raw, csv_hdrs) = http_req_raw(
+    // 1. Export CSV with UTF-8 BOM (verify Content-Length preserved even with Accept-Encoding: gzip)
+    let (st_csv, csv_raw, csv_hdrs) = http_req_raw_with_headers(
         http_addr,
         "GET",
         &format!("/api/batches/{batch_id}/export-csv"),
         Some(&cookie),
         None,
         None,
+        &[("Accept-Encoding", "gzip")],
     )
     .await;
     assert_eq!(st_csv, 200);
     assert!(csv_raw.starts_with(&[0xEF, 0xBB, 0xBF]), "CSV must start with UTF-8 BOM");
+    assert!(
+        csv_hdrs
+            .iter()
+            .any(|h| h.to_ascii_lowercase() == format!("content-length: {}", csv_raw.len())),
+        "expected exact content-length for CSV even with gzip client header: {csv_hdrs:?}"
+    );
     let csv_txt = String::from_utf8_lossy(&csv_raw[3..]);
     assert!(csv_txt.starts_with("التسلسل,اسم المستخدم,كلمة المرور,الباقة,السعر,نقطة البيع,الدفعة"));
     assert!(csv_txt.contains(&first_uname));
@@ -1698,25 +1720,40 @@ async fn server_pdf_export_simple_jpeg_png_preview_and_utf8_csv_with_voucher_sec
         .iter()
         .any(|h| h.to_ascii_lowercase().contains("content-disposition") && h.contains(".csv")));
 
-    // 2. Export Batch PDF with Simple Data Template (__simple__)
-    let (st_spdf, spdf_raw, spdf_hdrs) = http_req_raw(
+    // 2. Export Batch PDF with Simple Data Template (__simple__) -> ASCII only => Base-14 ONLY (no TTF embedded)
+    let (st_spdf, spdf_raw, spdf_hdrs) = http_req_raw_with_headers(
         http_addr,
         "GET",
         &format!("/api/batches/{batch_id}/export-pdf?template_id=__simple__"),
         Some(&cookie),
         None,
         None,
+        &[("Accept-Encoding", "gzip")],
     )
     .await;
     assert_eq!(st_spdf, 200);
     assert!(spdf_raw.starts_with(b"%PDF-1.4\n"), "invalid PDF header");
     assert!(spdf_raw.ends_with(b"%%EOF\n"));
     assert!(spdf_raw.windows(9).any(|w| w == b"startxref"));
+    assert!(
+        spdf_hdrs
+            .iter()
+            .any(|h| h.to_ascii_lowercase() == format!("content-length: {}", spdf_raw.len())),
+        "expected exact content-length for PDF: {spdf_hdrs:?}"
+    );
+    assert!(
+        !spdf_raw.windows(12).any(|w| w == b"/CIDFontType2"),
+        "ASCII-only simple PDF must use lightweight Base-14 fonts without embedding TrueType"
+    );
+    assert!(
+        !spdf_raw.windows(10).any(|w| w == b"/FontFile2"),
+        "ASCII-only PDF must not embed FontFile2 stream"
+    );
     assert!(spdf_hdrs
         .iter()
         .any(|h| h.to_ascii_lowercase().contains("content-disposition") && h.contains(".pdf")));
 
-    // 3. Create template, upload a JPEG front background, export batch PDF & verify /DCTDecode
+    // 3. Create template, upload a JPEG (4-comp CMYK + Adobe APP14), export batch PDF & verify /DeviceCMYK /Decode [1 0 1 0 1 0 1 0]
     let tpl_req = serde_json::json!({
         "name": "JpegExportTpl",
         "template_type": "a4_scratch",
@@ -1732,7 +1769,7 @@ async fn server_pdf_export_simple_jpeg_png_preview_and_utf8_csv_with_voucher_sec
             "cut_marks": true,
             "fields": {
                 "username": { "show": true, "x": 50, "y": 50, "size": 14, "font": "mono", "bold": true, "color": "#020617", "show_label": true },
-                "pos": { "show": true, "x": 20, "y": 80, "size": 9, "font": "sans", "bold": false, "color": "#334155" }
+                "pos": { "show": false, "x": 20, "y": 80, "size": 9, "font": "sans", "bold": false, "color": "#334155" }
             }
         }
     })
@@ -1751,17 +1788,22 @@ async fn server_pdf_export_simple_jpeg_png_preview_and_utf8_csv_with_voucher_sec
         .as_i64()
         .unwrap();
 
-    // Minimal valid baseline JPEG (SOI + SOF0 16x16 3-component RGB + EOI)
-    let jpeg_bytes: Vec<u8> = vec![
-        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03, 0x01, 0x11, 0x00,
-        0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xFF, 0xD9,
+    // Minimal valid Adobe APP14 CMYK JPEG (SOI + APP14 "Adobe" + SOF0 16x16 4-comp + EOI)
+    let jpeg_cmyk_bytes: Vec<u8> = vec![
+        0xFF, 0xD8,
+        // APP14 marker (len = 14): "Adobe" + version/flags/transform
+        0xFF, 0xEE, 0x00, 0x0E, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0x02,
+        // SOF0 marker (len = 8 + 3*4 = 20): 8-bit, 16x16, 4 components
+        0xFF, 0xC0, 0x00, 0x14, 0x08, 0x00, 0x10, 0x00, 0x10, 0x04,
+        0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0x04, 0x11, 0x00,
+        0xFF, 0xD9,
     ];
     let (st_up, _, _) = http_req_raw(
         http_addr,
         "POST",
         &format!("/api/templates/{tpl_id}/image/front"),
         Some(&cookie),
-        Some(&jpeg_bytes),
+        Some(&jpeg_cmyk_bytes),
         Some("application/octet-stream"),
     )
     .await;
@@ -1787,9 +1829,18 @@ async fn server_pdf_export_simple_jpeg_png_preview_and_utf8_csv_with_voucher_sec
         jpdf_raw.windows(9).any(|w| w == b"/Width 16"),
         "expected /Width 16 in JPEG XObject"
     );
+    let decode_pat = b"/DeviceCMYK /Decode [1 0 1 0 1 0 1 0]";
+    assert!(
+        jpdf_raw.windows(decode_pat.len()).any(|w| w == decode_pat),
+        "expected /Decode [1 0 1 0 1 0 1 0] for Adobe APP14 CMYK JPEG"
+    );
+    assert!(
+        !jpdf_raw.windows(10).any(|w| w == b"/FontFile2"),
+        "ASCII-only scratch PDF must not embed FontFile2"
+    );
 
-    // 4. Test PNG back image decoding + POST /api/templates/preview-pdf
-    let png_rgba_2x2 = {
+    // 4. Test PNG back image with iCCP RGB profile + POST /api/templates/preview-pdf
+    let png_rgba_icc_2x2 = {
         use flate2::write::ZlibEncoder;
         use flate2::Compression;
         use std::io::Write;
@@ -1807,6 +1858,19 @@ async fn server_pdf_export_simple_jpeg_png_preview_and_utf8_csv_with_voucher_sec
         ihdr.extend_from_slice(&2u32.to_be_bytes());
         ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
         push_chunk(b"IHDR", &ihdr);
+        // iCCP: profile name + NUL + compression(0) + zlib-compressed minimal ICC header ("RGB " at offset 16..20)
+        let mut fake_icc = vec![0u8; 128];
+        fake_icc[16..20].copy_from_slice(b"RGB ");
+        let mut icc_enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+        icc_enc.write_all(&fake_icc).unwrap();
+        let icc_zlib = icc_enc.finish().unwrap();
+        let mut iccp = Vec::new();
+        iccp.extend_from_slice(b"Display P3");
+        iccp.push(0); // NUL
+        iccp.push(0); // zlib deflate
+        iccp.extend_from_slice(&icc_zlib);
+        push_chunk(b"iCCP", &iccp);
+
         let raw_scanlines = [
             0u8, 255, 0, 0, 255, 0, 255, 0, 255, // row 0 (filter=0)
             0u8, 0, 0, 255, 255, 255, 255, 0, 200, // row 1 (partial alpha -> /SMask)
@@ -1823,7 +1887,7 @@ async fn server_pdf_export_simple_jpeg_png_preview_and_utf8_csv_with_voucher_sec
         "POST",
         &format!("/api/templates/{tpl_id}/image/back"),
         Some(&cookie),
-        Some(&png_rgba_2x2),
+        Some(&png_rgba_icc_2x2),
         Some("application/octet-stream"),
     )
     .await;
@@ -1854,19 +1918,36 @@ async fn server_pdf_export_simple_jpeg_png_preview_and_utf8_csv_with_voucher_sec
         ]
     })
     .to_string();
-    let (st_prev, prev_pdf, _) = http_req_raw(
+    let (st_prev, prev_pdf, prev_hdrs) = http_req_raw_with_headers(
         http_addr,
         "POST",
         "/api/templates/preview-pdf",
         Some(&cookie),
         Some(prev_body.as_bytes()),
         Some("application/json"),
+        &[("Accept-Encoding", "gzip")],
     )
     .await;
     assert_eq!(st_prev, 200);
+    assert!(
+        prev_hdrs
+            .iter()
+            .any(|h| h.to_ascii_lowercase() == format!("content-length: {}", prev_pdf.len())),
+        "expected exact content-length for preview-pdf: {prev_hdrs:?}"
+    );
     assert!(prev_pdf.starts_with(b"%PDF-1.4\n"));
     assert!(prev_pdf.windows(10).any(|w| w == b"/DCTDecode"));
     assert!(prev_pdf.windows(6).any(|w| w == b"/SMask"));
+    let icc_cs_pat = b"[/ICCBased";
+    assert!(
+        prev_pdf.windows(icc_cs_pat.len()).any(|w| w == icc_cs_pat),
+        "expected [/ICCBased ...] color space from PNG iCCP chunk"
+    );
+    let icc_dict_pat = b"/N 3 /Alternate /DeviceRGB";
+    assert!(
+        prev_pdf.windows(icc_dict_pat.len()).any(|w| w == icc_dict_pat),
+        "expected /N 3 /Alternate /DeviceRGB in ICC profile stream"
+    );
     assert!(prev_pdf.windows(b"/Count 2".len()).any(|w| w == b"/Count 2")); // front + duplex back page
 
     // 5. Verify voucher details returns sector_name for history rows

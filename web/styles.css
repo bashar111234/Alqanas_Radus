@@ -992,7 +992,102 @@ tbody tr.selected-row {
   overflow-y: auto;
 }
 
-/* ---- Toast & Fixed Footer ---- */
+/* ---- Toast, Busy Progress Modal & Fixed Footer ---- */
+.busy-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1400;
+  background: rgba(6, 7, 10, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.busy-backdrop.open {
+  display: flex;
+}
+.busy-dialog {
+  width: 100%;
+  max-width: 440px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.busy-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.busy-spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid rgba(14, 165, 233, 0.22);
+  border-top-color: var(--accent);
+  animation: busy-spin 0.85s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes busy-spin {
+  to { transform: rotate(360deg); }
+}
+.busy-meta {
+  min-width: 0;
+  flex: 1;
+}
+.busy-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  margin-bottom: 3px;
+}
+.busy-sub {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  word-break: break-word;
+}
+.busy-pct {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--accent);
+  flex-shrink: 0;
+  min-width: 42px;
+  text-align: left;
+}
+.busy-progress-track {
+  position: relative;
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.busy-progress-bar {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), #38BDF8);
+  transition: width 0.14s ease-out;
+}
+.busy-progress-bar.indeterminate {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 42% !important;
+  animation: busy-indeterminate 1.25s ease-in-out infinite;
+}
+@keyframes busy-indeterminate {
+  0% { right: -42%; left: auto; }
+  100% { right: 105%; left: auto; }
+}
+
 .toast-stack {
   position: fixed;
   bottom: 54px;

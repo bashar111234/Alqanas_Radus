@@ -3701,11 +3701,16 @@ pub async fn download_backup(
         )
         .await;
 
+    let byte_len = bytes.len();
     let mut resp = (StatusCode::OK, bytes).into_response();
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
         HeaderValue::from_static(ctype),
     );
+    if let Ok(cl) = HeaderValue::from_str(&byte_len.to_string()) {
+        resp.headers_mut()
+            .insert(axum::http::header::CONTENT_LENGTH, cl);
+    }
     if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
         resp.headers_mut()
             .insert(axum::http::header::CONTENT_DISPOSITION, disp);
@@ -5486,11 +5491,16 @@ pub async fn export_batch_pdf(
     .map_err(|e| ApiError::internal(format!("تعذر تشغيل مولد PDF: {e}")))?
     .map_err(|e| ApiError::bad_request(e.to_string()))?;
 
+    let byte_len = pdf_bytes.len();
     let mut resp = (StatusCode::OK, pdf_bytes).into_response();
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
         HeaderValue::from_static("application/pdf"),
     );
+    if let Ok(cl) = HeaderValue::from_str(&byte_len.to_string()) {
+        resp.headers_mut()
+            .insert(axum::http::header::CONTENT_LENGTH, cl);
+    }
     if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"batch_{safe_code}.pdf\"")) {
         resp.headers_mut()
             .insert(axum::http::header::CONTENT_DISPOSITION, hv);
@@ -5513,11 +5523,16 @@ pub async fn export_batch_csv(
     let safe_code = sanitize_ascii_filename(&batch.batch_code);
     let csv_bytes = crate::pdf_export::generate_batch_csv(&batch);
 
+    let byte_len = csv_bytes.len();
     let mut resp = (StatusCode::OK, csv_bytes).into_response();
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
         HeaderValue::from_static("text/csv; charset=utf-8"),
     );
+    if let Ok(cl) = HeaderValue::from_str(&byte_len.to_string()) {
+        resp.headers_mut()
+            .insert(axum::http::header::CONTENT_LENGTH, cl);
+    }
     if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"batch_{safe_code}.csv\"")) {
         resp.headers_mut()
             .insert(axum::http::header::CONTENT_DISPOSITION, hv);
@@ -5600,11 +5615,16 @@ pub async fn preview_template_pdf(
     .map_err(|e| ApiError::internal(format!("تعذر تشغيل مولد PDF: {e}")))?
     .map_err(|e| ApiError::bad_request(e.to_string()))?;
 
+    let byte_len = pdf_bytes.len();
     let mut resp = (StatusCode::OK, pdf_bytes).into_response();
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
         HeaderValue::from_static("application/pdf"),
     );
+    if let Ok(cl) = HeaderValue::from_str(&byte_len.to_string()) {
+        resp.headers_mut()
+            .insert(axum::http::header::CONTENT_LENGTH, cl);
+    }
     resp.headers_mut().insert(
         axum::http::header::CONTENT_DISPOSITION,
         HeaderValue::from_static("attachment; filename=\"preview_a4.pdf\""),
