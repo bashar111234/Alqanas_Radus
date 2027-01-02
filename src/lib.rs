@@ -5,6 +5,7 @@ pub mod finance;
 pub mod importer;
 pub mod mikrotik_api;
 pub mod models;
+pub mod pdf_export;
 pub mod radius;
 pub mod security;
 pub mod state;

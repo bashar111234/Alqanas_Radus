@@ -1613,3 +1613,324 @@ async fn same_mac_roaming_allowed_and_replaces_old_session_while_other_mac_rejec
     let _ = stx.send(true);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn server_pdf_export_simple_jpeg_png_preview_and_utf8_csv_with_voucher_sector_history() {
+    let (http_addr, _auth_addr, _acct_addr, state, cookie, dir, stx) =
+        spawn_full_server("pdf_csv_export").await;
+    let now = chrono::Utc::now().timestamp();
+    let today = date_str_in_tz(now, "Asia/Aden");
+
+    let prof = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateProfile {
+            input: ProfileInput {
+                name: "ExportProf".into(),
+                mikrotik_group: "g_exp".into(),
+                price: 250.0,
+                printed_price: 250.0,
+                validity_sec: 86400,
+                uptime_limit_sec: 7200,
+                ..Default::default()
+            },
+            now,
+            reply,
+        })
+        .await
+        .unwrap();
+    state.profiles_by_id.insert(prof.id, prof.clone());
+
+    let (_, b_pos, _) = http_req(
+        http_addr,
+        "POST",
+        "/api/pos",
+        Some(&cookie),
+        Some(r#"{"name":"بقالة الأمل"}"#.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    let pos_id = serde_json::from_str::<serde_json::Value>(&b_pos).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    // Create batch with 6 vouchers (including random passwords)
+    let batch_body = serde_json::json!({
+        "profile_id": prof.id,
+        "reseller_id": pos_id,
+        "quantity": 6,
+        "username_len": 8,
+        "charset": "digits",
+        "password_mode": "random",
+        "password_len": 4
+    })
+    .to_string();
+    let (st_b, b_res, _) = http_req(
+        http_addr,
+        "POST",
+        "/api/batches",
+        Some(&cookie),
+        Some(batch_body.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(st_b, 200, "create batch failed: {b_res}");
+    let batch_json: serde_json::Value = serde_json::from_str(&b_res).unwrap();
+    let batch_id = batch_json["batch_id"].as_i64().unwrap();
+    let first_uname = batch_json["cards"][0]["username"].as_str().unwrap().to_string();
+
+    // 1. Export CSV with UTF-8 BOM
+    let (st_csv, csv_raw, csv_hdrs) = http_req_raw(
+        http_addr,
+        "GET",
+        &format!("/api/batches/{batch_id}/export-csv"),
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_csv, 200);
+    assert!(csv_raw.starts_with(&[0xEF, 0xBB, 0xBF]), "CSV must start with UTF-8 BOM");
+    let csv_txt = String::from_utf8_lossy(&csv_raw[3..]);
+    assert!(csv_txt.starts_with("التسلسل,اسم المستخدم,كلمة المرور,الباقة,السعر,نقطة البيع,الدفعة"));
+    assert!(csv_txt.contains(&first_uname));
+    assert!(csv_txt.contains("بقالة الأمل"));
+    assert!(csv_hdrs
+        .iter()
+        .any(|h| h.to_ascii_lowercase().contains("content-disposition") && h.contains(".csv")));
+
+    // 2. Export Batch PDF with Simple Data Template (__simple__)
+    let (st_spdf, spdf_raw, spdf_hdrs) = http_req_raw(
+        http_addr,
+        "GET",
+        &format!("/api/batches/{batch_id}/export-pdf?template_id=__simple__"),
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_spdf, 200);
+    assert!(spdf_raw.starts_with(b"%PDF-1.4\n"), "invalid PDF header");
+    assert!(spdf_raw.ends_with(b"%%EOF\n"));
+    assert!(spdf_raw.windows(9).any(|w| w == b"startxref"));
+    assert!(spdf_hdrs
+        .iter()
+        .any(|h| h.to_ascii_lowercase().contains("content-disposition") && h.contains(".pdf")));
+
+    // 3. Create template, upload a JPEG front background, export batch PDF & verify /DCTDecode
+    let tpl_req = serde_json::json!({
+        "name": "JpegExportTpl",
+        "template_type": "a4_scratch",
+        "config_json": {
+            "card_width_mm": 68.6,
+            "card_height_mm": 19.5,
+            "margin_top_mm": 2,
+            "margin_side_mm": 2,
+            "gap_x_mm": 0,
+            "gap_y_mm": 0,
+            "global_show_labels": false,
+            "enable_bg": true,
+            "cut_marks": true,
+            "fields": {
+                "username": { "show": true, "x": 50, "y": 50, "size": 14, "font": "mono", "bold": true, "color": "#020617", "show_label": true },
+                "pos": { "show": true, "x": 20, "y": 80, "size": 9, "font": "sans", "bold": false, "color": "#334155" }
+            }
+        }
+    })
+    .to_string();
+    let (st_t, t_res, _) = http_req(
+        http_addr,
+        "POST",
+        "/api/templates",
+        Some(&cookie),
+        Some(tpl_req.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(st_t, 200, "create tpl failed: {t_res}");
+    let tpl_id = serde_json::from_str::<serde_json::Value>(&t_res).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    // Minimal valid baseline JPEG (SOI + SOF0 16x16 3-component RGB + EOI)
+    let jpeg_bytes: Vec<u8> = vec![
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x03, 0x01, 0x11, 0x00,
+        0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xFF, 0xD9,
+    ];
+    let (st_up, _, _) = http_req_raw(
+        http_addr,
+        "POST",
+        &format!("/api/templates/{tpl_id}/image/front"),
+        Some(&cookie),
+        Some(&jpeg_bytes),
+        Some("application/octet-stream"),
+    )
+    .await;
+    assert_eq!(st_up, 200);
+
+    let (st_jpdf, jpdf_raw, _) = http_req_raw(
+        http_addr,
+        "GET",
+        &format!("/api/batches/{batch_id}/export-pdf?template_id={tpl_id}"),
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_jpdf, 200);
+    assert!(jpdf_raw.starts_with(b"%PDF-1.4\n"));
+    assert!(jpdf_raw.ends_with(b"%%EOF\n"));
+    assert!(
+        jpdf_raw.windows(10).any(|w| w == b"/DCTDecode"),
+        "expected /DCTDecode XObject in JPEG PDF"
+    );
+    assert!(
+        jpdf_raw.windows(9).any(|w| w == b"/Width 16"),
+        "expected /Width 16 in JPEG XObject"
+    );
+
+    // 4. Test PNG back image decoding + POST /api/templates/preview-pdf
+    let png_rgba_2x2 = {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+        let mut p = Vec::new();
+        p.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        let mut push_chunk = |tag: &[u8; 4], data: &[u8]| {
+            p.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            p.extend_from_slice(tag);
+            p.extend_from_slice(data);
+            p.extend_from_slice(&[0u8; 4]);
+        };
+        // IHDR: 2x2, bit_depth=8, color_type=6 (RGBA), interlace=0
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&2u32.to_be_bytes());
+        ihdr.extend_from_slice(&2u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        push_chunk(b"IHDR", &ihdr);
+        let raw_scanlines = [
+            0u8, 255, 0, 0, 255, 0, 255, 0, 255, // row 0 (filter=0)
+            0u8, 0, 0, 255, 255, 255, 255, 0, 200, // row 1 (partial alpha -> /SMask)
+        ];
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(&raw_scanlines).unwrap();
+        let idat = enc.finish().unwrap();
+        push_chunk(b"IDAT", &idat);
+        push_chunk(b"IEND", &[]);
+        p
+    };
+    let (st_pngup, _, _) = http_req_raw(
+        http_addr,
+        "POST",
+        &format!("/api/templates/{tpl_id}/image/back"),
+        Some(&cookie),
+        Some(&png_rgba_2x2),
+        Some("application/octet-stream"),
+    )
+    .await;
+    assert_eq!(st_pngup, 200);
+
+    let prev_body = serde_json::json!({
+        "template_id": tpl_id.to_string(),
+        "template_type": "a4_scratch",
+        "config_json": {
+            "card_width_mm": 68.6,
+            "card_height_mm": 19.5,
+            "margin_top_mm": 2,
+            "margin_side_mm": 2,
+            "gap_x_mm": 0,
+            "gap_y_mm": 0,
+            "duplex": true,
+            "global_show_labels": false,
+            "fields": {
+                "username": { "show": true, "x": 50, "y": 50, "size": 12, "font": "mono", "bold": true, "color": "#000000" }
+            }
+        },
+        "batch_code": "SIM-A4",
+        "profile_name": "معاينة",
+        "pos_name": "9",
+        "cards": [
+            { "serial_no": 65297, "username": "88441122", "password": "4411", "price": 250.0, "pos_name": "9" },
+            { "serial_no": 65298, "username": "99552233", "password": "5522", "price": 250.0, "pos_name": "9" }
+        ]
+    })
+    .to_string();
+    let (st_prev, prev_pdf, _) = http_req_raw(
+        http_addr,
+        "POST",
+        "/api/templates/preview-pdf",
+        Some(&cookie),
+        Some(prev_body.as_bytes()),
+        Some("application/json"),
+    )
+    .await;
+    assert_eq!(st_prev, 200);
+    assert!(prev_pdf.starts_with(b"%PDF-1.4\n"));
+    assert!(prev_pdf.windows(10).any(|w| w == b"/DCTDecode"));
+    assert!(prev_pdf.windows(6).any(|w| w == b"/SMask"));
+    assert!(prev_pdf.windows(b"/Count 2".len()).any(|w| w == b"/Count 2")); // front + duplex back page
+
+    // 5. Verify voucher details returns sector_name for history rows
+    let v = state
+        .db
+        .lookup_voucher_for_auth(first_uname.clone(), first_uname.to_lowercase(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let sec = state
+        .db
+        .send_write(|reply| DbWriteCmd::CreateSector {
+            input: qanas_radius::db::SectorInput {
+                name: "أكسس المسجد".into(),
+                match_type: "nas_port_id".into(),
+                match_value: "AP-Mosque".into(),
+                nas_id: Some(1),
+                notes: None,
+            },
+            reply,
+        })
+        .await
+        .unwrap();
+    state
+        .db
+        .send_write(|reply| DbWriteCmd::StopSession {
+            cmd: StopSessionCmd {
+                acct_session_id: "hist-det-sec-1".into(),
+                nas_id: 1,
+                nas_ip: "127.0.0.1".into(),
+                username: first_uname.clone(),
+                voucher_id: v.id,
+                sector_id: Some(sec.id),
+                framed_ip: None,
+                calling_station_id: Some("AA:11:22:33:44:55".into()),
+                called_station_id: None,
+                nas_port_id: Some("AP-Mosque".into()),
+                started_at: now - 120,
+                stopped_at: now,
+                duration_sec: 120,
+                bytes_in: 1000,
+                bytes_out: 2000,
+                terminate_cause: "1".into(),
+                stat_date: today,
+            },
+            reply,
+        })
+        .await
+        .unwrap();
+
+    let (st_det, det_body, _) = http_req(
+        http_addr,
+        "GET",
+        &format!("/api/vouchers/{}/details", v.id),
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_det, 200);
+    let det_json: serde_json::Value = serde_json::from_str(&det_body).unwrap();
+    assert_eq!(det_json["sessions"][0]["sector_name"], "أكسس المسجد");
+    assert_eq!(det_json["sessions"][0]["terminate_cause"], "1");
+
+    let _ = stx.send(true);
+    let _ = std::fs::remove_dir_all(&dir);
+}

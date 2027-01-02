@@ -363,6 +363,8 @@ pub struct VoucherListItem {
 pub struct VoucherSessionHistoryItem {
     pub acct_session_id: Option<String>,
     pub nas_ip: String,
+    pub sector_name: Option<String>,
+    pub nas_port_id: Option<String>,
     pub framed_ip: Option<String>,
     pub calling_station_id: Option<String>,
     pub started_at: i64,
@@ -438,13 +440,21 @@ pub struct PrintVoucherCard {
     #[serde(default)]
     pub serial_no: i64,
     pub username: String,
+    #[serde(default)]
     pub password: Option<String>,
+    #[serde(default)]
     pub profile_name: String,
+    #[serde(default)]
     pub mikrotik_group: String,
+    #[serde(default)]
     pub price: f64,
+    #[serde(default)]
     pub validity_sec: i64,
+    #[serde(default)]
     pub uptime_limit_sec: i64,
+    #[serde(default)]
     pub quota_limit_bytes: i64,
+    #[serde(default)]
     pub batch_code: String,
     #[serde(default)]
     pub pos_name: Option<String>,
@@ -456,6 +466,7 @@ pub struct PrintVoucherCard {
     pub print_count: i64,
     #[serde(default)]
     pub created_at: i64,
+    #[serde(default)]
     pub status: String,
 }
 

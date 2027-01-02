@@ -5347,3 +5347,267 @@ pub async fn export_session_history_csv(
     );
     Ok(resp)
 }
+
+// ---- Server-Side Pure Rust PDF 1.4 & UTF-8 BOM CSV Exports ----
+
+#[derive(Deserialize)]
+pub struct ExportBatchPdfQuery {
+    pub template_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PreviewPdfReq {
+    pub template_id: Option<String>,
+    pub template_type: Option<String>,
+    pub config_json: Option<serde_json::Value>,
+    pub batch_code: Option<String>,
+    pub profile_name: Option<String>,
+    pub pos_name: Option<String>,
+    pub cards: Vec<crate::models::PrintVoucherCard>,
+}
+
+async fn load_template_asset_bytes(
+    data_dir: &std::path::Path,
+    url_opt: Option<&str>,
+) -> Option<Vec<u8>> {
+    let url = url_opt?;
+    let fname = url.strip_prefix("/api/templates/assets/")?;
+    if fname.is_empty() || fname.contains("..") || fname.contains('/') || fname.contains('\\') {
+        return None;
+    }
+    let path = data_dir.join("template_assets").join(fname);
+    tokio::fs::read(path).await.ok()
+}
+
+fn sanitize_ascii_filename(s: &str) -> String {
+    let out: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        "export".to_string()
+    } else {
+        out
+    }
+}
+
+pub async fn export_batch_pdf(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Query(q): Query<ExportBatchPdfQuery>,
+) -> Result<Response, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let batch = state
+        .db
+        .get_batch_for_print(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("الدفعة غير موجودة"))?;
+
+    let req_tpl_str = q.template_id.as_deref().map(str::trim).unwrap_or("");
+    let saved_tpl: Option<CardTemplate> = if req_tpl_str == "__simple__" {
+        None
+    } else if let Ok(tid) = req_tpl_str.parse::<i64>() {
+        if tid > 0 {
+            Some(
+                state
+                    .db
+                    .get_template(tid)
+                    .await?
+                    .ok_or_else(|| ApiError::not_found("القالب المحدد غير موجود"))?,
+            )
+        } else {
+            None
+        }
+    } else if let Some(btid) = batch.template_id {
+        state.db.get_template(btid).await?
+    } else {
+        let prof_tpl_id = state
+            .profiles_by_id
+            .iter()
+            .find(|p| p.name == batch.profile_name)
+            .and_then(|p| p.default_template_id);
+        match prof_tpl_id {
+            Some(tid) => state.db.get_template(tid).await?,
+            None => None,
+        }
+    };
+
+    let cfg_settings = state.settings_snapshot();
+    let pdf_tpl = if let Some(tpl) = saved_tpl {
+        let cfg_val: serde_json::Value =
+            serde_json::from_str(&tpl.config_json).unwrap_or_else(|_| serde_json::json!({}));
+        let front_bytes =
+            load_template_asset_bytes(&state.config.data_dir, tpl.front_image_path.as_deref())
+                .await;
+        let back_bytes =
+            load_template_asset_bytes(&state.config.data_dir, tpl.back_image_path.as_deref()).await;
+        let logo_bytes =
+            load_template_asset_bytes(&state.config.data_dir, tpl.logo_image_path.as_deref()).await;
+        crate::pdf_export::PdfTemplateInput {
+            template_type: tpl.template_type,
+            config_json: cfg_val,
+            front_image_bytes: front_bytes,
+            back_image_bytes: back_bytes,
+            logo_image_bytes: logo_bytes,
+            currency: cfg_settings.default_currency,
+            data_dir: state.config.data_dir.clone(),
+        }
+    } else {
+        crate::pdf_export::PdfTemplateInput {
+            template_type: "simple_data".to_string(),
+            config_json: serde_json::json!({
+                "card_width_mm": 50,
+                "card_height_mm": 14.2,
+                "margin_side_mm": 5,
+                "margin_top_mm": 6,
+                "gap_x_mm": 0,
+                "gap_y_mm": 0
+            }),
+            front_image_bytes: None,
+            back_image_bytes: None,
+            logo_image_bytes: None,
+            currency: cfg_settings.default_currency,
+            data_dir: state.config.data_dir.clone(),
+        }
+    };
+
+    let safe_code = sanitize_ascii_filename(&batch.batch_code);
+    let pdf_bytes = tokio::task::spawn_blocking(move || {
+        crate::pdf_export::generate_batch_pdf(&batch, &pdf_tpl)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("تعذر تشغيل مولد PDF: {e}")))?
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let mut resp = (StatusCode::OK, pdf_bytes).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/pdf"),
+    );
+    if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"batch_{safe_code}.pdf\"")) {
+        resp.headers_mut()
+            .insert(axum::http::header::CONTENT_DISPOSITION, hv);
+    }
+    Ok(resp)
+}
+
+pub async fn export_batch_csv(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    let batch = state
+        .db
+        .get_batch_for_print(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("الدفعة غير موجودة"))?;
+
+    let safe_code = sanitize_ascii_filename(&batch.batch_code);
+    let csv_bytes = crate::pdf_export::generate_batch_csv(&batch);
+
+    let mut resp = (StatusCode::OK, csv_bytes).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"batch_{safe_code}.csv\"")) {
+        resp.headers_mut()
+            .insert(axum::http::header::CONTENT_DISPOSITION, hv);
+    }
+    Ok(resp)
+}
+
+pub async fn preview_template_pdf(
+    admin: AuthAdmin,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PreviewPdfReq>,
+) -> Result<Response, ApiError> {
+    require_roles(&admin, &["admin", "operator"])?;
+    if req.cards.is_empty() || req.cards.len() > 5000 {
+        return Err(ApiError::bad_request("عدد كروت المعاينة يجب أن يكون بين 1 و 5000"));
+    }
+
+    let req_tpl_str = req.template_id.as_deref().map(str::trim).unwrap_or("");
+    let saved_assets = if let Ok(tid) = req_tpl_str.parse::<i64>() {
+        if tid > 0 {
+            state.db.get_template(tid).await?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let (front_bytes, back_bytes, logo_bytes) = if let Some(ref tpl) = saved_assets {
+        (
+            load_template_asset_bytes(&state.config.data_dir, tpl.front_image_path.as_deref())
+                .await,
+            load_template_asset_bytes(&state.config.data_dir, tpl.back_image_path.as_deref())
+                .await,
+            load_template_asset_bytes(&state.config.data_dir, tpl.logo_image_path.as_deref())
+                .await,
+        )
+    } else {
+        (None, None, None)
+    };
+
+    let cfg_settings = state.settings_snapshot();
+    let ttype = req
+        .template_type
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| saved_assets.as_ref().map(|t| t.template_type.clone()))
+        .unwrap_or_else(|| "a4_scratch".to_string());
+    let cfg_json = req.config_json.unwrap_or_else(|| serde_json::json!({}));
+
+    let pdf_tpl = crate::pdf_export::PdfTemplateInput {
+        template_type: ttype,
+        config_json: cfg_json,
+        front_image_bytes: front_bytes,
+        back_image_bytes: back_bytes,
+        logo_image_bytes: logo_bytes,
+        currency: cfg_settings.default_currency,
+        data_dir: state.config.data_dir.clone(),
+    };
+
+    let now = chrono::Utc::now().timestamp();
+    let batch = crate::models::BatchPrintResponse {
+        batch_id: 0,
+        batch_code: req.batch_code.unwrap_or_else(|| "TEST-A4".to_string()),
+        profile_name: req.profile_name.unwrap_or_else(|| "معاينة قالب".to_string()),
+        pos_name: req.pos_name,
+        note: None,
+        unit_price: 0.0,
+        quantity: req.cards.len() as i64,
+        print_count: 1,
+        template_id: None,
+        created_at: now,
+        cards: req.cards,
+    };
+
+    let pdf_bytes = tokio::task::spawn_blocking(move || {
+        crate::pdf_export::generate_batch_pdf(&batch, &pdf_tpl)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("تعذر تشغيل مولد PDF: {e}")))?
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let mut resp = (StatusCode::OK, pdf_bytes).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/pdf"),
+    );
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"preview_a4.pdf\""),
+    );
+    Ok(resp)
+}

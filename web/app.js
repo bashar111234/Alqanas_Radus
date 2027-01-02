@@ -128,6 +128,79 @@ window.openVoucherDetailByUsername = async function (username) {
   }
 };
 
+function terminateCauseArabic(cause) {
+  if (cause === undefined || cause === null) return '-';
+  const raw = String(cause).trim();
+  if (!raw) return '-';
+  const map = {
+    '0': 'غير محدد',
+    '1': 'خروج مستخدم',
+    '2': 'انقطاع الإشارة',
+    '3': 'انتهاء مهلة الخمول',
+    '4': 'انتهاء الوقت',
+    '5': 'انتهاء الكوتا',
+    '6': 'فصل إداري',
+    'User-Request': 'خروج مستخدم',
+    'Lost-Carrier': 'انقطاع الإشارة',
+    'Lost-Service': 'انقطاع الخدمة',
+    'Idle-Timeout': 'انتهاء مهلة الخمول',
+    'Session-Timeout': 'انتهاء الوقت',
+    'Stale-Timeout': 'انتهاء مهلة المعلّقة',
+    'Stale-Cleanup': 'تنظيف جلسة معلّقة',
+    'User-Roaming': 'تجوال بين الأكسسات',
+    'Admin-Reset': 'فصل إداري',
+    'Admin-Reboot': 'إعادة تشغيل إداري',
+    'Admin-Disconnect': 'فصل إداري',
+    'Session-Limit-Kick': 'فصل تجاوز الأجهزة',
+    'NAS-Reboot': 'إعادة تشغيل الراوتر',
+    'NAS-Request': 'طلب من الراوتر',
+    'NAS-Error': 'خطأ من الراوتر',
+    'Port-Error': 'خطأ في المنفذ',
+    'UM-History': 'سجل اليوزر مانجر',
+    'Manual-Disconnect': 'فصل يدوي',
+    'Extend-Disconnect': 'فصل لتطبيق التمديد',
+    'Reset-Counters': 'تصفير العدادات',
+  };
+  return map[raw] || raw;
+}
+
+async function downloadBlobFile(url, fallbackName, opts = {}) {
+  try {
+    const res = await fetch(url, opts);
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || `تعذر التنزيل (${res.status})`);
+    }
+    let filename = fallbackName;
+    const disp = res.headers.get('content-disposition') || '';
+    const m = /filename="?([^";]+)"?/i.exec(disp);
+    if (m && m[1]) filename = m[1];
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+    toast(`تم تنزيل ${filename}`);
+  } catch (err) {
+    toast(err.message || 'فشل تنزيل الملف', true);
+  }
+}
+
+window.downloadBatchPdf = function (batchId, tplId = '', batchCode = '') {
+  const qs = tplId ? `?template_id=${encodeURIComponent(String(tplId))}` : '';
+  const name = `batch_${(batchCode || batchId).toString().replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+  return downloadBlobFile(`/api/batches/${batchId}/export-pdf${qs}`, name);
+};
+
+window.downloadBatchCsv = function (batchId, batchCode = '') {
+  const name = `batch_${(batchCode || batchId).toString().replace(/[^a-zA-Z0-9_-]/g, '_')}.csv`;
+  return downloadBlobFile(`/api/batches/${batchId}/export-csv`, name);
+};
+
 function resolvePrintTemplate(requestedTplId, profileId = null, liveTpl = null) {
   if (liveTpl && (!requestedTplId || String(requestedTplId) === String(liveTpl.id))) {
     return liveTpl;
@@ -1035,6 +1108,8 @@ async function loadBatches() {
           <td data-label="الحالة">${b.is_archived ? '<span class="badge badge-warn">مؤرشفة</span>' : b.is_frozen ? '<span class="badge badge-disabled">مجمدة</span>' : '<span class="badge badge-active">نشطة</span>'}</td>
           <td data-label="إجراءات">
             <button type="button" class="btn btn-primary btn-sm" onclick="reprintBatch(${b.id}, 'template')">طباعة</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="downloadBatchPdf(${b.id}, '', '${esc(b.batch_code)}')" title="تنزيل PDF حقيقي بألوان أصلية">⬇ PDF</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="downloadBatchCsv(${b.id}, '${esc(b.batch_code)}')" title="تصدير Excel CSV">⬇ CSV</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="toggleFreeze(${b.id}, ${!b.is_frozen})">${b.is_frozen ? 'فك' : 'تجميد'}</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="toggleArchiveBatch(${b.id}, ${!b.is_archived})">${b.is_archived ? 'استعادة' : 'أرشفة'}</button>
           </td>
@@ -1256,13 +1331,17 @@ function computeA4Metrics(cfg, tplType) {
 }
 
 function populateTplProfileLink() {
-  const sel = document.getElementById('tpl-link-profile');
-  if (!sel) return;
   const tplId = Number(document.getElementById('tpl-id')?.value || 0);
   const currentLinked = tplId ? state.profiles.find((p) => Number(p.default_template_id) === tplId) : null;
-  sel.innerHTML = '<option value="">-- غير مرتبط بباقة --</option>'
+  const optsHtml = '<option value="">-- غير مرتبط بباقة --</option>'
     + state.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
-  sel.value = currentLinked ? String(currentLinked.id) : '';
+  ['tpl-link-profile', 'tpl-top-profile'].forEach((sid) => {
+    const sel = document.getElementById(sid);
+    if (sel) {
+      sel.innerHTML = optsHtml;
+      sel.value = currentLinked ? String(currentLinked.id) : '';
+    }
+  });
 }
 
 async function loadTemplates() {
@@ -1341,6 +1420,8 @@ function fillTemplateForm(tpl) {
   const normType = normalizeTplType(tpl?.template_type);
   document.getElementById('tpl-id').value = tpl?.id || '';
   document.getElementById('tpl-name').value = tpl?.name || '';
+  const topName = document.getElementById('tpl-top-name');
+  if (topName) topName.value = tpl?.name || '';
   document.getElementById('tpl-type').value = normType;
   if (document.getElementById('tpl-select') && tpl?.id) {
     document.getElementById('tpl-select').value = String(tpl.id);
@@ -2599,10 +2680,30 @@ document.getElementById('tpl-a4-rows')?.addEventListener('change', () => applyA4
   }
 });
 
+document.getElementById('tpl-top-name')?.addEventListener('input', (e) => {
+  const nEl = document.getElementById('tpl-name');
+  if (nEl) nEl.value = e.target.value;
+  setStudioDirty(true);
+});
+document.getElementById('tpl-name')?.addEventListener('input', (e) => {
+  const topEl = document.getElementById('tpl-top-name');
+  if (topEl) topEl.value = e.target.value;
+});
+document.getElementById('tpl-top-profile')?.addEventListener('change', (e) => {
+  const pEl = document.getElementById('tpl-link-profile');
+  if (pEl) pEl.value = e.target.value;
+  setStudioDirty(true);
+  renderTemplateDesigner();
+});
+document.getElementById('tpl-link-profile')?.addEventListener('change', (e) => {
+  const topEl = document.getElementById('tpl-top-profile');
+  if (topEl) topEl.value = e.target.value;
+});
+
 document.getElementById('tpl-new-btn').addEventListener('click', () => {
   fillTemplateForm({ id: '', name: 'قالب جديد', template_type: 'a4_scratch', config_json: '{}' });
   setStudioDirty(true);
-  switchInspectorTab('link');
+  switchInspectorTab('card');
   document.getElementById('tpl-name').focus();
 });
 
@@ -2699,9 +2800,9 @@ document.getElementById('tpl-form').addEventListener('submit', async (e) => {
     config_json: collectTemplateConfigFromForm(),
   };
   if (!payload.name) {
-    switchInspectorTab('link');
+    switchInspectorTab('card');
     document.getElementById('tpl-name').focus();
-    toast('أدخل اسم القالب في تبويب الربط', true);
+    toast('أدخل اسم القالب في تبويب الكرت', true);
     return;
   }
   try {
@@ -2799,39 +2900,178 @@ document.getElementById('tpl-logo-file').addEventListener('change', async (e) =>
   e.target.value = '';
 });
 
-// Test A4 Sheet Preview & Print / PDF (ZERO DB Writes)
-document.getElementById('tpl-test-print-btn')?.addEventListener('click', () => {
+// Custom Simulation Modal + Test A4 Preview & Direct PDF (ZERO DB Writes)
+function genSimClientCode(len, charset) {
+  const pools = {
+    digits: '0123456789',
+    upper: '23456789ABCDEFGHJKLMNPQRSTUVWXYZ',
+    lower: '23456789abcdefghjkmnpqrstuvwxyz',
+    mixed: '23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz',
+  };
+  const chars = pools[charset] || pools.digits;
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+function getEnabledTemplateKeys(type, cfg) {
+  const norm = normalizeTplType(type);
+  const enabled = new Set(['username']);
+  if (norm === 'simple_data') {
+    return new Set(['username', 'password']);
+  }
+  if (norm === 'a4_table') {
+    const rows = Array.isArray(cfg.rows) ? cfg.rows : DEFAULT_TABLE_ROWS;
+    rows.forEach((r) => { if (r.enabled) enabled.add(r.key); });
+    return enabled;
+  }
+  if (norm.startsWith('thermal_')) {
+    if (cfg.show_password !== false) enabled.add('password');
+    if (cfg.show_price !== false) enabled.add('price');
+    if (cfg.show_limits !== false) { enabled.add('uptime'); enabled.add('quota'); enabled.add('validity'); }
+    if (cfg.show_serial !== false) enabled.add('serial');
+    if (cfg.show_pos !== false) enabled.add('pos');
+    return enabled;
+  }
+  for (const def of STUDIO_FIELD_DEFS) {
+    const f = state.studioFields[def.key];
+    if (f && f.show) enabled.add(def.key);
+  }
+  return enabled;
+}
+
+function openStudioSimModal() {
+  const type = document.getElementById('tpl-type').value;
+  const cfg = collectTemplateConfigFromForm();
+  const m = computeA4Metrics(cfg, type);
+  const count = type.startsWith('thermal_') ? 4 : Math.max(1, m.perPage);
+  const prof = state.profiles.find((p) => p.id === Number(document.getElementById('tpl-link-profile')?.value || 0));
+  const enabled = getEnabledTemplateKeys(type, cfg);
+
+  const hintEl = document.getElementById('sim-meta-hint');
+  if (hintEl) {
+    hintEl.textContent = type.startsWith('thermal_')
+      ? `معاينة حرارية (${count} كروت)`
+      : `صفحة A4 كاملة: ${fmtNum(m.cols)} أعمدة × ${fmtNum(m.rows)} صفوف = ${fmtNum(count)} كرت (مقاس الكرت ${fmtNum(m.cardW)} × ${fmtNum(m.cardH)} mm)`;
+  }
+
+  let html = '';
+  if (enabled.has('username')) {
+    html += `
+      <div class="field">
+        <label for="sim-u-charset">نوع رمز الكرت</label>
+        <select id="sim-u-charset">
+          <option value="digits">أرقام فقط (digits)</option>
+          <option value="upper">أرقام وحروف كبيرة (upper)</option>
+          <option value="lower">أرقام وحروف صغيرة (lower)</option>
+          <option value="mixed">مختلط (mixed)</option>
+        </select>
+      </div>
+      <div class="field"><label for="sim-u-len">طول الكرت</label><input id="sim-u-len" type="number" min="4" max="20" value="8"></div>
+      <div class="field"><label for="sim-u-prefix">بادئة اختيارية للرمز</label><input id="sim-u-prefix" type="text" class="mono" placeholder="اختياري"></div>
+    `;
+  }
+  if (enabled.has('password')) {
+    html += `
+      <div class="field">
+        <label for="sim-pw-mode">نمط كلمة المرور</label>
+        <select id="sim-pw-mode">
+          <option value="random">عشوائية</option>
+          <option value="same">نفس اسم المستخدم</option>
+          <option value="digits">أرقام فقط</option>
+        </select>
+      </div>
+      <div class="field"><label for="sim-pw-len">طول كلمة المرور</label><input id="sim-pw-len" type="number" min="3" max="20" value="4"></div>
+    `;
+  }
+  if (enabled.has('serial')) {
+    html += `<div class="field"><label for="sim-serial-start">رقم التسلسل الابتدائي</label><input id="sim-serial-start" type="number" min="1" value="65297"></div>`;
+  }
+  if (enabled.has('pos')) {
+    html += `<div class="field"><label for="sim-pos">نقطة البيع (للمعاينة)</label><input id="sim-pos" type="text" value="بقالة الأمل"></div>`;
+  }
+  if (enabled.has('profile')) {
+    html += `<div class="field"><label for="sim-profile">اسم الباقة (للمعاينة)</label><input id="sim-profile" type="text" value="${esc(prof?.name || SAMPLE_CARD.profile_name)}"></div>`;
+  }
+  if (enabled.has('price')) {
+    html += `<div class="field"><label for="sim-price">السعر المطبوع</label><input id="sim-price" type="number" step="any" value="${prof ? (prof.printed_price || prof.price) : SAMPLE_CARD.price}"></div>`;
+  }
+  if (enabled.has('uptime')) {
+    const upMin = Math.round(((prof?.uptime_limit_sec ?? SAMPLE_CARD.uptime_limit_sec) || 7200) / 60);
+    html += `<div class="field"><label for="sim-uptime-min">الوقت (بالدقائق، 0=مفتوح)</label><input id="sim-uptime-min" type="number" min="0" value="${upMin}"></div>`;
+  }
+  if (enabled.has('quota')) {
+    const qMb = Math.round(((prof?.quota_limit_bytes ?? SAMPLE_CARD.quota_limit_bytes) || 524288000) / 1048576);
+    html += `<div class="field"><label for="sim-quota-mb">التحميل (MB، 0=مفتوح)</label><input id="sim-quota-mb" type="number" min="0" value="${qMb}"></div>`;
+  }
+  if (enabled.has('validity')) {
+    const valHr = Math.round(((prof?.validity_sec ?? SAMPLE_CARD.validity_sec) || 86400) / 3600);
+    html += `<div class="field"><label for="sim-val-hr">الصلاحية (ساعات، 0=مفتوحة)</label><input id="sim-val-hr" type="number" min="0" value="${valHr}"></div>`;
+  }
+  if (enabled.has('batch')) {
+    html += `<div class="field"><label for="sim-batch">رقم الدفعة</label><input id="sim-batch" type="text" class="mono" value="B-TEST-2027"></div>`;
+  }
+
+  document.getElementById('sim-fields-grid').innerHTML = html;
+  document.getElementById('studio-sim-modal').classList.add('open');
+}
+
+function buildSimulatedPreviewPayload() {
   const id = Number(document.getElementById('tpl-id').value || 0);
   const existing = state.templates.find((t) => t.id === id) || {};
   const type = document.getElementById('tpl-type').value;
   const cfg = collectTemplateConfigFromForm();
   const m = computeA4Metrics(cfg, type);
   const count = type.startsWith('thermal_') ? 4 : Math.max(1, m.perPage);
-  const prof = state.profiles.find((p) => p.id === Number(document.getElementById('tpl-link-profile')?.value || 0));
   const useLive = !!document.getElementById('st-live-toggle')?.checked && state.studioLiveCards.length > 0;
-  const dummyCards = [];
+
+  const uCharset = document.getElementById('sim-u-charset')?.value || 'digits';
+  const uLen = clampNum(Number(document.getElementById('sim-u-len')?.value || 8), 4, 20);
+  const uPrefix = document.getElementById('sim-u-prefix')?.value || '';
+  const pwMode = document.getElementById('sim-pw-mode')?.value || 'random';
+  const pwLen = clampNum(Number(document.getElementById('sim-pw-len')?.value || 4), 3, 20);
+  const serialStart = Number(document.getElementById('sim-serial-start')?.value || 65297);
+  const posVal = document.getElementById('sim-pos')?.value ?? SAMPLE_CARD.pos_name;
+  const profVal = document.getElementById('sim-profile')?.value ?? SAMPLE_CARD.profile_name;
+  const priceVal = Number(document.getElementById('sim-price')?.value ?? SAMPLE_CARD.price);
+  const upSec = document.getElementById('sim-uptime-min') ? Number(document.getElementById('sim-uptime-min').value || 0) * 60 : SAMPLE_CARD.uptime_limit_sec;
+  const quotaBytes = document.getElementById('sim-quota-mb') ? Number(document.getElementById('sim-quota-mb').value || 0) * 1048576 : SAMPLE_CARD.quota_limit_bytes;
+  const valSec = document.getElementById('sim-val-hr') ? Number(document.getElementById('sim-val-hr').value || 0) * 3600 : SAMPLE_CARD.validity_sec;
+  const batchVal = document.getElementById('sim-batch')?.value || 'TEST-A4';
+
+  const cards = [];
+  const nowSec = Math.floor(Date.now() / 1000);
   for (let i = 0; i < count; i++) {
     if (useLive) {
-      dummyCards.push(getStudioSampleCard(i));
-    } else {
-      dummyCards.push({
-        serial_no: 1001 + i,
-        username: `84615${String(501 + i).padStart(3, '0')}`,
-        password: String(3801 + i),
-        profile_name: prof?.name || SAMPLE_CARD.profile_name,
-        pos_name: SAMPLE_CARD.pos_name,
-        price: prof ? (prof.printed_price || prof.price) : SAMPLE_CARD.price,
-        validity_sec: prof?.validity_sec ?? SAMPLE_CARD.validity_sec,
-        uptime_limit_sec: prof?.uptime_limit_sec ?? SAMPLE_CARD.uptime_limit_sec,
-        quota_limit_bytes: prof?.quota_limit_bytes ?? SAMPLE_CARD.quota_limit_bytes,
-        batch_code: 'TEST-A4',
-        print_count: 1,
-        created_at: Math.floor(Date.now() / 1000),
-        is_free_promo: false,
-        promo_code: null,
-      });
+      cards.push(getStudioSampleCard(i));
+      continue;
     }
+    const uname = `${uPrefix}${genSimClientCode(uLen, uCharset)}`;
+    const pw = pwMode === 'same'
+      ? uname
+      : genSimClientCode(pwLen, pwMode === 'digits' ? 'digits' : uCharset);
+    cards.push({
+      serial_no: serialStart + i,
+      username: uname,
+      password: pw,
+      profile_name: profVal,
+      mikrotik_group: '',
+      pos_name: posVal,
+      price: priceVal,
+      validity_sec: valSec,
+      uptime_limit_sec: upSec,
+      quota_limit_bytes: quotaBytes,
+      batch_code: batchVal,
+      print_count: 1,
+      created_at: nowSec,
+      is_free_promo: false,
+      promo_code: null,
+      status: 'unused',
+    });
   }
+
   const liveTpl = {
     id: id || '__studio_live__',
     name: document.getElementById('tpl-name').value.trim() || 'معاينة قالب',
@@ -2841,15 +3081,47 @@ document.getElementById('tpl-test-print-btn')?.addEventListener('click', () => {
     logo_image_path: existing.logo_image_path || null,
     config_json: JSON.stringify(cfg),
   };
+
+  return { id, type, cfg, liveTpl, cards, batchVal, posVal };
+}
+
+document.getElementById('tpl-test-print-btn')?.addEventListener('click', openStudioSimModal);
+document.getElementById('sim-close-btn')?.addEventListener('click', () => {
+  document.getElementById('studio-sim-modal')?.classList.remove('open');
+});
+document.getElementById('studio-sim-modal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'studio-sim-modal') e.target.classList.remove('open');
+});
+
+document.getElementById('sim-download-pdf-btn')?.addEventListener('click', async () => {
+  const { id, type, cfg, liveTpl, cards, batchVal, posVal } = buildSimulatedPreviewPayload();
+  await downloadBlobFile('/api/templates/preview-pdf', 'preview_a4.pdf', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      template_id: id > 0 ? String(id) : null,
+      template_type: type,
+      config_json: cfg,
+      batch_code: batchVal,
+      profile_name: liveTpl.name,
+      pos_name: posVal,
+      cards,
+    }),
+  });
+});
+
+document.getElementById('sim-browser-preview-btn')?.addEventListener('click', () => {
+  const { liveTpl, cards, batchVal, posVal } = buildSimulatedPreviewPayload();
+  document.getElementById('studio-sim-modal')?.classList.remove('open');
   openPrintPreview({
     batch_id: 0,
-    batch_code: useLive ? 'TEST-A4 (أرقام حية — معاينة)' : 'TEST-A4 (تجريبي — غير مسجل)',
+    batch_code: `${batchVal} (تجريبي — غير مسجل)`,
     profile_name: liveTpl.name,
-    pos_name: 'معاينة مقاسات A4',
+    pos_name: posVal,
     print_count: 1,
     created_at: Math.floor(Date.now() / 1000),
     template_id: liveTpl.id,
-    cards: dummyCards,
+    cards,
     _liveTpl: liveTpl,
   }, 'template');
 });
@@ -2970,9 +3242,12 @@ function renderPrintPreviewBody() {
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
           <div>
             <strong>دفعة ضخمة (${fmtNum(batch.cards.length)} كرت — ${fmtNum(totalPages)} صفحة A4)</strong>
-            <div class="field-hint">تم عرض أول صفحتين فقط هنا لحماية سرعة المتصفح. اضغط الزر المجاور لفتح نافذة الطباعة الضخمة السريعة.</div>
+            <div class="field-hint">الأسرع للدفعات الضخمة هو زر «تنزيل PDF جاهز» مباشرة من السيرفر بدون أي عبء على المتصفح.</div>
           </div>
-          <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('pm-fast-chunk-btn').click()">فتح نافذة الطباعة الضخمة السريعة</button>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('pm-download-pdf-btn').click()">⬇ تنزيل PDF جاهز (${fmtNum(totalPages)} صفحة)</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('pm-fast-chunk-btn').click()">نافذة الطباعة الضخمة السريعة</button>
+          </div>
         </div>
       </div>
     `;
@@ -3007,6 +3282,58 @@ document.getElementById('pm-print-btn').addEventListener('click', async () => {
     }).catch(() => {});
   }
   window.print();
+});
+
+document.getElementById('pm-download-pdf-btn')?.addEventListener('click', async () => {
+  const batch = state.currentPrintBatch;
+  if (!batch) return;
+  const tpl = getEffectivePrintTpl(batch);
+  if (batch.batch_id > 0) {
+    await downloadBatchPdf(batch.batch_id, String(tpl?.id || BUILTIN_SIMPLE_TEMPLATE_ID), batch.batch_code);
+    return;
+  }
+  const cfg = parseTplConfig(tpl);
+  const tidNum = Number(tpl?.id || 0);
+  await downloadBlobFile('/api/templates/preview-pdf', 'cards_preview.pdf', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      template_id: tidNum > 0 ? String(tidNum) : null,
+      template_type: normalizeTplType(tpl?.template_type),
+      config_json: cfg,
+      batch_code: batch.batch_code,
+      profile_name: batch.profile_name,
+      pos_name: batch.pos_name,
+      cards: batch.cards,
+    }),
+  });
+});
+
+document.getElementById('pm-download-csv-btn')?.addEventListener('click', async () => {
+  const batch = state.currentPrintBatch;
+  if (!batch) return;
+  if (batch.batch_id > 0) {
+    await downloadBatchCsv(batch.batch_id, batch.batch_code);
+    return;
+  }
+  const escCsv = (s) => {
+    const t = String(s ?? '');
+    return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  let csv = '\uFEFFالتسلسل,اسم المستخدم,كلمة المرور,الباقة,السعر,نقطة البيع,الدفعة\r\n';
+  for (const c of (batch.cards || [])) {
+    csv += [c.serial_no || 0, c.username, c.password || '', c.profile_name || batch.profile_name || '', c.price || 0, c.pos_name || batch.pos_name || '', c.batch_code || batch.batch_code || ''].map(escCsv).join(',') + '\r\n';
+  }
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = `cards_${(batch.batch_code || 'export').replace(/[^a-zA-Z0-9_-]/g, '_')}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+  toast('تم تصدير ملف CSV بنجاح');
 });
 
 document.getElementById('pm-fast-chunk-btn').addEventListener('click', () => {
@@ -3291,14 +3618,15 @@ async function openVoucherDetails(id) {
     const v = det.voucher;
     document.getElementById('vd-title').textContent = `تفاصيل الكرت: ${v.username} (#${fmtNum(v.serial_no)})`;
     const histRows = !det.sessions.length
-      ? '<tr><td colspan="5" class="empty-state">لا توجد جلسات منتهية مسجلة</td></tr>'
+      ? '<tr><td colspan="6" class="empty-state">لا توجد جلسات منتهية مسجلة</td></tr>'
       : det.sessions.map((s) => `
         <tr>
           <td data-label="الراوتر" class="mono">${esc(s.nas_ip)}</td>
+          <td data-label="الأكسس / القطاع">${esc(s.sector_name || s.nas_port_id || '-')}</td>
           <td data-label="MAC" class="mono">${esc(s.calling_station_id || '-')}</td>
           <td data-label="المدة" class="num">${fmtDuration(s.duration_sec)}</td>
           <td data-label="الاستهلاك" class="num">${fmtBytes(Number(s.bytes_in) + Number(s.bytes_out))}</td>
-          <td data-label="السبب">${esc(s.terminate_cause || '-')}</td>
+          <td data-label="الإنهاء">${esc(terminateCauseArabic(s.terminate_cause))}</td>
         </tr>
       `).join('');
     const dlLimitTxt = v.download_limit_bytes > 0 ? `${fmtBytes(v.bytes_out)} / ${fmtBytes(v.remaining_download_bytes ?? 0)}` : 'مفتوح';
@@ -3353,7 +3681,7 @@ async function openVoucherDetails(id) {
         <div id="vd-qp-list">${qpRows}</div>
       </div>
 
-      <div class="table-wrap"><table class="responsive-cards"><thead><tr><th>الراوتر</th><th>MAC</th><th>المدة</th><th>الاستهلاك</th><th>الإنهاء</th></tr></thead><tbody>${histRows}</tbody></table></div>
+      <div class="table-wrap"><table class="responsive-cards"><thead><tr><th>الراوتر</th><th>الأكسس / القطاع</th><th>MAC</th><th>المدة</th><th>الاستهلاك</th><th>الإنهاء</th></tr></thead><tbody>${histRows}</tbody></table></div>
     `;
     document.getElementById('voucher-detail-modal').classList.add('open');
   } catch (err) {
@@ -5538,6 +5866,20 @@ document.getElementById('inst-copy-wa-btn')?.addEventListener('click', () => {
   if (b.quota_limit_bytes > 0) lines.push(`البيانات: ${fmtBytes(b.quota_limit_bytes)}`);
   navigator.clipboard?.writeText(lines.join('\n'));
   toast('تم نسخ الكروت بصيغة الواتساب');
+});
+
+document.getElementById('inst-download-pdf-btn')?.addEventListener('click', async () => {
+  const b = state.lastInstantBatch;
+  if (!b?.batch_id) return;
+  const rawTplChoice = document.getElementById('inst-tpl')?.value || '__auto__';
+  const resolvedTpl = resolvePrintTemplate(rawTplChoice, b.profile_id);
+  await downloadBatchPdf(b.batch_id, String(resolvedTpl?.id || BUILTIN_SIMPLE_TEMPLATE_ID), b.batch_code);
+});
+
+document.getElementById('inst-download-csv-btn')?.addEventListener('click', async () => {
+  const b = state.lastInstantBatch;
+  if (!b?.batch_id) return;
+  await downloadBatchCsv(b.batch_id, b.batch_code);
 });
 
 document.getElementById('inst-print-btn')?.addEventListener('click', () => {

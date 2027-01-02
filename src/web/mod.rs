@@ -51,6 +51,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/batches/{id}/freeze", post(api::freeze_batch))
         .route("/api/batches/{id}/archive", post(api::archive_batch))
         .route("/api/batches/{id}/print", get(api::print_batch))
+        .route("/api/batches/{id}/export-pdf", get(api::export_batch_pdf))
+        .route("/api/batches/{id}/export-csv", get(api::export_batch_csv))
         .route("/api/batches/{id}/print-log", post(api::record_batch_print))
         .route("/api/pos", get(api::list_pos).post(api::create_pos))
         .route("/api/pos/summary", get(api::pos_inventory_summary))
@@ -112,6 +114,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/vouchers/{id}/status", post(api::set_voucher_status))
         .route("/api/vouchers/{id}/unlock-mac", post(api::unlock_voucher_mac))
         .route("/api/templates", get(api::list_templates).post(api::create_template))
+        .route("/api/templates/preview-pdf", post(api::preview_template_pdf))
         .route(
             "/api/templates/{id}",
             put(api::update_template).delete(api::delete_template),

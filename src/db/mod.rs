@@ -1639,11 +1639,13 @@ impl DbHandle {
                 };
 
                 let mut stmt = conn.prepare(
-                    "SELECT acct_session_id, nas_ip, framed_ip, calling_station_id,
-                            started_at, stopped_at, duration_sec, bytes_in, bytes_out, terminate_cause
-                     FROM session_history
-                     WHERE voucher_id = ?1
-                     ORDER BY stopped_at DESC
+                    "SELECT sh.acct_session_id, sh.nas_ip, s.name, sh.nas_port_id,
+                            sh.framed_ip, sh.calling_station_id,
+                            sh.started_at, sh.stopped_at, sh.duration_sec, sh.bytes_in, sh.bytes_out, sh.terminate_cause
+                     FROM session_history sh
+                     LEFT JOIN sectors s ON s.id = sh.sector_id
+                     WHERE sh.voucher_id = ?1
+                     ORDER BY sh.stopped_at DESC
                      LIMIT 50",
                 )?;
                 let sessions = stmt
@@ -1651,14 +1653,16 @@ impl DbHandle {
                         Ok(VoucherSessionHistoryItem {
                             acct_session_id: r.get(0)?,
                             nas_ip: r.get(1)?,
-                            framed_ip: r.get(2)?,
-                            calling_station_id: r.get(3)?,
-                            started_at: r.get(4)?,
-                            stopped_at: r.get(5)?,
-                            duration_sec: r.get(6)?,
-                            bytes_in: r.get(7)?,
-                            bytes_out: r.get(8)?,
-                            terminate_cause: r.get(9)?,
+                            sector_name: r.get(2)?,
+                            nas_port_id: r.get(3)?,
+                            framed_ip: r.get(4)?,
+                            calling_station_id: r.get(5)?,
+                            started_at: r.get(6)?,
+                            stopped_at: r.get(7)?,
+                            duration_sec: r.get(8)?,
+                            bytes_in: r.get(9)?,
+                            bytes_out: r.get(10)?,
+                            terminate_cause: r.get(11)?,
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;

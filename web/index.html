@@ -590,7 +590,9 @@
             <!-- شريط أدوات الاستوديو العلوي المضغوط -->
             <div class="studio-topbar">
               <div class="studio-bar-group">
-                <select id="tpl-select" class="control-input" style="width:auto;min-width:170px;min-height:36px;"></select>
+                <select id="tpl-select" class="control-input" style="width:auto;min-width:145px;min-height:36px;"></select>
+                <input id="tpl-top-name" type="text" class="control-input" placeholder="اسم القالب" title="اسم القالب الحالي" style="width:148px;min-height:36px;">
+                <select id="tpl-top-profile" class="control-input" title="الباقة المربوطة بالقالب" style="width:auto;min-width:130px;max-width:165px;min-height:36px;"></select>
                 <button id="tpl-new-btn" type="button" class="btn btn-secondary btn-sm">+ جديد</button>
                 <button id="tpl-dup-btn" type="button" class="btn btn-secondary btn-sm">نسخ القالب</button>
                 <button id="tpl-del-btn" type="button" class="btn btn-danger btn-sm">حذف</button>
@@ -746,6 +748,17 @@
 
                   <!-- Tab 2: الكرت -->
                   <div id="ins-pane-card" class="ins-pane">
+                    <div class="sub-card" style="padding:10px;margin-bottom:10px;">
+                      <div class="field" style="margin-bottom:8px;">
+                        <label for="tpl-name">اسم القالب *</label>
+                        <input id="tpl-name" type="text" required>
+                      </div>
+                      <div class="field">
+                        <label for="tpl-link-profile">الباقة المربوطة بالقالب (افتراضي لها)</label>
+                        <select id="tpl-link-profile"></select>
+                      </div>
+                    </div>
+
                     <div class="field" style="margin-bottom:10px;">
                       <label for="tpl-type">نمط القالب</label>
                       <select id="tpl-type">
@@ -757,8 +770,8 @@
                     </div>
 
                     <div id="st-card-dims-wrap" class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
-                      <div class="field"><label for="tpl-w-mm">عرض الكرت (mm)</label><input id="tpl-w-mm" type="number" step="0.5" min="20" max="195" value="64"></div>
-                      <div class="field"><label for="tpl-h-mm">طول الكرت (mm)</label><input id="tpl-h-mm" type="number" step="0.5" min="10" max="140" value="42"></div>
+                      <div class="field"><label for="tpl-w-mm">عرض الكرت (mm)</label><input id="tpl-w-mm" type="number" step="any" min="20" max="195" value="64"></div>
+                      <div class="field"><label for="tpl-h-mm">طول الكرت (mm)</label><input id="tpl-h-mm" type="number" step="any" min="10" max="140" value="42"></div>
                     </div>
 
                     <div id="st-card-images" class="sub-card" style="margin-bottom:10px;padding:10px;">
@@ -839,10 +852,10 @@
                     </div>
                     <div id="tpl-a4-metrics" class="studio-metrics-pill" style="margin-bottom:10px;"></div>
                     <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
-                      <div class="field"><label for="tpl-margin-top">هامش الورقة علوي (mm)</label><input id="tpl-margin-top" type="number" step="0.5" min="0" max="25" value="8"></div>
-                      <div class="field"><label for="tpl-margin-side">هامش الورقة جانبي (mm)</label><input id="tpl-margin-side" type="number" step="0.5" min="0" max="25" value="7"></div>
-                      <div class="field"><label for="tpl-gap-x">فراغ أفقي بين الكروت (mm)</label><input id="tpl-gap-x" type="number" step="0.5" min="0" max="20" value="3"></div>
-                      <div class="field"><label for="tpl-gap-y">فراغ رأسي بين الكروت (mm)</label><input id="tpl-gap-y" type="number" step="0.5" min="0" max="20" value="3"></div>
+                      <div class="field"><label for="tpl-margin-top">هامش الورقة علوي (mm)</label><input id="tpl-margin-top" type="number" step="any" min="0" max="25" value="8"></div>
+                      <div class="field"><label for="tpl-margin-side">هامش الورقة جانبي (mm)</label><input id="tpl-margin-side" type="number" step="any" min="0" max="25" value="7"></div>
+                      <div class="field"><label for="tpl-gap-x">فراغ أفقي بين الكروت (mm)</label><input id="tpl-gap-x" type="number" step="any" min="0" max="20" value="3"></div>
+                      <div class="field"><label for="tpl-gap-y">فراغ رأسي بين الكروت (mm)</label><input id="tpl-gap-y" type="number" step="any" min="0" max="20" value="3"></div>
                     </div>
 
                     <div class="toolbar-group" style="margin-bottom:10px;">
@@ -875,15 +888,7 @@
 
                   <!-- Tab 4: الربط -->
                   <div id="ins-pane-link" class="ins-pane">
-                    <div class="field" style="margin-bottom:10px;">
-                      <label for="tpl-name">اسم القالب *</label>
-                      <input id="tpl-name" type="text" required>
-                    </div>
-                    <div class="field" style="margin-bottom:10px;">
-                      <label for="tpl-link-profile">تعيين كقالب افتراضي لباقة:</label>
-                      <select id="tpl-link-profile"></select>
-                      <span class="field-hint">عند اختيار هذه الباقة في التوليد سيتم تحديد هذا القالب تلقائياً.</span>
-                    </div>
+                    <div class="field-hint" style="margin-bottom:10px;">يمكنك تعديل اسم القالب وربطه بالباقة مباشرة من أعلى الشريط أو تبويب «الكرت».</div>
                     <div class="field" style="margin-bottom:10px;">
                       <label for="tpl-qr-tpl">صيغة رابط QR الأوفلاين</label>
                       <input id="tpl-qr-tpl" type="text" class="mono" value="http://hotspot.local/login?username={username}&password={password}">
@@ -2047,6 +2052,24 @@
     </div>
   </div>
 
+  <!-- نافذة معاينة تجريبية مخصصة لاستوديو القوالب -->
+  <div id="studio-sim-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width:620px;">
+      <div class="modal-head">
+        <strong>معاينة تجريبية مخصصة (صفحة A4 كاملة)</strong>
+        <button id="sim-close-btn" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
+      </div>
+      <div class="modal-body">
+        <div id="sim-meta-hint" class="studio-a4-badge" style="margin-bottom:12px;"></div>
+        <div id="sim-fields-grid" class="form-grid" style="grid-template-columns:1fr 1fr;gap:10px;"></div>
+        <div class="toolbar-group" style="justify-content:space-between;margin-top:16px;flex-wrap:wrap;gap:8px;">
+          <button id="sim-download-pdf-btn" type="button" class="btn btn-primary">⬇ تنزيل صفحة A4 PDF تجريبية (ألوان أصلية)</button>
+          <button id="sim-browser-preview-btn" type="button" class="btn btn-secondary">معاينة سريعة في المتصفح</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- قائمة الكليك يمين للكروت -->
   <div id="ctx-menu" class="ctx-menu">
     <button type="button" class="ctx-item" data-ctx="details">عرض تفاصيل وسجل الجلسات</button>
@@ -2076,8 +2099,10 @@
             <option value="sequential">متسلسل 1×1</option>
             <option value="single">كرت واحد</option>
           </select>
+          <button id="pm-download-pdf-btn" type="button" class="btn btn-primary btn-sm">⬇ تنزيل PDF جاهز</button>
+          <button id="pm-download-csv-btn" type="button" class="btn btn-secondary btn-sm">⬇ تصدير Excel/CSV</button>
           <button id="pm-fast-chunk-btn" type="button" class="btn btn-secondary btn-sm">فتح نافذة الطباعة الضخمة السريعة</button>
-          <button id="pm-print-btn" type="button" class="btn btn-primary btn-sm">طباعة / حفظ كملف PDF</button>
+          <button id="pm-print-btn" type="button" class="btn btn-secondary btn-sm">طباعة / حفظ كملف PDF</button>
           <button id="pm-close-btn" type="button" class="btn btn-secondary btn-sm">إغلاق</button>
         </div>
       </div>
@@ -2319,9 +2344,11 @@
         <div id="inst-result-wrap" style="display:none;margin-top:16px;">
           <div class="toolbar-group" style="justify-content:space-between;margin-bottom:10px;">
             <strong id="inst-result-title" style="color:var(--ok-text);">تم الإصدار بنجاح</strong>
-            <div class="toolbar-group">
+            <div class="toolbar-group" style="flex-wrap:wrap;gap:6px;">
+              <button id="inst-download-pdf-btn" type="button" class="btn btn-primary btn-sm">⬇ تنزيل PDF جاهز</button>
+              <button id="inst-download-csv-btn" type="button" class="btn btn-secondary btn-sm">⬇ تصدير Excel/CSV</button>
               <button id="inst-copy-wa-btn" type="button" class="btn btn-secondary btn-sm">نسخ للواتساب</button>
-              <button id="inst-print-btn" type="button" class="btn btn-primary btn-sm">طباعة فورية</button>
+              <button id="inst-print-btn" type="button" class="btn btn-secondary btn-sm">طباعة فورية</button>
             </div>
           </div>
           <div id="inst-cards-list" class="sub-card" style="max-height:240px;overflow:auto;"></div>
